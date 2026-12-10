@@ -1143,3 +1143,83 @@ fn an_output_under_the_other_outputs_directory_link_is_refused() -> Result {
     assert!(!real.join("report.md").exists(), "nothing was written");
     Ok(())
 }
+
+#[test]
+fn pageindex_treenav_comparator_adapter_produces_verified_receipt_and_verifies_in_report() -> Result
+{
+    let docs = vec![
+        mneme_eval::entry::epistemicbench::comparators::TreeNavDocument {
+            title: "Architecture".to_owned(),
+            source: concat!(
+                "# Storage Engine\n\nOverview.\n\n",
+                "## History Tree\n\nRFC 6962 append-only consistency proofs.\n\n",
+                "## Recall\n\nBM25F and catalytic reranking.\n"
+            )
+            .to_owned(),
+            format: mneme_recall::treenav::OutlineFormat::Markdown,
+        },
+    ];
+    let probes = vec![
+        mneme_eval::entry::epistemicbench::comparators::TreeNavProbe {
+            query: "append only consistency proofs".to_owned(),
+            expected_section_title: "History Tree".to_owned(),
+        },
+        mneme_eval::entry::epistemicbench::comparators::TreeNavProbe {
+            query: "catalytic reranking".to_owned(),
+            expected_section_title: "Recall".to_owned(),
+        },
+    ];
+
+    let adapter =
+        mneme_eval::entry::epistemicbench::comparators::PageIndexTreeNavAdapter::with_defaults();
+    let executed = adapter.evaluate(&docs, &probes)?;
+    assert_eq!(executed.name, "PageIndex");
+    let Status::Executed {
+        adapter_version,
+        runtime_version,
+        dataset_digest,
+        metrics,
+        receipt_digest,
+    } = &executed.status
+    else {
+        return Err("expected PageIndexTreeNavAdapter to emit Executed status".into());
+    };
+    assert!(adapter_version.starts_with("mneme-pageindex-treenav@"));
+    assert!(runtime_version.starts_with("mneme-recall-treenav@"));
+    assert!(mneme_eval::entry::epistemicbench::comparators::is_digest(
+        dataset_digest
+    ));
+    assert!(mneme_eval::entry::epistemicbench::comparators::is_digest(
+        receipt_digest
+    ));
+    assert!(
+        metrics
+            .iter()
+            .any(|metric| metric.name == "recall_at_k" && metric.value == 1_000),
+        "expected 100% recall across probes: {metrics:?}"
+    );
+
+    let descriptor =
+        mneme_eval::entry::epistemicbench::comparators::PageIndexTreeNavAdapter::descriptor();
+    let mut diagnostics = Diagnostics::new();
+    let is_refused = mneme_eval::entry::epistemicbench::comparators::defect(
+        &executed,
+        &descriptor,
+        &mut diagnostics,
+    );
+    assert!(!is_refused, "{:?}", diagnostics.into_defects());
+
+    // Plug into a full report and verify zero defects under runner::verify.
+    let mut full = report()?;
+    let slot = full
+        .comparators
+        .get_mut(mneme_eval::entry::epistemicbench::comparators::PAGEINDEX_DESCRIPTOR_INDEX)
+        .ok_or("missing PageIndex slot")?;
+    *slot = executed;
+    for axis in &mut full.spec.unexecuted_axes {
+        *axis = axis.replace(", PageIndex,", ",");
+    }
+    reseal_spec(&mut full)?;
+    assert_eq!(verify(&full), Vec::<String>::new());
+    Ok(())
+}

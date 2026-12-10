@@ -350,6 +350,10 @@ fn predicates_of(
 }
 
 /// Parse the `--goal` argument, as text or as a tagged JSON atom.
+pub(crate) fn parse_atom_text(text: &str) -> Result<mneme_prolog::Atom, crate::CliError> {
+    parse_goal(text)
+}
+
 fn parse_goal(text: &str) -> Result<mneme_prolog::Atom, crate::CliError> {
     let trimmed = text.trim();
     if trimmed.is_empty() {

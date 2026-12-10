@@ -18,8 +18,6 @@
 
 /// Most sibling digests an inclusion path or consistency proof may carry.
 const MAX_PROOF_NODES: usize = 65;
-/// Most generations searched back from the current one for the tip leaf's.
-const MAX_TIP_GENERATION_SEARCH: u64 = 65_536;
 
 /// A workspace history tree, bound to the head at its tip.
 #[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
@@ -79,9 +77,12 @@ fn proof_nodes(nodes: &[String], label: Label) -> Result<Vec<[u8; 32]>, String> 
     nodes.iter().map(|node| digest_bytes(node, label)).collect()
 }
 
-fn manifest_digest(head_digest: &str) -> Result<mneme_core::ContentDigest, String> {
+pub(crate) fn manifest_digest_from_hex(
+    head_digest: &str,
+    algorithm: mneme_core::HashAlgorithm,
+) -> Result<mneme_core::ContentDigest, String> {
     mneme_core::ContentDigest::from_parts(
-        mneme_core::HashAlgorithm::Sha256,
+        algorithm,
         mneme_core::EncodingProfile::CanonicalBinaryV1,
         mneme_core::ValueBoundary::Payload,
         digest_bytes(head_digest, Label("head digest"))?,
@@ -89,74 +90,31 @@ fn manifest_digest(head_digest: &str) -> Result<mneme_core::ContentDigest, Strin
     .map_err(|detail| format!("head digest: {detail}"))
 }
 
-/// The generation the stored tip leaf records: the pinned store does not
-/// expose it, so it is recovered from the leaf itself, searching down from
-/// the current generation (a barrier advances the generation without a
-/// revision, so the two differ only by barriers since the last commit).
-///
-/// The search is bounded by [`MAX_TIP_GENERATION_SEARCH`]: a workspace with
-/// more barrier-only advances than that since its last committed revision
-/// has a valid head this relay client cannot place, and the diagnostic says
-/// so and how to recover (commit a revision, which records a fresh leaf at
-/// the current generation). This fails closed, never open.
-fn tip_generation(
-    proof: &mneme_store::InclusionProof,
-    revision: mneme_core::WorkspaceRevisionId,
-    head_digest: &str,
-    current: u64,
-) -> Result<u64, String> {
-    let manifest = manifest_digest(head_digest)?;
-    let floor = current.saturating_sub(MAX_TIP_GENERATION_SEARCH);
-    (floor..=current)
-        .rev()
-        .find(|generation| {
-            mneme_store::hash_history_leaf(proof.leaf_index, revision, manifest, *generation)
-                == proof.leaf_digest
-        })
-        .ok_or_else(|| {
-            format!(
-                "the history tip leaf does not record the current head at any eligibility generation from {floor} to {current}: either the workspace moved while it was read (retry), or more than {MAX_TIP_GENERATION_SEARCH} barrier-only generation advances happened since the last committed revision; commit a revision to record a fresh history leaf at the current generation, then retry"
-            )
-        })
-}
-
 impl TreeHead {
     /// The lineage of `workspace`'s current head, with that head.
     ///
-    /// The tree head, head digest and tip path are read separately, so the
-    /// tip leaf is recomputed from them and checked against the root: a
-    /// commit that raced the reads is reported rather than producing a
-    /// lineage of another head.
+    /// Reads the tree head, tip leaf (including its O(1) recorded
+    /// `eligibility_generation`, with no generation-search bound), and tip
+    /// inclusion proof atomically inside one ledger read transaction via
+    /// [`mneme_store::Workspace::history_tip_leaf`], then verifies the tip
+    /// binding before returning.
     pub(crate) fn of_workspace(
         workspace: &mneme_store::Workspace,
     ) -> Result<(u64, String, Self), String> {
-        let tree = workspace
-            .history_tree_head()
-            .map_err(|error| format!("history tree head: {error}"))?;
-        let digest = workspace
-            .head_revision_digest()
-            .map_err(|error| format!("head revision digest: {error}"))?
-            .to_hex();
-        let tip = tree
-            .tree_size
-            .checked_sub(1)
-            .ok_or_else(|| "workspace history is empty".to_owned())?;
+        let (tree, leaf, proof) = workspace
+            .history_tip_leaf()
+            .map_err(|error| format!("history tip leaf: {error}"))?;
+        let digest = leaf.manifest_digest.to_hex();
+        let tip_generation = leaf.eligibility_generation;
         debug_assert!(tree.tree_size >= 1, "a tree with a tip leaf has leaves");
-        let proof = workspace
-            .history_inclusion_proof(tip, tree.tree_size)
-            .map_err(|error| format!("history inclusion proof: {error}"))?;
-        let moved = |detail: String| {
-            format!("workspace moved while its history head was read ({detail}); retry")
-        };
-        let tip_generation = tip_generation(
-            &proof,
-            tree.head_revision,
-            &digest,
-            tree.eligibility_generation,
-        )?;
+        debug_assert_eq!(
+            leaf.sequence.saturating_add(1),
+            tree.tree_size,
+            "the tip leaf sequence is tree_size - 1"
+        );
         debug_assert!(
             tip_generation <= tree.eligibility_generation,
-            "the tip generation is searched at or below the head's generation"
+            "the tip generation is at or below the head's generation"
         );
         let lineage = Self {
             leaf_count: tree.tree_size,
@@ -171,7 +129,9 @@ impl TreeHead {
         };
         lineage
             .binds(tree.eligibility_generation, &digest)
-            .map_err(moved)?;
+            .map_err(|detail| {
+                format!("workspace history tip leaf failed verification ({detail})")
+            })?;
         Ok((tree.eligibility_generation, digest, lineage))
     }
 
@@ -179,9 +139,21 @@ impl TreeHead {
         digest_bytes(&self.root, Label("lineage root"))
     }
 
-    /// Verify that this tree's last leaf is exactly the head `head_digest`,
-    /// committed at [`Self::tip_generation`] no later than `generation`.
-    pub(crate) fn binds(&self, generation: u64, head_digest: &str) -> Result<(), String> {
+    /// Build the [`mneme_memory::exchange::WorkspaceHeadCommitment`] and
+    /// [`mneme_store::InclusionProof`] proving that `head_digest` at
+    /// `generation` is committed as this tree's tip leaf under `algorithm`.
+    pub(crate) fn head_commitment_and_proof(
+        &self,
+        generation: u64,
+        head_digest: &str,
+        algorithm: mneme_core::HashAlgorithm,
+    ) -> Result<
+        (
+            mneme_memory::exchange::WorkspaceHeadCommitment,
+            mneme_store::InclusionProof,
+        ),
+        String,
+    > {
         if generation < self.tip_generation {
             return Err(format!(
                 "head generation {generation} is below the lineage tip's generation {}",
@@ -196,15 +168,17 @@ impl TreeHead {
             self.leaf_count >= 1,
             "a tree that has a tip leaf is not empty"
         );
-        let revision = mneme_core::WorkspaceRevisionId::from_hex(&self.head_revision)
+        let workspace_revision = mneme_core::WorkspaceRevisionId::from_hex(&self.head_revision)
             .map_err(|_| "lineage head revision must be 32 hexadecimal digits".to_owned())?;
+        let manifest_digest = manifest_digest_from_hex(head_digest, algorithm)?;
+        let history_tree_root = self.root_bytes()?;
         let proof = mneme_store::InclusionProof {
             leaf_index: tip,
             tree_size: self.leaf_count,
             leaf_digest: mneme_store::hash_history_leaf(
                 tip,
-                revision,
-                manifest_digest(head_digest)?,
+                workspace_revision,
+                manifest_digest,
                 self.tip_generation,
             ),
             audit_path: proof_nodes(&self.tip_path, Label("lineage tip path"))?,
@@ -213,7 +187,25 @@ impl TreeHead {
             proof.audit_path.len() <= MAX_PROOF_NODES,
             "proof_nodes bounds the audit path"
         );
-        if !proof.verify(self.root_bytes()?) {
+        let commitment = mneme_memory::exchange::WorkspaceHeadCommitment {
+            workspace_revision,
+            sequence: tip,
+            manifest_digest,
+            history_tree_root,
+            eligibility_generation: generation,
+        };
+        Ok((commitment, proof))
+    }
+
+    /// Verify that this tree's last leaf is exactly the head `head_digest`,
+    /// committed at [`Self::tip_generation`] no later than `generation`.
+    pub(crate) fn binds(&self, generation: u64, head_digest: &str) -> Result<(), String> {
+        let (commitment, proof) = self.head_commitment_and_proof(
+            generation,
+            head_digest,
+            mneme_core::HashAlgorithm::Blake3,
+        )?;
+        if !proof.verify(commitment.history_tree_root) {
             return Err(
                 "lineage tip path does not bind the declared head to the lineage root".to_owned(),
             );
@@ -382,6 +374,44 @@ mod tests {
                 .is_err()
         );
         assert!(ancestry.proves(&at_three, &other_five).is_err());
+        Ok(())
+    }
+
+    #[test]
+    fn of_workspace_reads_tip_generation_in_o1_after_barrier_advances() -> Result<(), String> {
+        let dir = tempfile::tempdir().map_err(|error| error.to_string())?;
+        let mut workspace = mneme_store::Workspace::create(dir.path(), crate::workspace_config())
+            .map_err(|error| error.to_string())?;
+        let initial_head = workspace
+            .history_tree_head()
+            .map_err(|error| error.to_string())?;
+        let tip_seq = initial_head
+            .tree_size
+            .checked_sub(1)
+            .ok_or_else(|| "history tree must not be empty".to_owned())?;
+        let expected_tip_gen = workspace
+            .history_leaf_eligibility_generation(tip_seq)
+            .map_err(|error| error.to_string())?;
+
+        // Advance the eligibility generation several times without committing a new revision.
+        for _ in 0..5 {
+            workspace
+                .advance_eligibility_barrier()
+                .map_err(|error| error.to_string())?;
+        }
+
+        let (current_gen, digest, lineage) = TreeHead::of_workspace(&workspace)?;
+        assert_eq!(lineage.tip_generation, expected_tip_gen);
+        assert!(current_gen > lineage.tip_generation);
+        lineage.binds(current_gen, &digest)?;
+        let (commitment, proof) = lineage.head_commitment_and_proof(
+            current_gen,
+            &digest,
+            mneme_core::HashAlgorithm::Blake3,
+        )?;
+        assert_eq!(commitment.eligibility_generation, current_gen);
+        assert_eq!(commitment.sequence, tip_seq);
+        assert!(proof.verify(commitment.history_tree_root));
         Ok(())
     }
 }
