@@ -180,8 +180,9 @@ fn replay_startup(vault: &mneme_desktop::notes::Vault) -> Result<Replay> {
     let mut workspace = replay.stage("workspace_open", false, || {
         Ok(vault.open_workspace_handle()?)
     })?;
-    // `Workspace::recover` re-reads the whole snapshot from disk every time.
-    replay.stage("recovery", true, || Ok(workspace.recover()?))?;
+    // `Workspace::recover` checks blob shard stamps and pending publications in O(1)
+    // without loading a full-vault snapshot.
+    replay.stage("recovery", false, || Ok(workspace.recover()?))?;
     Ok(replay)
 }
 

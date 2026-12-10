@@ -266,8 +266,8 @@ fn measure_times_real_calls_and_refuses_a_measured_vault() -> Result {
             .map(|diagnostic| diagnostic.replayed_snapshot_reads)
     };
     require(
-        reads("startup_recovery") == Some(Some(1)),
-        "startup recovery of a nonempty vault reads a full snapshot",
+        reads("startup_recovery") == Some(Some(0)),
+        "startup recovery of a nonempty vault runs in O(1) without reading a full snapshot",
     )?;
     for name in ["open_note", "refresh", "history_page"] {
         require(reads(name) == Some(Some(0)), name)?;
