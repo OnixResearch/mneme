@@ -74,6 +74,7 @@ struct Listener {
     coordinator: std::sync::Arc<super::coordinator::Daemon>,
     scopes: std::collections::BTreeSet<mneme_core::ScopeId>,
     policy: std::sync::Arc<super::capability::Policy>,
+    tracer: Option<std::sync::Arc<mneme_cli::mcptrace::TraceLogger>>,
     token: [u8; 32],
     port: u16,
 }
@@ -98,6 +99,7 @@ pub(super) fn start(
     args: &super::ServeArgs,
     coordinator: &std::sync::Arc<super::coordinator::Daemon>,
     policy: &std::sync::Arc<super::capability::Policy>,
+    tracer: Option<&std::sync::Arc<mneme_cli::mcptrace::TraceLogger>>,
     (socket, ambient): (&std::path::Path, super::Ambient),
 ) -> Result<Option<Endpoint>, super::DaemonError> {
     let Some(address) = args.http else {
@@ -127,6 +129,7 @@ pub(super) fn start(
         coordinator: std::sync::Arc::clone(coordinator),
         scopes,
         policy: std::sync::Arc::clone(policy),
+        tracer: tracer.map(std::sync::Arc::clone),
         token: sha2::Sha256::digest(token.as_bytes()).into(),
         port: address.port(),
     });
@@ -479,6 +482,10 @@ fn mcp(
         policy: Some(&http.policy),
         capability: capability.as_ref(),
     };
+    let trace_start = http
+        .tracer
+        .as_ref()
+        .map(|_| mneme_cli::mcptrace::monotonic_nanos());
     let reply = super::mcp::handle(&binding, &message);
     let body = reply.frame.as_ref().map(serde_json::Value::to_string);
     let sent = match &body {
@@ -486,6 +493,19 @@ fn mcp(
         None => send(stream, text_response(202, b"")),
     };
     drop(reply.fence);
+    if let (Some(tracer), Some(start)) = (http.tracer.as_ref(), trace_start) {
+        let elapsed = mneme_cli::mcptrace::elapsed_us(start);
+        let fallback_scope = (http.scopes.len() == 1)
+            .then(|| http.scopes.first().map(ToString::to_string))
+            .flatten();
+        tracer.record_exchange_on(
+            mneme_eval::fleettrace::TraceTransport::Http,
+            Some(&message),
+            reply.frame.as_ref(),
+            fallback_scope.as_deref(),
+            elapsed,
+        );
+    }
     if let Err(error) = sent {
         eprintln!("mnemed: HTTP response: {error}");
     }

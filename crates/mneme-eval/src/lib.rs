@@ -23,6 +23,7 @@ pub mod cases;
 pub mod comparisons;
 pub mod entry;
 mod execution;
+pub mod fleettrace;
 pub mod inet;
 pub mod interpretation;
 pub mod reader;

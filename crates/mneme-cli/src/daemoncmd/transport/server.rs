@@ -183,7 +183,14 @@ pub(super) fn serve(
     );
     let coordinator = super::coordinator::Daemon::start(&args.session, ambient.entropy)
         .map_err(super::DaemonError::new)?;
-    let endpoint = super::http::start(args, &coordinator, &policy, (&socket, ambient))?;
+    let tracer = open_tracer(args, &socket, ambient.environment);
+    let endpoint = super::http::start(
+        args,
+        &coordinator,
+        &policy,
+        tracer.as_ref(),
+        (&socket, ambient),
+    )?;
     let iroh_endpoint = super::iroh::start(args, &coordinator)?;
     let token = endpoint
         .as_ref()
@@ -194,7 +201,7 @@ pub(super) fn serve(
     let slots = Slots::new(MAX_CONNECTIONS);
     for incoming in listener.incoming() {
         match incoming {
-            Ok(stream) => admit(stream, &slots, &coordinator, &policy),
+            Ok(stream) => admit(stream, &slots, &coordinator, &policy, tracer.as_ref()),
             Err(error) => {
                 eprintln!("mnemed: accept: {error}");
                 std::thread::sleep(std::time::Duration::from_millis(10));
@@ -203,6 +210,32 @@ pub(super) fn serve(
     }
     drop(iroh_endpoint);
     Ok(std::process::ExitCode::SUCCESS)
+}
+
+fn open_tracer(
+    args: &super::ServeArgs,
+    socket: &std::path::Path,
+    environment: super::Environment,
+) -> Option<std::sync::Arc<mneme_cli::mcptrace::TraceLogger>> {
+    let seed = socket.display().to_string();
+    let policy_override = args
+        .trace_redact_scopes
+        .then_some(mneme_cli::mcptrace::ScopeLabelPolicy::AlwaysHash);
+    let config = mneme_cli::mcptrace::config_from_cli_and_env(
+        args.trace_log.as_deref(),
+        args.trace_harness.as_deref(),
+        policy_override,
+        mneme_eval::fleettrace::TraceTransport::Unix,
+        &seed,
+        environment,
+    )?;
+    match mneme_cli::mcptrace::TraceLogger::open(config) {
+        Ok(logger) => Some(std::sync::Arc::new(logger)),
+        Err(error) => {
+            eprintln!("mnemed: trace logger disabled: {error}");
+            None
+        }
+    }
 }
 
 /// Report readiness as one JSON line on stdout.
@@ -246,6 +279,7 @@ fn admit(
     slots: &std::sync::Arc<Slots>,
     coordinator: &std::sync::Arc<super::coordinator::Daemon>,
     policy: &std::sync::Arc<super::capability::Policy>,
+    tracer: Option<&std::sync::Arc<mneme_cli::mcptrace::TraceLogger>>,
 ) {
     let Some(slot) = slots.acquire() else {
         reply(
@@ -256,11 +290,12 @@ fn admit(
     };
     let coordinator = std::sync::Arc::clone(coordinator);
     let policy = std::sync::Arc::clone(policy);
+    let tracer = tracer.map(std::sync::Arc::clone);
     let spawned = std::thread::Builder::new()
         .name("mnemed-connection".to_owned())
         .spawn(move || {
             let _slot = slot;
-            connection(stream, &coordinator, &policy);
+            connection(stream, &coordinator, &policy, tracer.as_deref());
         });
     if let Err(error) = spawned {
         eprintln!("mnemed: connection thread: {error}");
@@ -271,6 +306,7 @@ fn connection(
     mut stream: std::os::unix::net::UnixStream,
     coordinator: &super::coordinator::Daemon,
     policy: &super::capability::Policy,
+    tracer: Option<&mneme_cli::mcptrace::TraceLogger>,
 ) {
     let watchdog = match super::wire::Watchdog::arm(&stream) {
         Ok(watchdog) => watchdog,
@@ -289,7 +325,7 @@ fn connection(
             Err(error) => Err(error),
         };
         match request {
-            Ok(request) => answer(stream, coordinator, policy, &request, watchdog),
+            Ok(request) => answer(stream, coordinator, policy, tracer, &request, watchdog),
             Err(error) => {
                 debug_assert!(!error.is_empty(), "a refused request states a reason");
                 reply(&mut stream, &super::protocol::refusal(&error))
@@ -311,6 +347,7 @@ fn answer(
     mut stream: std::os::unix::net::UnixStream,
     coordinator: &super::coordinator::Daemon,
     policy: &super::capability::Policy,
+    tracer: Option<&mneme_cli::mcptrace::TraceLogger>,
     request: &super::protocol::Request,
     watchdog: super::wire::Watchdog,
 ) {
@@ -320,9 +357,21 @@ fn answer(
             &super::protocol::accepted("status", coordinator.status()),
         ),
         super::protocol::Operation::Mcp => {
+            let trace_start = tracer.map(|_| mneme_cli::mcptrace::monotonic_nanos());
             let (frame, fence) = mcp(coordinator, policy, request, &watchdog.deadline());
             let delivered = deliver(&mut stream, &frame);
             drop(fence);
+            if let (Some(tracer), Some(start)) = (tracer, trace_start) {
+                let elapsed = mneme_cli::mcptrace::elapsed_us(start);
+                let inner_resp = frame.get("body").filter(|v| !v.is_null());
+                tracer.record_exchange_on(
+                    mneme_eval::fleettrace::TraceTransport::Unix,
+                    request.body.as_ref(),
+                    inner_resp,
+                    request.scope.as_deref(),
+                    elapsed,
+                );
+            }
             if let Err(error) = delivered {
                 eprintln!("mnemed: reply: {error}");
             }
