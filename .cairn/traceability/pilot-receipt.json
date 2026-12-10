@@ -1,0 +1,766 @@
+{
+  "schema_version": "mneme.kernel-traceability-pilot-receipt.v1",
+  "pilot_id": "mneme-issue-18-verified-decision-kernel",
+  "issue": "OnixResearch/mneme#18",
+  "manifest_path": ".cairn/traceability/pilot-manifest.json",
+  "manifest_blake3": "b7ebc9a1a1817500b83f883d66a4b8e2a4152bed4e82519cf657383cdbebaeb6",
+  "candidate": {
+    "repository": "OnixResearch/mneme",
+    "engine_repository": "OnixResearch/mneme-core",
+    "engine_pin": {
+      "revision": "921ec40a67ec509ccc0414698b3b7be54f30716a",
+      "nar_hash": "sha256-Q8CyvVgEcYeTGscgCmd8pfFPoVZLE5U7g5c8hoPDblQ=",
+      "source": "git+https://github.com/OnixResearch/mneme-core.git?rev=921ec40a67ec509ccc0414698b3b7be54f30716a#921ec40a67ec509ccc0414698b3b7be54f30716a"
+    },
+    "spec_path": "openspec/specs/verified-decision-kernel/spec.md",
+    "spec_sha256": "c4baefe7ceadd7a9e5821cd15f8e78903eb754892c210ff6574f70bbd404a415",
+    "spec_blake3": "1c9f8ac9f2d5daf595f5cdd91411284779ae4c1cb20d24195ebcc14254b53d36"
+  },
+  "cairn_profile": {
+    "expected_report_schema": "cairn.content-bound-trace-index.v2",
+    "anchor_kind": "rust_item_v1",
+    "adapter": "cairn.saved-rust-bytes.v1",
+    "parser": "syn-2.0.117",
+    "structural_schema": "cairn.rust-item-binding.v1"
+  },
+  "octet_profile": {
+    "profiles_schema": "octet-structural-linkage-profiles/v1",
+    "profile_id": "cairn-structural-trace-v2",
+    "projection_schema": "octet-structural-linkage-projection/v1",
+    "receipt_schema": "octet-structural-linkage-receipt/v1",
+    "mapping_id": "octet-cairn-structural-linkage-v1",
+    "mapping_version": "1",
+    "disposition": "structural_linkage",
+    "evidence_class": "structural_linkage",
+    "evidence_tier": "structural_linkage",
+    "command_execution_allowed": false
+  },
+  "rust_configuration": {
+    "source_path": ".cairn/traceability/rust-config.json",
+    "file_blake3": "b62b86d8cad44db0cd7a82065a866ce632137f344e81695df8e333b432befc68",
+    "schema_version": "cairn.rust-item-configuration.v1",
+    "target": "x86_64-unknown-linux-gnu",
+    "features": [],
+    "declared_features": [
+      "debug"
+    ],
+    "cfg": []
+  },
+  "proof_artifacts": {
+    "inventory_path": "proofs/kernel/inventory.json",
+    "inventory_blake3": "36609afd51a12b77f22f86f97b0336919b45b00a19be229b5306882b0b140ec3",
+    "theorem_count": 445,
+    "kernel_function_count": 148,
+    "translation_path": "proofs/kernel/MnemeKernel.lean",
+    "translation_sha256": "515f4fbb1c5f0501837b01a15ee35bae5d1d18401deaf5a2413772f3cc6523ef",
+    "translation_blake3": "0a97bd7c979c3ef9dbf411e3c200622808940f87cfadfa0eaefe981861d907d8",
+    "kernel_source_tree_blake3": "c9ffb2d19c4a48fe667e2a6b9111a8b20cc4cb0c1e0fc50eb04c7c133bc78197",
+    "proof_gate_profile": {
+      "receipt_format": "mneme-kernel-proof-receipt/v2",
+      "receipt_version": 2,
+      "expected_lean": "4.35.0",
+      "supported_platform": "x86_64-linux",
+      "allowed_axioms": [
+        "Classical.choice",
+        "Quot.sound",
+        "propext"
+      ],
+      "inventory_path": "proofs/kernel/inventory.json",
+      "translation_path": "proofs/kernel/MnemeKernel.lean",
+      "verifier_path": "scripts/verify-kernel-proofs.mjs"
+    },
+    "retained_proof_receipt": null,
+    "proof_gate_status": "missing"
+  },
+  "non_claims": [
+    "structural linkage records content-bound requirement-to-item-to-theorem references only",
+    "structural linkage never satisfies formal_proof clauses or substitutes for executing just proofs",
+    "passing nix flake check alone is not reported as kernel-proof success",
+    "a scenario link never implies coverage of its entire parent requirement",
+    "does not establish natural-language prose-to-code correspondence",
+    "does not establish Charon/Aeneas extraction soundness, Lean kernel soundness, shell I/O correctness, or whole-program correctness"
+  ],
+  "obligations": [
+    {
+      "pilot_id": "mneme.kernel.admission.idempotent_replay",
+      "chain_kind": "complete",
+      "implies_parent_coverage": false,
+      "native_obligation": {
+        "id": "baseline:verified-decision-kernel#requirement:Every kernel decision has proved properties/scenario:A retry is answered from the stored command",
+        "kind": "scenario",
+        "title": "A retry is answered from the stored command",
+        "parent_requirement": "Every kernel decision has proved properties",
+        "parent_requirement_id": "baseline:verified-decision-kernel#requirement:Every kernel decision has proved properties",
+        "source_path": "openspec/specs/verified-decision-kernel/spec.md",
+        "source_sha256": "c4baefe7ceadd7a9e5821cd15f8e78903eb754892c210ff6574f70bbd404a415",
+        "source_blake3": "1c9f8ac9f2d5daf595f5cdd91411284779ae4c1cb20d24195ebcc14254b53d36",
+        "identity_sha256": "cf9026fc4254462ae2370bbf5e9b74789dba34b492e3e8b34b97f31024c9eb54",
+        "version_sha256": "5b89c1bd304cec8ecabca0e789e9e572af241b33e91747bea44bb351cab6c83a",
+        "section_start_byte": 2629,
+        "section_end_byte": 2882,
+        "section_blake3": "3b54fa5ebd182e50356bcc6c1db5d32694ae265d11810a51c8de51d78790c858",
+        "start_line": 61
+      },
+      "kernel_subject": "admission::decide_commit",
+      "rust_item": {
+        "source_path": "crates/mneme-kernel/src/admission.rs",
+        "source_file_blake3": "4c24d3b50aebaab70c0d4dad479e569f9651bd9ea147f94f686884de5713964d",
+        "item_kind": "fn",
+        "item_name": "decide_commit",
+        "start_byte": 2723,
+        "end_byte": 3339,
+        "raw_item_blake3": "8c04db3cd8b1899047a57cc651fca2fa9266d8d000dc864d319d4b7cafac2191",
+        "normalized_item_blake3": "2c7041e0384d1144d3fffdbbcdb39ac228ec88b436328474a7b1e6d57ecf317c",
+        "token_count": 84,
+        "scoped_locator": "admission/fn:decide_commit#0",
+        "kernel_subject": "admission::decide_commit"
+      },
+      "declared_dependencies": [
+        {
+          "source_path": "crates/mneme-kernel/src/admission.rs",
+          "source_file_blake3": "4c24d3b50aebaab70c0d4dad479e569f9651bd9ea147f94f686884de5713964d",
+          "item_kind": "fn",
+          "item_name": "same_request",
+          "start_byte": 2328,
+          "end_byte": 2678,
+          "raw_item_blake3": "209aa7fd1bf2ccbd391c19739704594aed2afeb011cc0ebb0ba0407d6d5bb3b2",
+          "normalized_item_blake3": "12a826d0fdb8cfb0f1a22afb38833bb66919c009b4f3dd56e6a96041f78118e0",
+          "token_count": 85,
+          "scoped_locator": "admission/fn:same_request#0",
+          "kernel_subject": "admission::same_request"
+        },
+        {
+          "source_path": "crates/mneme-kernel/src/hashing.rs",
+          "source_file_blake3": "0994a3f0475f6c51c5baab65d84b518fb18b123fda8ad84aa16d31ec2994610a",
+          "item_kind": "fn",
+          "item_name": "digest_eq",
+          "start_byte": 576,
+          "end_byte": 682,
+          "raw_item_blake3": "105edc5ce8c04908b1d2a106a25f29c7f641e3379b75251ee3362f03e4db52f9",
+          "normalized_item_blake3": "ecc29e9143b7e27077f24588bcc74476650d536cca50ad72d3d44da976df9a15",
+          "token_count": 33,
+          "scoped_locator": "hashing/fn:digest_eq#0",
+          "kernel_subject": "hashing::digest_eq"
+        }
+      ],
+      "proof_bindings": [
+        {
+          "name": "mneme_kernel.admission.decide_commit_stored",
+          "file": "proofs/kernel/MnemeKernelProofs/Admission.lean",
+          "file_blake3": "155dc3fb8c115478c9041dd17f03c44be79d7d93888f8e671896173caa791a74",
+          "subjects": [
+            "admission::decide_commit"
+          ],
+          "statement": "(facts : CommitFacts) (s : StoredCommand) (h : facts.stored = some s) : ∃ d, decide_commit facts = ok d ∧ (d = CommitDecision.Replay ∨ d = CommitDecision.IdempotencyConflict)",
+          "statement_blake3": "fe4903ec913c2f49881dcdca293fd979c92ec94c59f0c54737e2069fe309fcb4",
+          "verified_in_lean_source": true
+        },
+        {
+          "name": "mneme_kernel.admission.decide_commit_replay",
+          "file": "proofs/kernel/MnemeKernelProofs/Admission.lean",
+          "file_blake3": "155dc3fb8c115478c9041dd17f03c44be79d7d93888f8e671896173caa791a74",
+          "subjects": [
+            "admission::decide_commit",
+            "admission::same_request"
+          ],
+          "statement": "(facts : CommitFacts) : ∃ d, decide_commit facts = ok d ∧ (d = CommitDecision.Replay → ∃ s, facts.stored = some s ∧ ((∃ k, s.fingerprint = some k ∧ facts.fingerprint = some k) ∨ ((s.fingerprint = none ∨ facts.fingerprint = none) ∧ s.command = facts.command)))",
+          "statement_blake3": "39fb2c3f15e2c144e42d0486bf9248956ded12460a058c1a560d96d9c3813c00",
+          "verified_in_lean_source": true
+        },
+        {
+          "name": "mneme_kernel.admission.decide_commit_conflict_of_distinct_fingerprints",
+          "file": "proofs/kernel/MnemeKernelProofs/Admission.lean",
+          "file_blake3": "155dc3fb8c115478c9041dd17f03c44be79d7d93888f8e671896173caa791a74",
+          "subjects": [
+            "admission::decide_commit",
+            "admission::same_request"
+          ],
+          "statement": "(facts : CommitFacts) (s : StoredCommand) (k o : hashing.Digest) (hs : facts.stored = some s) (hk : s.fingerprint = some k) (ho : facts.fingerprint = some o) (hne : k ≠ o) : decide_commit facts = ok CommitDecision.IdempotencyConflict",
+          "statement_blake3": "fefbfd2568fa6b0eadb7c2b28ae8329b311103c61a352a7e459fd0d12da65ed9",
+          "verified_in_lean_source": true
+        },
+        {
+          "name": "mneme_kernel.admission.decide_commit_total",
+          "file": "proofs/kernel/MnemeKernelProofs/Admission.lean",
+          "file_blake3": "155dc3fb8c115478c9041dd17f03c44be79d7d93888f8e671896173caa791a74",
+          "subjects": [
+            "admission::decide_commit"
+          ],
+          "statement": "(facts : CommitFacts) : ∃ d : CommitDecision, decide_commit facts = ok d",
+          "statement_blake3": "5b516111c5a8ef510f7980bc8743d22034fd0f74df31a6c4456c37601c7eacc4",
+          "verified_in_lean_source": true
+        }
+      ],
+      "gate_enforcer": null,
+      "gate_enforcer_blake3": null,
+      "partial_reason": null,
+      "scope_note": "Binds the pure commit-admission replay/conflict decision and its helper digest equality to inventoried Lean theorems; excludes coordinator SQLite transaction framing.",
+      "binding_blake3": "115179ee0199bac66f2b96c25af83b7719c2970a1f9e08a5dece1910db151d93"
+    },
+    {
+      "pilot_id": "mneme.kernel.admission.shell_needs_decision",
+      "chain_kind": "complete",
+      "implies_parent_coverage": false,
+      "native_obligation": {
+        "id": "baseline:verified-decision-kernel#requirement:Decisions live in a pure kernel/scenario:A shell needs a decision",
+        "kind": "scenario",
+        "title": "A shell needs a decision",
+        "parent_requirement": "Decisions live in a pure kernel",
+        "parent_requirement_id": "baseline:verified-decision-kernel#requirement:Decisions live in a pure kernel",
+        "source_path": "openspec/specs/verified-decision-kernel/spec.md",
+        "source_sha256": "c4baefe7ceadd7a9e5821cd15f8e78903eb754892c210ff6574f70bbd404a415",
+        "source_blake3": "1c9f8ac9f2d5daf595f5cdd91411284779ae4c1cb20d24195ebcc14254b53d36",
+        "identity_sha256": "3e6149bb600961f95463d69a7c52b3ba265a7f36bd3da92eeab01b003363f4ed",
+        "version_sha256": "94832006fa16afe9a0e94d88c1a62f292bf4e2b53a1709b551fe8ceb9cc345e0",
+        "section_start_byte": 641,
+        "section_end_byte": 953,
+        "section_blake3": "cbe0e4f4fc677e5a51245ee26e46309bbc841b4153b407d1bdf6e5581acc7330",
+        "start_line": 18
+      },
+      "kernel_subject": "admission::decide_commit",
+      "rust_item": {
+        "source_path": "crates/mneme-kernel/src/admission.rs",
+        "source_file_blake3": "4c24d3b50aebaab70c0d4dad479e569f9651bd9ea147f94f686884de5713964d",
+        "item_kind": "fn",
+        "item_name": "decide_commit",
+        "start_byte": 2723,
+        "end_byte": 3339,
+        "raw_item_blake3": "8c04db3cd8b1899047a57cc651fca2fa9266d8d000dc864d319d4b7cafac2191",
+        "normalized_item_blake3": "2c7041e0384d1144d3fffdbbcdb39ac228ec88b436328474a7b1e6d57ecf317c",
+        "token_count": 84,
+        "scoped_locator": "admission/fn:decide_commit#0",
+        "kernel_subject": "admission::decide_commit"
+      },
+      "declared_dependencies": [
+        {
+          "source_path": "crates/mneme-kernel/src/admission.rs",
+          "source_file_blake3": "4c24d3b50aebaab70c0d4dad479e569f9651bd9ea147f94f686884de5713964d",
+          "item_kind": "fn",
+          "item_name": "same_request",
+          "start_byte": 2328,
+          "end_byte": 2678,
+          "raw_item_blake3": "209aa7fd1bf2ccbd391c19739704594aed2afeb011cc0ebb0ba0407d6d5bb3b2",
+          "normalized_item_blake3": "12a826d0fdb8cfb0f1a22afb38833bb66919c009b4f3dd56e6a96041f78118e0",
+          "token_count": 85,
+          "scoped_locator": "admission/fn:same_request#0",
+          "kernel_subject": "admission::same_request"
+        },
+        {
+          "source_path": "crates/mneme-kernel/src/hashing.rs",
+          "source_file_blake3": "0994a3f0475f6c51c5baab65d84b518fb18b123fda8ad84aa16d31ec2994610a",
+          "item_kind": "fn",
+          "item_name": "digest_eq",
+          "start_byte": 576,
+          "end_byte": 682,
+          "raw_item_blake3": "105edc5ce8c04908b1d2a106a25f29c7f641e3379b75251ee3362f03e4db52f9",
+          "normalized_item_blake3": "ecc29e9143b7e27077f24588bcc74476650d536cca50ad72d3d44da976df9a15",
+          "token_count": 33,
+          "scoped_locator": "hashing/fn:digest_eq#0",
+          "kernel_subject": "hashing::digest_eq"
+        }
+      ],
+      "proof_bindings": [
+        {
+          "name": "mneme_kernel.admission.decide_commit_fresh",
+          "file": "proofs/kernel/MnemeKernelProofs/Admission.lean",
+          "file_blake3": "155dc3fb8c115478c9041dd17f03c44be79d7d93888f8e671896173caa791a74",
+          "subjects": [
+            "admission::decide_commit"
+          ],
+          "statement": "(facts : CommitFacts) (h : facts.stored = none) : decide_commit facts = ok (if facts.base_is_current = false then CommitDecision.StaleBase else if facts.generation_is_pinned = false then CommitDecision.BarrierAdvanced else CommitDecision.Proceed)",
+          "statement_blake3": "de40571978e3f6cd6da3aab7cee4689d77791139d3f8618dd5263dacacb941dd",
+          "verified_in_lean_source": true
+        },
+        {
+          "name": "mneme_kernel.admission.decide_commit_proceed",
+          "file": "proofs/kernel/MnemeKernelProofs/Admission.lean",
+          "file_blake3": "155dc3fb8c115478c9041dd17f03c44be79d7d93888f8e671896173caa791a74",
+          "subjects": [
+            "admission::decide_commit"
+          ],
+          "statement": "(facts : CommitFacts) : ∃ d, decide_commit facts = ok d ∧ (d = CommitDecision.Proceed → facts.stored = none ∧ facts.base_is_current = true ∧ facts.generation_is_pinned = true)",
+          "statement_blake3": "a51054dcab71d98514c9d0589a04eebad8821805c186db15ae2685e8b8d06c5f",
+          "verified_in_lean_source": true
+        },
+        {
+          "name": "mneme_kernel.admission.decide_commit_total",
+          "file": "proofs/kernel/MnemeKernelProofs/Admission.lean",
+          "file_blake3": "155dc3fb8c115478c9041dd17f03c44be79d7d93888f8e671896173caa791a74",
+          "subjects": [
+            "admission::decide_commit"
+          ],
+          "statement": "(facts : CommitFacts) : ∃ d : CommitDecision, decide_commit facts = ok d",
+          "statement_blake3": "5b516111c5a8ef510f7980bc8743d22034fd0f74df31a6c4456c37601c7eacc4",
+          "verified_in_lean_source": true
+        }
+      ],
+      "gate_enforcer": null,
+      "gate_enforcer_blake3": null,
+      "partial_reason": null,
+      "scope_note": "Binds the pure commit-decision side of this scenario only; shell fact gathering and effect execution remain outside kernel proof scope.",
+      "binding_blake3": "4b3488ef88d45f51da9b16e51e8cdcda8568d8da7de3e88739a78df97c5a35cf"
+    },
+    {
+      "pilot_id": "mneme.kernel.claim.retraction_terminal",
+      "chain_kind": "complete",
+      "implies_parent_coverage": false,
+      "native_obligation": {
+        "id": "baseline:verified-decision-kernel#requirement:Every kernel decision has proved properties/scenario:Retraction is final",
+        "kind": "scenario",
+        "title": "Retraction is final",
+        "parent_requirement": "Every kernel decision has proved properties",
+        "parent_requirement_id": "baseline:verified-decision-kernel#requirement:Every kernel decision has proved properties",
+        "source_path": "openspec/specs/verified-decision-kernel/spec.md",
+        "source_sha256": "c4baefe7ceadd7a9e5821cd15f8e78903eb754892c210ff6574f70bbd404a415",
+        "source_blake3": "1c9f8ac9f2d5daf595f5cdd91411284779ae4c1cb20d24195ebcc14254b53d36",
+        "identity_sha256": "c93af2732a21c3ad6c338d716ec7bde9a715be216225265fc43357963ff72e35",
+        "version_sha256": "dcbe56bce9a74322b88635de03fe0215b990fdbb1b266495e1c366081e489e71",
+        "section_start_byte": 3546,
+        "section_end_byte": 3684,
+        "section_blake3": "9866131bbb987a8ea6e540c0ea4561c22738b3fbf4047d0e46c671f2395d69fe",
+        "start_line": 81
+      },
+      "kernel_subject": "claim::transition_allowed",
+      "rust_item": {
+        "source_path": "crates/mneme-kernel/src/claim.rs",
+        "source_file_blake3": "9e032421017ae4a61c69b10ec3269e9732c58bed48157b30323b422048f5cec8",
+        "item_kind": "fn",
+        "item_name": "transition_allowed",
+        "start_byte": 1314,
+        "end_byte": 1786,
+        "raw_item_blake3": "7279b3929616e078209cdc8c2bdc74cc0942413e4085588998ed0cbfeceb097a",
+        "normalized_item_blake3": "02dae8389b2f8a663f72060bfd0e47d4fd00eb17d8fcd9eaaad06390dbe49062",
+        "token_count": 106,
+        "scoped_locator": "claim/fn:transition_allowed#0",
+        "kernel_subject": "claim::transition_allowed"
+      },
+      "declared_dependencies": [
+        {
+          "source_path": "crates/mneme-kernel/src/claim.rs",
+          "source_file_blake3": "9e032421017ae4a61c69b10ec3269e9732c58bed48157b30323b422048f5cec8",
+          "item_kind": "fn",
+          "item_name": "revision_admissible",
+          "start_byte": 4551,
+          "end_byte": 4941,
+          "raw_item_blake3": "f1d3e7e5095087cc4e9df12f99a4e1d67357fe960dd2cc3ca8f8d8b67c83b921",
+          "normalized_item_blake3": "7cea04ed7176f96e9e4a7e7a3c28349081f69a2383174b76466a9f7a2c316735",
+          "token_count": 73,
+          "scoped_locator": "claim/fn:revision_admissible#0",
+          "kernel_subject": "claim::revision_admissible"
+        }
+      ],
+      "proof_bindings": [
+        {
+          "name": "mneme_kernel.claim.retracted_is_terminal",
+          "file": "proofs/kernel/MnemeKernelProofs/Claim.lean",
+          "file_blake3": "063df20cac1e2cd1f8cac02f03ebbc364b7b8e637ad69eea527c3a0a8062c4e2",
+          "subjects": [
+            "claim::transition_allowed"
+          ],
+          "statement": "(next : Lifecycle) : transition_allowed (some Lifecycle.Retracted) next = ok false",
+          "statement_blake3": "4bb85d1f6f7318b79342e67cf75c459c840e560c664c8bdd6fc12a9fc9f7a467",
+          "verified_in_lean_source": true
+        },
+        {
+          "name": "mneme_kernel.claim.transition_allowed_total",
+          "file": "proofs/kernel/MnemeKernelProofs/Claim.lean",
+          "file_blake3": "063df20cac1e2cd1f8cac02f03ebbc364b7b8e637ad69eea527c3a0a8062c4e2",
+          "subjects": [
+            "claim::transition_allowed"
+          ],
+          "statement": "(prior : Option Lifecycle) (next : Lifecycle) : ∃ allowed, transition_allowed prior next = ok allowed",
+          "statement_blake3": "4cf2120f6171f161e0a4f43e2168a004508c5687c4492c8dce9bccbc072bfae5",
+          "verified_in_lean_source": true
+        }
+      ],
+      "gate_enforcer": null,
+      "gate_enforcer_blake3": null,
+      "partial_reason": null,
+      "scope_note": "Binds assertion lifecycle transition admissibility to inventoried Lean theorems; excludes storage/ledger commit enforcement.",
+      "binding_blake3": "26a475c0a4480d49391833b1748b14a1f81f899e904b33535f70cbd2c8c6efc7"
+    },
+    {
+      "pilot_id": "mneme.kernel.completeness.absence_requires_complete",
+      "chain_kind": "complete",
+      "implies_parent_coverage": false,
+      "native_obligation": {
+        "id": "baseline:verified-decision-kernel#requirement:Every kernel decision has proved properties/scenario:Absence needs a complete answer",
+        "kind": "scenario",
+        "title": "Absence needs a complete answer",
+        "parent_requirement": "Every kernel decision has proved properties",
+        "parent_requirement_id": "baseline:verified-decision-kernel#requirement:Every kernel decision has proved properties",
+        "source_path": "openspec/specs/verified-decision-kernel/spec.md",
+        "source_sha256": "c4baefe7ceadd7a9e5821cd15f8e78903eb754892c210ff6574f70bbd404a415",
+        "source_blake3": "1c9f8ac9f2d5daf595f5cdd91411284779ae4c1cb20d24195ebcc14254b53d36",
+        "identity_sha256": "6b8ea3d25f45569441064192e2805e417623c3270de6c034e0dd410e509c2f6d",
+        "version_sha256": "b3b291d8f71a25a140ca503ecd9bf4241725e34ce4e3566c5974a4e4d9c4d62d",
+        "section_start_byte": 3314,
+        "section_end_byte": 3546,
+        "section_blake3": "4425a3b1ec06e46f7ad36e7560bec5601f6eb42d5ff23fcb086470df601ce748",
+        "start_line": 76
+      },
+      "kernel_subject": "completeness::absence_established",
+      "rust_item": {
+        "source_path": "crates/mneme-kernel/src/completeness.rs",
+        "source_file_blake3": "8c1e1e3e4d5b7cd6546b6c0a7ee9179085343f9b7c78097e85863560f562c0ee",
+        "item_kind": "fn",
+        "item_name": "absence_established",
+        "start_byte": 1762,
+        "end_byte": 1867,
+        "raw_item_blake3": "09ac91b5f3d518a2036a532b87abe4e628db77473f74e74701ce3faf5fd0ad24",
+        "normalized_item_blake3": "44b150a7beac8cdbc78c955db132acd1ac8a1ba3382ab6ffe89f1026aa426de8",
+        "token_count": 23,
+        "scoped_locator": "completeness/fn:absence_established#0",
+        "kernel_subject": "completeness::absence_established"
+      },
+      "declared_dependencies": [
+        {
+          "source_path": "crates/mneme-kernel/src/completeness.rs",
+          "source_file_blake3": "8c1e1e3e4d5b7cd6546b6c0a7ee9179085343f9b7c78097e85863560f562c0ee",
+          "item_kind": "fn",
+          "item_name": "answer_complete",
+          "start_byte": 1465,
+          "end_byte": 1700,
+          "raw_item_blake3": "78909b522e15dd070f1424d196fcfbb8fc24585943cf1b7f6fd7fa5976c8f50b",
+          "normalized_item_blake3": "45187696d091c8a5f7b25ff336a26b2f286076c9c503c68b872a1a8b8e21e45f",
+          "token_count": 41,
+          "scoped_locator": "completeness/fn:answer_complete#0",
+          "kernel_subject": "completeness::answer_complete"
+        }
+      ],
+      "proof_bindings": [
+        {
+          "name": "mneme_kernel.completeness.absence_established_iff",
+          "file": "proofs/kernel/MnemeKernelProofs/Completeness.lean",
+          "file_blake3": "29a805d299aec2ef81a92bf196b0c46d73224e45e0dd4f0863b50848d1bd8b53",
+          "subjects": [
+            "completeness::absence_established"
+          ],
+          "statement": "(facts : AnswerFacts) : absence_established facts = ok true ↔ facts.rows.val = 0 ∧ facts.exhaustive = true ∧ facts.coverage = Coverage.Complete ∧ facts.limit_reached = false ∧ facts.declaration_valid = true ∧ facts.generation_current = true",
+          "statement_blake3": "e73b0be8fd75a35ef8b69d7808e926c0d093810b4baf663138845d6fd614993c",
+          "verified_in_lean_source": true
+        },
+        {
+          "name": "mneme_kernel.completeness.absence_implies_complete",
+          "file": "proofs/kernel/MnemeKernelProofs/Completeness.lean",
+          "file_blake3": "29a805d299aec2ef81a92bf196b0c46d73224e45e0dd4f0863b50848d1bd8b53",
+          "subjects": [
+            "completeness::absence_established",
+            "completeness::answer_complete"
+          ],
+          "statement": "(facts : AnswerFacts) (h : absence_established facts = ok true) : answer_complete facts = ok true",
+          "statement_blake3": "145d27d4b2d6558d75914ec2e3cc6e1c83d32e5dac1692a1f130fd565a3ae93e",
+          "verified_in_lean_source": true
+        },
+        {
+          "name": "mneme_kernel.completeness.absence_established_total",
+          "file": "proofs/kernel/MnemeKernelProofs/Completeness.lean",
+          "file_blake3": "29a805d299aec2ef81a92bf196b0c46d73224e45e0dd4f0863b50848d1bd8b53",
+          "subjects": [
+            "completeness::absence_established"
+          ],
+          "statement": "(facts : AnswerFacts) : ∃ established, absence_established facts = ok established",
+          "statement_blake3": "5c8b25cb80d734455b6d427b4f9038caf350625e0718385e3c249b0f3541e248",
+          "verified_in_lean_source": true
+        }
+      ],
+      "gate_enforcer": null,
+      "gate_enforcer_blake3": null,
+      "partial_reason": null,
+      "scope_note": "Binds absence establishment and completeness checking to inventoried Lean theorems; excludes query-engine fact collection.",
+      "binding_blake3": "b0a2ce9dfba8d124ac14f44a10b2ef714677336fdd701f550a1afcaceff67797"
+    },
+    {
+      "pilot_id": "mneme.kernel.gate.reproducible_pass",
+      "chain_kind": "partial",
+      "implies_parent_coverage": false,
+      "native_obligation": {
+        "id": "baseline:verified-decision-kernel#requirement:The gate is reproducible and states its limits/scenario:The gate passes",
+        "kind": "scenario",
+        "title": "The gate passes",
+        "parent_requirement": "The gate is reproducible and states its limits",
+        "parent_requirement_id": "baseline:verified-decision-kernel#requirement:The gate is reproducible and states its limits",
+        "source_path": "openspec/specs/verified-decision-kernel/spec.md",
+        "source_sha256": "c4baefe7ceadd7a9e5821cd15f8e78903eb754892c210ff6574f70bbd404a415",
+        "source_blake3": "1c9f8ac9f2d5daf595f5cdd91411284779ae4c1cb20d24195ebcc14254b53d36",
+        "identity_sha256": "dbc76d765394a12e12d853a19b860683e33b6a497f628462e1ee5fe9c5f3483c",
+        "version_sha256": "4828d698b8c7888f100f67e1f0f64c921dc0d56b8ea323f1aa058a70cff50ccb",
+        "section_start_byte": 4462,
+        "section_end_byte": 4812,
+        "section_blake3": "b7c66ba86ca6286eedffe0bb90bf329dd3f77144450d612ee079fbb70fc2588e",
+        "start_line": 101
+      },
+      "kernel_subject": null,
+      "rust_item": null,
+      "declared_dependencies": [],
+      "proof_bindings": [],
+      "gate_enforcer": "scripts/verify-core-dependency.mjs",
+      "gate_enforcer_blake3": "70ebafe1a3a7635cfaad211cdb9deba551a5a40666182599863bd9dfcda29fed",
+      "partial_reason": "Gate-level workflow obligation requiring live x86_64-linux execution of just proofs with Charon, Aeneas, and Lean 4.35.0; cannot be satisfied by structural linkage or nix flake check alone.",
+      "scope_note": "Bounded partial chain: binds the pinned core revision, translation, and proof-gate receipt envelope when supplied; remains incomplete without a live retained proof receipt.",
+      "binding_blake3": "fe1b786d4ef2f4b0be10b62dc5b4d69876e58e9ec293bf0a4df31d5a52b09571"
+    },
+    {
+      "pilot_id": "mneme.kernel.inventory.unlisted_theorem_rejected",
+      "chain_kind": "partial",
+      "implies_parent_coverage": false,
+      "native_obligation": {
+        "id": "baseline:verified-decision-kernel#requirement:Every kernel decision has proved properties/scenario:A theorem is added without an inventory row",
+        "kind": "scenario",
+        "title": "A theorem is added without an inventory row",
+        "parent_requirement": "Every kernel decision has proved properties",
+        "parent_requirement_id": "baseline:verified-decision-kernel#requirement:Every kernel decision has proved properties",
+        "source_path": "openspec/specs/verified-decision-kernel/spec.md",
+        "source_sha256": "c4baefe7ceadd7a9e5821cd15f8e78903eb754892c210ff6574f70bbd404a415",
+        "source_blake3": "1c9f8ac9f2d5daf595f5cdd91411284779ae4c1cb20d24195ebcc14254b53d36",
+        "identity_sha256": "de5a5c819eb76edf7203e1bb01054d1f425cafc4cb4f51e75ddd49a3686a5461",
+        "version_sha256": "041cc6d7fd431f322cb075ec0b3b3f1efc74048adb11c0d5aa08e24d7ae5026b",
+        "section_start_byte": 3684,
+        "section_end_byte": 3933,
+        "section_blake3": "ef886cfb5b9d19b64e4d3f5a70b4b902aa200c8eb7ccf4386270d65706ca3d26",
+        "start_line": 86
+      },
+      "kernel_subject": null,
+      "rust_item": null,
+      "declared_dependencies": [],
+      "proof_bindings": [],
+      "gate_enforcer": "scripts/verify-kernel-proofs.mjs",
+      "gate_enforcer_blake3": "e482e92f9f40683b0bd5e9aa9b1a13e308bdbd7af5048120538becb0718695f1",
+      "partial_reason": "Enforced by the engine proof-gate script over proofs/kernel/inventory.json rather than a single mneme-kernel Rust function; intentionally retained as an explicitly bounded partial chain.",
+      "scope_note": "Bounded partial chain: verifies that inventory.json and verify-kernel-proofs.mjs exist and remain bound, but cannot claim a Rust item anchor.",
+      "binding_blake3": "18717e969e95d494bbd363be881f4aa907ea48b5534d529af483407be029e53d"
+    },
+    {
+      "pilot_id": "mneme.kernel.publish.preserve_changed_content",
+      "chain_kind": "complete",
+      "implies_parent_coverage": false,
+      "native_obligation": {
+        "id": "baseline:verified-decision-kernel#requirement:Every kernel decision has proved properties/scenario:Changed content is never replaced",
+        "kind": "scenario",
+        "title": "Changed content is never replaced",
+        "parent_requirement": "Every kernel decision has proved properties",
+        "parent_requirement_id": "baseline:verified-decision-kernel#requirement:Every kernel decision has proved properties",
+        "source_path": "openspec/specs/verified-decision-kernel/spec.md",
+        "source_sha256": "c4baefe7ceadd7a9e5821cd15f8e78903eb754892c210ff6574f70bbd404a415",
+        "source_blake3": "1c9f8ac9f2d5daf595f5cdd91411284779ae4c1cb20d24195ebcc14254b53d36",
+        "identity_sha256": "793a0f033dd75067e820b15e6a10a7cecc72fa329e6103eda1385dbc37268f91",
+        "version_sha256": "ed53f7a7e1e99a2fa23752caae04af6929422b8d7cc5d1215946194e900a93c0",
+        "section_start_byte": 2882,
+        "section_end_byte": 3084,
+        "section_blake3": "2f451272954e2484443bf0fadf93fad4b75f0fa4deab67ee0f0a597f07673f4d",
+        "start_line": 66
+      },
+      "kernel_subject": "publish::decide_publication",
+      "rust_item": {
+        "source_path": "crates/mneme-kernel/src/publish.rs",
+        "source_file_blake3": "ff3a8448cc699c73feaf45d58850fc9bfa56bcebf1db22e2a2f7519b6a708b2a",
+        "item_kind": "fn",
+        "item_name": "decide_publication",
+        "start_byte": 1285,
+        "end_byte": 1760,
+        "raw_item_blake3": "d83159e99bdf30acfe21eacb3ac3f65f8fa28f6ce848de992042cdfe1d328896",
+        "normalized_item_blake3": "368a09edfb1d7e926523b8e4d2265859ccc0893a18169142da0cdf67c23e2100",
+        "token_count": 83,
+        "scoped_locator": "publish/fn:decide_publication#0",
+        "kernel_subject": "publish::decide_publication"
+      },
+      "declared_dependencies": [
+        {
+          "source_path": "crates/mneme-kernel/src/hashing.rs",
+          "source_file_blake3": "0994a3f0475f6c51c5baab65d84b518fb18b123fda8ad84aa16d31ec2994610a",
+          "item_kind": "fn",
+          "item_name": "digest_eq",
+          "start_byte": 576,
+          "end_byte": 682,
+          "raw_item_blake3": "105edc5ce8c04908b1d2a106a25f29c7f641e3379b75251ee3362f03e4db52f9",
+          "normalized_item_blake3": "ecc29e9143b7e27077f24588bcc74476650d536cca50ad72d3d44da976df9a15",
+          "token_count": 33,
+          "scoped_locator": "hashing/fn:digest_eq#0",
+          "kernel_subject": "hashing::digest_eq"
+        },
+        {
+          "source_path": "crates/mneme-kernel/src/hashing.rs",
+          "source_file_blake3": "0994a3f0475f6c51c5baab65d84b518fb18b123fda8ad84aa16d31ec2994610a",
+          "item_kind": "fn",
+          "item_name": "optional_digest_eq",
+          "start_byte": 757,
+          "end_byte": 988,
+          "raw_item_blake3": "27e23294887cf5380e3515c7c12ca7fd3eaf8c2a834ff0173c713244d0d15489",
+          "normalized_item_blake3": "f1ba802380a0762116bc1dbae632bd1efab3ff464dfe3ffd88b07e289c303c97",
+          "token_count": 63,
+          "scoped_locator": "hashing/fn:optional_digest_eq#0",
+          "kernel_subject": "hashing::optional_digest_eq"
+        }
+      ],
+      "proof_bindings": [
+        {
+          "name": "mneme_kernel.publish.decide_publication_replace_iff",
+          "file": "proofs/kernel/MnemeKernelProofs/Publish.lean",
+          "file_blake3": "0a8057492e6a6000388585f1fc8b2e1ea3d5beff3dfafcc519b843a17642f5b0",
+          "subjects": [
+            "publish::decide_publication"
+          ],
+          "statement": "(facts : PublicationFacts) : ∃ d, decide_publication facts = ok d ∧ (d = PublicationDecision.Replace ↔ facts.observed = facts.expected ∧ facts.observed ≠ some facts.desired)",
+          "statement_blake3": "75553146a23bb0a7c9e332c56c15de62a7dbfe42596b602f87282d4596981006",
+          "verified_in_lean_source": true
+        },
+        {
+          "name": "mneme_kernel.publish.decide_publication_diverged_iff",
+          "file": "proofs/kernel/MnemeKernelProofs/Publish.lean",
+          "file_blake3": "0a8057492e6a6000388585f1fc8b2e1ea3d5beff3dfafcc519b843a17642f5b0",
+          "subjects": [
+            "publish::decide_publication"
+          ],
+          "statement": "(facts : PublicationFacts) : ∃ d, decide_publication facts = ok d ∧ (d = PublicationDecision.Diverged ↔ facts.observed ≠ facts.expected ∧ facts.observed ≠ some facts.desired)",
+          "statement_blake3": "e4500c1d974a4819b1b9a25da343acb899b832845c23df607e28027ed140afbd",
+          "verified_in_lean_source": true
+        },
+        {
+          "name": "mneme_kernel.publish.decide_publication_total",
+          "file": "proofs/kernel/MnemeKernelProofs/Publish.lean",
+          "file_blake3": "0a8057492e6a6000388585f1fc8b2e1ea3d5beff3dfafcc519b843a17642f5b0",
+          "subjects": [
+            "publish::decide_publication"
+          ],
+          "statement": "(facts : PublicationFacts) : ∃ d : PublicationDecision, decide_publication facts = ok d",
+          "statement_blake3": "a9d9fc17c09432dd5632bdd91add2701b82eef3f671ac26ba1ac284ec1544758",
+          "verified_in_lean_source": true
+        }
+      ],
+      "gate_enforcer": null,
+      "gate_enforcer_blake3": null,
+      "partial_reason": null,
+      "scope_note": "Binds the pure publication decision and its digest-comparison helpers to inventoried Lean theorems; excludes filesystem quarantine/rename shell I/O.",
+      "binding_blake3": "d8a7513bd53456466595d8c68aaf3318622c1747ea1cea2d3753ef5c014f4312"
+    },
+    {
+      "pilot_id": "mneme.kernel.verdict.refuse_empty_evidence",
+      "chain_kind": "complete",
+      "implies_parent_coverage": false,
+      "native_obligation": {
+        "id": "baseline:verified-decision-kernel#requirement:Every kernel decision has proved properties/scenario:Nothing passes from no evidence",
+        "kind": "scenario",
+        "title": "Nothing passes from no evidence",
+        "parent_requirement": "Every kernel decision has proved properties",
+        "parent_requirement_id": "baseline:verified-decision-kernel#requirement:Every kernel decision has proved properties",
+        "source_path": "openspec/specs/verified-decision-kernel/spec.md",
+        "source_sha256": "c4baefe7ceadd7a9e5821cd15f8e78903eb754892c210ff6574f70bbd404a415",
+        "source_blake3": "1c9f8ac9f2d5daf595f5cdd91411284779ae4c1cb20d24195ebcc14254b53d36",
+        "identity_sha256": "0e1d64674eba4a8a83848452211b25efc3102df121d2f7b1c7b5bb73c5cc901c",
+        "version_sha256": "8b02c60cc7c0240afb002039419cbd9c61c058724615617b78c65ec3963757a0",
+        "section_start_byte": 3084,
+        "section_end_byte": 3314,
+        "section_blake3": "d2609956d5b194c08849474e6ab3896b80f1e996ca8f3f1f74c53689c3aa8e93",
+        "start_line": 71
+      },
+      "kernel_subject": "verdict::acceptance_satisfied",
+      "rust_item": {
+        "source_path": "crates/mneme-kernel/src/verdict.rs",
+        "source_file_blake3": "b5393363bda74f3100b3a9f2b8453d7fab67107076f50eae6c7c99a23e38b33f",
+        "item_kind": "fn",
+        "item_name": "acceptance_satisfied",
+        "start_byte": 2306,
+        "end_byte": 2424,
+        "raw_item_blake3": "934c3033262e639bd9e0fc13acacd7821d9230bd3adab16393bb5ea1b5f4abed",
+        "normalized_item_blake3": "0a9924dc722ac131c34098027ce36405987cc565deaf61109cfc3b3e7a42af60",
+        "token_count": 27,
+        "scoped_locator": "verdict/fn:acceptance_satisfied#0",
+        "kernel_subject": "verdict::acceptance_satisfied"
+      },
+      "declared_dependencies": [
+        {
+          "source_path": "crates/mneme-kernel/src/verdict.rs",
+          "source_file_blake3": "b5393363bda74f3100b3a9f2b8453d7fab67107076f50eae6c7c99a23e38b33f",
+          "item_kind": "fn",
+          "item_name": "aggregate",
+          "start_byte": 1832,
+          "end_byte": 2184,
+          "raw_item_blake3": "03fa18c3edcd534573c49a4f174f891d28663669147717dd66fc770eddb58e4f",
+          "normalized_item_blake3": "be768b999fd90867a4ce12260133fdf9b2afe299c91ec2b2cbac14a5ea2941b5",
+          "token_count": 70,
+          "scoped_locator": "verdict/fn:aggregate#0",
+          "kernel_subject": "verdict::aggregate"
+        },
+        {
+          "source_path": "crates/mneme-kernel/src/verdict.rs",
+          "source_file_blake3": "b5393363bda74f3100b3a9f2b8453d7fab67107076f50eae6c7c99a23e38b33f",
+          "item_kind": "fn",
+          "item_name": "merge",
+          "start_byte": 932,
+          "end_byte": 1076,
+          "raw_item_blake3": "d2695bc308855daea13e329d33b1d5efe0f8c507007ef1e930246cdc1fa3a962",
+          "normalized_item_blake3": "5e3e1870bb1e88a11ea0cbb373718d18cb735a45e06adc79519fe1339b46bf96",
+          "token_count": 33,
+          "scoped_locator": "verdict/fn:merge#0",
+          "kernel_subject": "verdict::merge"
+        },
+        {
+          "source_path": "crates/mneme-kernel/src/verdict.rs",
+          "source_file_blake3": "b5393363bda74f3100b3a9f2b8453d7fab67107076f50eae6c7c99a23e38b33f",
+          "item_kind": "fn",
+          "item_name": "severity",
+          "start_byte": 701,
+          "end_byte": 893,
+          "raw_item_blake3": "6482950e3792d5849bad51bf850c878ac052b9696f71b6049c505304c1b242cc",
+          "normalized_item_blake3": "597396d380fa26cecb39d886abb07414d48c87dac2dab27a9ee76d8bf7262eb4",
+          "token_count": 40,
+          "scoped_locator": "verdict/fn:severity#0",
+          "kernel_subject": "verdict::severity"
+        }
+      ],
+      "proof_bindings": [
+        {
+          "name": "mneme_kernel.verdict.acceptance_not_satisfied_when_empty",
+          "file": "proofs/kernel/MnemeKernelProofs/Verdict.lean",
+          "file_blake3": "843e7183567059b4989e5440a54b4ad06ccb57e018a5c7d867b62975df403158",
+          "subjects": [
+            "verdict::acceptance_satisfied"
+          ],
+          "statement": "(s : Slice Status) (h : s.val = []) : acceptance_satisfied s = ok false",
+          "statement_blake3": "d00158a71e25a228d0ccdae1c0f73446f06ba5d13537d69ac8ac4abc831cd4d3",
+          "verified_in_lean_source": true
+        },
+        {
+          "name": "mneme_kernel.verdict.acceptance_satisfied_iff",
+          "file": "proofs/kernel/MnemeKernelProofs/Verdict.lean",
+          "file_blake3": "843e7183567059b4989e5440a54b4ad06ccb57e018a5c7d867b62975df403158",
+          "subjects": [
+            "verdict::acceptance_satisfied"
+          ],
+          "statement": "(s : Slice Status) : (∃ b, acceptance_satisfied s = ok b) ∧ (acceptance_satisfied s = ok true ↔ s.val ≠ [] ∧ ∀ x ∈ s.val, x = Status.Passed)",
+          "statement_blake3": "2ecb3adb3a508b7c2af6595152d27d56698768a71fbede198a423d8b82c379e6",
+          "verified_in_lean_source": true
+        },
+        {
+          "name": "mneme_kernel.verdict.aggregate_empty",
+          "file": "proofs/kernel/MnemeKernelProofs/Verdict.lean",
+          "file_blake3": "843e7183567059b4989e5440a54b4ad06ccb57e018a5c7d867b62975df403158",
+          "subjects": [
+            "verdict::aggregate"
+          ],
+          "statement": "(s : Slice Status) (h : s.val = []) : aggregate s = ok Status.Unimplemented",
+          "statement_blake3": "0802474abbb82f6e0816d903348cc02ef94284869802e904c14dbd15e67fba0b",
+          "verified_in_lean_source": true
+        },
+        {
+          "name": "mneme_kernel.verdict.aggregate_total",
+          "file": "proofs/kernel/MnemeKernelProofs/Verdict.lean",
+          "file_blake3": "843e7183567059b4989e5440a54b4ad06ccb57e018a5c7d867b62975df403158",
+          "subjects": [
+            "verdict::aggregate"
+          ],
+          "statement": "(s : Slice Status) : ∃ r, aggregate s = ok r",
+          "statement_blake3": "3c13945b5bfe43ec07d3ad83155229287300b88b141f1fcd35f90b7d5b119e4b",
+          "verified_in_lean_source": true
+        }
+      ],
+      "gate_enforcer": null,
+      "gate_enforcer_blake3": null,
+      "partial_reason": null,
+      "scope_note": "Binds the acceptance-satisfaction decision and its aggregation/severity helpers to inventoried Lean theorems; excludes evaluation harness fixture execution.",
+      "binding_blake3": "6245a7c459c4dd8b6f9a4cb225fba6b2f8fed981c52f4bf41a218f22af380b42"
+    }
+  ],
+  "history": [],
+  "receipt_blake3": "0a2d028f0dbad54e4713b474ff6fa21e9a178590a41d789ab34ce08883a5843d"
+}
