@@ -33,10 +33,12 @@ import java.util.concurrent.Executors;
 public final class MnemeActivity extends NativeActivity {
     private static final int PICK = 7301, CAMERA = 7302;
     private static final long MAX_BYTES = 256L * 1024 * 1024;
+    private final Object captureLock = new Object();
     private final ArrayDeque<JSONObject> events = new ArrayDeque<>();
     private final ExecutorService io = Executors.newSingleThreadExecutor();
     private final Handler main = new Handler(Looper.getMainLooper());
     private JSONObject pending;
+    private JSONObject pendingGrantedRecord;
     private String permissionCapture;
     private volatile boolean stopping, foreground, recordingInterrupted;
     private Thread recording;
@@ -51,17 +53,54 @@ public final class MnemeActivity extends NativeActivity {
         if (pending != null && pending.optString("op").equals("record")) {
             JSONObject lost = pending;
             clearPending();
-            io.execute(() -> terminal(lost, "interrupted", "Recording process ended; recover complete PCM frames.", "audio/wav", 0));
+            if (lost.optBoolean("awaitingPermission", false) || lost.optBoolean("permissionGranted", false)) {
+                io.execute(() -> terminal(lost, "cancelled", "Recording process ended before microphone opened.", "", 0));
+            } else {
+                io.execute(() -> terminal(lost, "interrupted", "Recording process ended; recover complete PCM frames.", "audio/wav", 0));
+            }
         }
     }
 
-    @Override public void onResume() { super.onResume(); foreground = true; }
+    @Override public void onResume() {
+        super.onResume();
+        foreground = true;
+        JSONObject granted;
+        synchronized (captureLock) {
+            granted = pendingGrantedRecord;
+            pendingGrantedRecord = null;
+        }
+        if (granted != null) {
+            synchronized (captureLock) {
+                if (pending == null || !pending.optString("id").equals(granted.optString("id"))) {
+                    return;
+                }
+                granted.remove("permissionGranted");
+                remember(granted);
+            }
+            try { startMicrophone(granted); }
+            catch (Exception error) { clearPending(); terminal(granted, "failed", error.toString(), "", 0); }
+        }
+    }
     @Override public void onPause() {
         foreground = false;
         InkInput.configure("", 0, 0, 0, 0, 1);
         stopRecording(true);
         stopPlayback();
         super.onPause();
+    }
+    @Override public void onStop() {
+        JSONObject cancelled = null;
+        synchronized (captureLock) {
+            if (pendingGrantedRecord != null) {
+                cancelled = pendingGrantedRecord;
+                pendingGrantedRecord = null;
+                clearPending();
+            }
+        }
+        if (cancelled != null) {
+            terminal(cancelled, "cancelled", "Activity left foreground after permission grant before microphone opened", "", 0);
+        }
+        super.onStop();
     }
     @Override public void onDestroy() {
         InkInput.configure("", 0, 0, 0, 0, 1);
@@ -90,9 +129,16 @@ public final class MnemeActivity extends NativeActivity {
                     case "pick": launch(request, PICK); break;
                     case "camera": launch(request, CAMERA); break;
                     case "abandon":
-                        if (pending != null && pending.optString("id").equals(id) && recording == null) {
-                            JSONObject abandoned = pending;
-                            clearPending();
+                        JSONObject abandoned = null;
+                        synchronized (captureLock) {
+                            if (pending != null && pending.optString("id").equals(id) && recording == null) {
+                                abandoned = pending;
+                                pendingGrantedRecord = null;
+                                permissionCapture = null;
+                                clearPending();
+                            }
+                        }
+                        if (abandoned != null) {
                             terminal(abandoned, "cancelled", "Capture cancelled explicitly; late platform callbacks are ignored", "", 0);
                         }
                         break;
@@ -134,14 +180,18 @@ public final class MnemeActivity extends NativeActivity {
         catch (Exception ignored) { android.util.Log.e("Mneme", "Cannot encode platform event", ignored); }
     }
     private void remember(JSONObject request) {
-        pending = request;
-        if (!getPreferences(0).edit().putString("pending", request.toString()).commit())
-            throw new IllegalStateException("cannot persist pending native capture");
+        synchronized (captureLock) {
+            pending = request;
+            if (!getPreferences(0).edit().putString("pending", request.toString()).commit())
+                throw new IllegalStateException("cannot persist pending native capture");
+        }
     }
     private void clearPending() {
-        pending = null;
-        if (!getPreferences(0).edit().remove("pending").commit())
-            android.util.Log.e("Mneme", "Cannot clear pending capture preference");
+        synchronized (captureLock) {
+            pending = null;
+            if (!getPreferences(0).edit().remove("pending").commit())
+                android.util.Log.e("Mneme", "Cannot clear pending capture preference");
+        }
     }
     private int nextRequest() {
         int token = getPreferences(0).getInt("nextCaptureRequest", 8000);
@@ -219,8 +269,18 @@ public final class MnemeActivity extends NativeActivity {
                             out.write(buffer, 0, count);
                         }
                         out.getFD().sync();
+                    } catch (Exception copyError) {
+                        if (temporary.exists() && !temporary.delete()) {
+                            android.util.Log.w("Mneme", "Could not remove partial picked file");
+                        }
+                        throw copyError;
                     }
-                    if (!temporary.renameTo(output)) throw new IllegalStateException("cannot finalize picked original");
+                    if (!temporary.renameTo(output)) {
+                        if (temporary.exists() && !temporary.delete()) {
+                            android.util.Log.w("Mneme", "Could not remove unrenamed partial file");
+                        }
+                        throw new IllegalStateException("cannot finalize picked original");
+                    }
                 } else type = "image/jpeg";
                 if (output.length() == 0 || output.length() > MAX_BYTES)
                     throw new IllegalArgumentException("camera/provider produced no original within 256 MiB");
@@ -243,31 +303,51 @@ public final class MnemeActivity extends NativeActivity {
 
     private void beginRecording(JSONObject request) throws Exception {
         if (!foreground) throw new IllegalStateException("recording requires a foreground activity");
-        if (pending != null || recording != null) throw new IllegalStateException("another capture owns the microphone/picker");
-        remember(request);
+        synchronized (captureLock) {
+            if (pending != null || recording != null) throw new IllegalStateException("another capture owns the microphone/picker");
+        }
         if (checkSelfPermission(Manifest.permission.RECORD_AUDIO) != PackageManager.PERMISSION_GRANTED) {
             permissionCapture = request.getString("id");
             int token = nextRequest();
             request.put("requestCode", token);
+            request.put("awaitingPermission", true);
             remember(request);
             requestPermissions(new String[]{Manifest.permission.RECORD_AUDIO}, token);
             return;
         }
+        remember(request);
         try { startMicrophone(request); }
         catch (Exception error) { clearPending(); terminal(request, "failed", error.toString(), "", 0); }
     }
     @Override public void onRequestPermissionsResult(int code, String[] permissions, int[] grants) {
         super.onRequestPermissionsResult(code, permissions, grants);
-        if (pending == null || code != pending.optInt("requestCode", -1)) return;
-        String expected = permissionCapture;
-        permissionCapture = null;
-        if (pending == null || expected == null || !expected.equals(pending.optString("id")) || !pending.optString("op").equals("record")) return;
-        JSONObject request = pending;
+        JSONObject request;
+        synchronized (captureLock) {
+            if (pending == null || code != pending.optInt("requestCode", -1)) return;
+            String expected = permissionCapture;
+            permissionCapture = null;
+            if (expected == null || !expected.equals(pending.optString("id")) || !pending.optString("op").equals("record")) return;
+            request = pending;
+        }
         if (grants.length != 1 || grants[0] != PackageManager.PERMISSION_GRANTED) {
             clearPending();
             terminal(request, "denied", "Microphone permission denied; nothing recorded", "", 0);
             return;
         }
+        request.remove("awaitingPermission");
+        if (!foreground) {
+            // Android delivers onRequestPermissionsResult before onResume.
+            try {
+                request.put("permissionGranted", true);
+                remember(request);
+                synchronized (captureLock) { pendingGrantedRecord = request; }
+            } catch (Exception error) {
+                clearPending();
+                terminal(request, "failed", error.toString(), "", 0);
+            }
+            return;
+        }
+        remember(request);
         try { startMicrophone(request); }
         catch (Exception error) { clearPending(); terminal(request, "failed", error.toString(), "", 0); }
     }
@@ -325,11 +405,14 @@ public final class MnemeActivity extends NativeActivity {
                     long whole = Math.max(0, output.length() - 44) / 2 * 2;
                     output.setLength(44 + whole);
                     output.seek(0); output.write(wavHeader(whole)); output.getFD().sync();
+                    synchronized (captureLock) { recording = null; clearPending(); }
                     if (whole == 0) terminal(request, "failed", "No complete audio frame captured. " + detail, "", 0);
                     else terminal(request, interrupted ? "interrupted" : "finalized",
                         interrupted ? "Input/activity interrupted; retained audio may end early. " + detail : "Recording finalized", "audio/wav", 0);
-                } catch (Exception error) { terminal(request, "failed", "Recording remains recoverable: " + error, "audio/wav", 0); }
-                main.post(() -> { recording = null; clearPending(); });
+                } catch (Exception error) {
+                    synchronized (captureLock) { recording = null; clearPending(); }
+                    terminal(request, "failed", "Recording remains recoverable: " + error, "audio/wav", 0);
+                }
             }
         }, "mneme-microphone");
         recording.start();
@@ -338,10 +421,17 @@ public final class MnemeActivity extends NativeActivity {
         // Nonblocking input observes this fence without a UI-thread join.
         recordingInterrupted |= interrupted;
         stopping = true;
-        if (!interrupted && recording == null && pending != null && pending.optString("op").equals("record")) {
-            JSONObject request = pending;
-            clearPending();
-            terminal(request, "cancelled", "Activity interrupted before microphone opened", "", 0);
+        JSONObject cancelled = null;
+        synchronized (captureLock) {
+            if (!interrupted && recording == null && pending != null && pending.optString("op").equals("record")) {
+                cancelled = pending;
+                pendingGrantedRecord = null;
+                permissionCapture = null;
+                clearPending();
+            }
+        }
+        if (cancelled != null) {
+            terminal(cancelled, "cancelled", "Recording stopped before microphone opened", "", 0);
         }
     }
     private static byte[] wavHeader(long data) {
@@ -400,9 +490,12 @@ public final class MnemeActivity extends NativeActivity {
                 if (pdf.getPageCount() > 32 || number < 0 || number >= pdf.getPageCount())
                     throw new IllegalArgumentException("PDF page outside admitted extent");
                 try (PdfRenderer.Page page = pdf.openPage(number)) {
-                    double scale = 2048.0 / Math.max(page.getWidth(), page.getHeight());
-                    int width = Math.max(1, (int)Math.round(page.getWidth() * scale));
-                    int height = Math.max(1, (int)Math.round(page.getHeight() * scale));
+                    int pageWidth = page.getWidth(), pageHeight = page.getHeight();
+                    if (pageWidth <= 0 || pageHeight <= 0)
+                        throw new IllegalArgumentException("PDF page has non-positive dimensions");
+                    double scale = 2048.0 / Math.max(pageWidth, pageHeight);
+                    int width = Math.max(1, (int)Math.round(pageWidth * scale));
+                    int height = Math.max(1, (int)Math.round(pageHeight * scale));
                     Bitmap image = Bitmap.createBitmap(width, height, Bitmap.Config.ARGB_8888);
                     try {
                         image.eraseColor(Color.WHITE);
@@ -414,7 +507,8 @@ public final class MnemeActivity extends NativeActivity {
                     } finally { image.recycle(); }
                     emit(new JSONObject().put("id", request.getString("id")).put("state", "page")
                         .put("detail", "Noncanonical Android PdfRenderer page preview")
-                        .put("page", number).put("width", width).put("height", height));
+                        .put("page", number).put("width", width).put("height", height)
+                        .put("pageWidthPt", pageWidth).put("pageHeightPt", pageHeight));
                 }
             }
         } catch (Exception error) { event(request.optString("id"), "failed", "Page display failed: " + error); }

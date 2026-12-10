@@ -31,9 +31,10 @@ final class PcmPlayback implements AutoCloseable {
         AudioTrack track = output;
         if (track != null) { try { track.pause(); track.flush(); } catch (IllegalStateException ignored) {} }
     }
+    private static final int MAX_SAMPLE_RATE = 384_000;
     private synchronized void track(int rate, int channels) {
         if (stopped) return;
-        if (rate <= 0 || channels < 1 || channels > 8) throw new IllegalArgumentException("audio output format outside admitted bounds");
+        if (rate <= 0 || rate > MAX_SAMPLE_RATE || channels < 1 || channels > 8) throw new IllegalArgumentException("audio output format outside admitted bounds");
         outputRate = rate;
         outputChannels = channels <= 2 ? channels : 1;
         int mask = outputChannels == 1 ? AudioFormat.CHANNEL_OUT_MONO : AudioFormat.CHANNEL_OUT_STEREO;
@@ -55,9 +56,9 @@ final class PcmPlayback implements AutoCloseable {
         finally {
             AudioTrack track = output; output = null;
             if (track != null) { try { track.stop(); } catch (IllegalStateException ignored) {} track.release(); }
-            if (!file.delete()) report.accept("Playback cache cleanup failed: " + file.getName());
+            if (file.exists() && !file.delete()) report.accept("Playback cache cleanup failed: " + file.getName());
             File parent = file.getParentFile();
-            if (parent != null && parent.isDirectory() && !parent.delete())
+            if (parent != null && parent.isDirectory() && !parent.delete() && parent.exists())
                 report.accept("Playback directory cleanup failed: " + parent.getName());
         }
     }
@@ -106,7 +107,7 @@ final class PcmPlayback implements AutoCloseable {
             ByteBuffer h = ByteBuffer.wrap(header).order(java.nio.ByteOrder.LITTLE_ENDIAN);
             if (h.getInt(0) != 0x46464952 || h.getInt(8) != 0x45564157 || h.getInt(36) != 0x61746164 || h.getShort(20) != 1 || h.getShort(34) != 16) return false;
             int channels = h.getShort(22), rate = h.getInt(24), stride = channels * 2;
-            if (rate <= 0 || channels < 1 || channels > 8) throw new IllegalArgumentException("invalid WAV format");
+            if (rate <= 0 || rate > MAX_SAMPLE_RATE || channels < 1 || channels > 8) throw new IllegalArgumentException("invalid WAV format");
             long first = (startUs * rate + 999_999) / 1_000_000, last = endUs * rate / 1_000_000;
             long dataBytes = Integer.toUnsignedLong(h.getInt(40));
             if (dataBytes > input.length() - 44 || h.getShort(32) != stride) throw new IllegalArgumentException("invalid WAV frame extent");
@@ -163,12 +164,14 @@ final class PcmPlayback implements AutoCloseable {
                         throw new IllegalStateException("decoder did not produce PCM16");
                 } else if (index >= 0) {
                     lastOutput = android.os.SystemClock.elapsedRealtime();
-                    if (rate <= 0 || channels < 1 || channels > 8) throw new IllegalArgumentException("decoder output outside admitted audio bounds");
+                    if (rate <= 0 || rate > MAX_SAMPLE_RATE || channels < 1 || channels > 8) throw new IllegalArgumentException("decoder output outside admitted audio bounds");
                     if (output != null && (rate != outputRate || (channels <= 2 ? channels : 1) != outputChannels))
                         throw new IllegalArgumentException("decoder changed audio format inside this passage");
                     int stride = channels * 2;
-                    long first = Math.max(0, (startUs - info.presentationTimeUs) * rate + 999_999) / 1_000_000;
-                    long last = Math.min(info.size / stride, Math.max(0, (endUs - info.presentationTimeUs) * rate / 1_000_000));
+                    long startDeltaUs = startUs - info.presentationTimeUs;
+                    long first = startDeltaUs <= 0 ? 0 : (startDeltaUs * rate + 999_999) / 1_000_000;
+                    long endDeltaUs = endUs - info.presentationTimeUs;
+                    long last = endDeltaUs <= 0 ? 0 : Math.min(info.size / stride, endDeltaUs * rate / 1_000_000);
                     if (last > first) {
                         if (output == null) track(rate, channels);
                         ByteBuffer buffer = codec.getOutputBuffer(index);

@@ -20,10 +20,20 @@ public final class InkInput {
     private InkInput() {}
 
     public static synchronized void configure(String key, float x, float y, float w, float h, float density) {
-        if (!session.equals(key) || density != scale || x != left || y != top || w != width || h != height) {
+        String normalized = key == null ? "" : key;
+        boolean valid = !normalized.isEmpty()
+            && Float.isFinite(x) && Float.isFinite(y)
+            && Float.isFinite(w) && Float.isFinite(h)
+            && Float.isFinite(density)
+            && w > 0 && h > 0 && density > 0;
+        if (!valid) {
+            normalized = "";
+            x = 0; y = 0; w = 0; h = 0; density = 1;
+        }
+        if (!session.equals(normalized) || density != scale || x != left || y != top || w != width || h != height) {
             packets.clear(); owner = -1;
         }
-        session = key; left = x; top = y; width = w; height = h; scale = density;
+        session = normalized; left = x; top = y; width = w; height = h; scale = density;
     }
 
     public static synchronized String poll() {
@@ -35,12 +45,15 @@ public final class InkInput {
     /** Invoked before super.dispatchTouchEvent. Outside-canvas events and
      * ordinary fingers keep the NativeActivity/winit touch route. */
     public static synchronized boolean route(Activity activity, MotionEvent event) {
-        if (session.isEmpty() || !Float.isFinite(scale) || scale <= 0) return false;
+        if (session.isEmpty() || !Float.isFinite(scale) || scale <= 0 || width <= 0 || height <= 0) return false;
         int action = event.getActionMasked(), at = event.getActionIndex();
         int tool = event.getToolType(at);
         boolean pen = tool == MotionEvent.TOOL_TYPE_STYLUS || tool == MotionEvent.TOOL_TYPE_ERASER;
-        View surface = surface(activity.getWindow().getDecorView());
-        if (surface == null) return false;
+        View decor = activity.getWindow() == null ? null : activity.getWindow().getDecorView();
+        if (decor == null) return false;
+        View surface = surface(decor);
+        // NativeActivity takes the activity window surface directly (no SurfaceView child).
+        if (surface == null) surface = decor;
         int[] origin = new int[2]; surface.getLocationOnScreen(origin);
         float x = (event.getRawX() + event.getX(at) - event.getX(0) - origin[0]) / scale - left;
         float y = (event.getRawY() + event.getY(at) - event.getY(0) - origin[1]) / scale - top;
@@ -69,9 +82,11 @@ public final class InkInput {
 
     private static void add(MotionEvent event, int index, int history, String phase, int[] origin, String detail) {
         try {
+            boolean overflowed = false;
             if (packets.size() >= QUEUE_BOUND) {
                 packets.clear(); phase = "cancel";
                 detail = "Native pen queue overflow; unfinished input refused, never silently truncated.";
+                overflowed = true;
             }
             boolean current = history < 0;
             float rawOffsetX = event.getRawX() - event.getX(0) - origin[0];
@@ -104,6 +119,7 @@ public final class InkInput {
                 // The eraser end erases while the writing tool stays chosen.
                 .put("is_eraser", event.getToolType(index) == MotionEvent.TOOL_TYPE_ERASER);
             packets.addLast(new JSONObject().put("session", session).put("phase", phase).put("sample", sample).put("detail", detail == null ? JSONObject.NULL : detail));
+            if (overflowed) owner = -1;
         } catch (Exception error) { packets.clear(); owner = -1; android.util.Log.e("Mneme", "Native ink sample refused", error); }
     }
 

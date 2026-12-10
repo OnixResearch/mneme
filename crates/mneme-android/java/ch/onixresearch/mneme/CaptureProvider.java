@@ -22,8 +22,13 @@ public final class CaptureProvider extends ContentProvider {
         if (!new File(directory, "capture.json").isFile()) throw new FileNotFoundException("capture is not owned");
         File output = new File(directory, "original");
         try {
-            if (!directory.getCanonicalPath().equals(directory.getAbsolutePath())) throw new FileNotFoundException("capture directory is a link");
-            if (!output.getCanonicalPath().equals(output.getAbsolutePath())) throw new FileNotFoundException("camera output is a link");
+            File root = new File(getContext().getFilesDir(), "workspaces/phone-media").getCanonicalFile();
+            File expectedDir = new File(root, id);
+            if (!directory.getCanonicalFile().equals(expectedDir))
+                throw new FileNotFoundException("capture directory is a link");
+            File expectedOut = new File(expectedDir, "original");
+            if (!output.getCanonicalFile().equals(expectedOut))
+                throw new FileNotFoundException("camera output is a link");
             return ParcelFileDescriptor.open(output, ParcelFileDescriptor.parseMode(mode));
         } catch (java.io.IOException error) { throw new FileNotFoundException(error.toString()); }
     }

@@ -247,3 +247,52 @@ local `capture-android-closeout.W8nwkI` receipt. Manifest SHA-256:
 `adb devices -l` listed no device at the end of this build. The APK was not
 installed. Native runner launch, permissions, real input/output, pen axes and
 phone/desktop folder transport still require the physical verification above.
+
+### Host bridge verification and Java/dex fixes
+
+Against engine pin `921ec40a67ec509ccc0414698b3b7be54f30716a`, `crates/mneme-android`
+was audited and hardened for host-side verification without altering the
+Gradle-free `NativeActivity` boundary:
+
+- **`MnemeActivity.java`**: fixed first-time `RECORD_AUDIO` grant across
+  Android's `onPause` → `onRequestPermissionsResult` → `onResume` lifecycle
+  (deferring `startMicrophone` to `onResume` when granted while paused, and
+  cancelling cleanly in `onStop` if the activity never resumes); distinguished
+  process death during permission prompt (`cancelled`) from an active writer
+  (`interrupted` with `audio/wav`); cleared `recording` and `pending` under
+  `captureLock` before emitting terminal receipts to prevent immediate retry
+  races; cleaned up partial `original.part` staging files on picker read/size
+  errors; validated positive `PdfRenderer.Page` dimensions and emitted
+  `pageWidthPt`/`pageHeightPt` alongside the noncanonical preview label.
+- **`InkInput.java`**: fixed `NativeActivity` surface lookup by falling back to
+  the activity's `DecorView` when no `SurfaceView` child exists (since
+  `NativeActivity` uses `Window.takeSurface(this)` directly); reset `owner = -1`
+  after `QUEUE_BOUND` overflow cancellation; guarded `configure`/`route` against
+  non-finite or non-positive geometry.
+- **`PcmPlayback.java` & `CaptureProvider.java`**: bounded sample rate to
+  `<= 384_000` Hz, clarified inward `decode()` buffer-start framing, guarded
+  cleanup against already-deleted view caches, and checked `CaptureProvider`
+  containment against the canonical `workspaces/phone-media` root rather than
+  raw absolute paths.
+- **Host-testable Android crate**: moved Android-only crates (`android-activity`,
+  `android_logger`, `jni`, `winit[android-native-activity]`) under
+  `[target.'cfg(target_os = "android")'.dependencies]`, extracted shared
+  `src/touch.rs` (raw touch-before-`Gesture` routing, `InkBridge` coordinate
+  mapping and session fencing, pixmap row alignment, settings I/O) and
+  `src/bridge.rs` (JNI capture/playback/page protocol, `CaptureProvider`
+  containment, canonical WAV & inward frame slicing, multichannel downmix, and
+  PDF `MediaBox`/`CropBox`/rotation coordinate mapping), and added host unit and
+  integration tests exercising `mneme_desktop::shell::mobile::State`.
+
+Java/dex/manifest verification on `aspen3`: `javac --release 8 -Xlint:all,-options -Werror`
+(JDK `21.0.10`, `platforms/android-36/android.jar`), `d8 --min-api 24` and
+`dexdump` (`build-tools/34.0.0`) verified all four bridge classes
+(`MnemeActivity`, `CaptureProvider`, `InkInput`, `PcmPlayback`), and `aapt2 link`
+validated `AndroidManifest.xml` (`sdkVersion 24`, `targetSdkVersion 35`,
+`RECORD_AUDIO`, no `CAMERA`).
+
+Remaining prerequisites on `aspen3`: `~/.cache/rats-android-sdk/{ndk/29.0.14206865,platforms/android-35,build-tools/35.0.0}`
+symlinks point to garbage-collected Nix store paths, so the `aarch64-linux-android`
+shared library and full signed APK could not be rebuilt on this host, and
+`adb devices` listed no attached physical phone. Physical device, microphone,
+camera, playback, `PdfRenderer`, stylus and two-device qualification remain open.
