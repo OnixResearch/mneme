@@ -43,7 +43,12 @@ fn prepared_session(
     journal.lifecycle = mneme_desktop::model::dictation::Lifecycle::Listening;
     journal.backend_identity = Some("deterministic native events; not inference".to_owned());
     state.dictating.next = 1;
-    state.dictating.starting = Some((1, target.clone()));
+    state.dictating.starting = Some(Opening {
+        token: 1,
+        target: target.clone(),
+        cancel: std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false)),
+        is_cancelled: false,
+    });
     let active = Active {
         journal,
         store,
@@ -379,17 +384,145 @@ fn cancelling_an_open_keeps_its_microphone_lease_until_acknowledged() {
     let (_temp, mut state) = session();
     state.dictating.active = None;
     let target = Target::capture(&state).expect("target");
+    let cancel = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
     state.dictating.next = 2;
-    state.dictating.starting = Some((2, target));
+    state.dictating.starting = Some(Opening {
+        token: 2,
+        target,
+        cancel: cancel.clone(),
+        is_cancelled: false,
+    });
     let _task = update(&mut state, Event::Cancel);
+    assert!(cancel.load(std::sync::atomic::Ordering::Acquire));
     assert!(is_active(&state));
+    assert!(is_busy(&state));
     assert_eq!(state.dictating.next, 3);
+    // Voice note recording and a second dictation open must both be refused
+    // until the pending open settles.
+    let _voice =
+        super::super::voice::update(&mut state, super::super::voice::Event::StartRecording);
+    assert!(state.voice.recording.is_none());
+    assert!(state.voice.message.contains("stop live dictation"));
+    let _second = update(&mut state, Event::Start);
+    assert!(state.dictating.message.contains("finish the current"));
+
     let result = std::sync::Arc::new(std::sync::Mutex::new(Some(Err(
         "opening cancelled".to_owned()
     ))));
     let _task = started(&mut state, 2, result, false);
     assert!(!is_active(&state));
+    assert!(!is_busy(&state));
     assert_eq!(state.dictating.message, "opening cancelled");
+}
+
+#[test]
+fn stop_during_pending_open_cancels_the_opener_and_keeps_the_lease() {
+    let (_temp, mut state) = session();
+    state.dictating.active = None;
+    let target = Target::capture(&state).expect("target");
+    let cancel = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+    state.dictating.next = 4;
+    state.dictating.starting = Some(Opening {
+        token: 4,
+        target,
+        cancel: cancel.clone(),
+        is_cancelled: false,
+    });
+    let _task = update(&mut state, Event::Stop);
+    assert!(cancel.load(std::sync::atomic::Ordering::Acquire));
+    assert!(is_active(&state));
+    assert_eq!(state.dictating.next, 5);
+}
+
+#[test]
+fn voice_recording_is_refused_while_dictation_is_finishing() {
+    let (_temp, mut state) = session();
+    let _stop = update(&mut state, Event::Stop);
+    assert!(!is_active(&state));
+    assert!(state.dictating.finishing);
+    assert!(is_busy(&state));
+    let _voice =
+        super::super::voice::update(&mut state, super::super::voice::Event::StartRecording);
+    assert!(state.voice.recording.is_none());
+    assert!(state.voice.message.contains("stop live dictation"));
+}
+
+#[test]
+fn moving_caret_and_returning_during_open_still_fences_the_late_open() -> Result<(), String> {
+    let (_temp, mut state) = prepared_session(mneme_desktop::model::dictation::Retention::Retained);
+    let active = state.dictating.active.take().expect("opened capture");
+    let vault = active.store.vault().clone();
+    let document = active.target.document;
+    let token = state.dictating.next;
+    let cancel = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let original_cursor = state.editor.cursor();
+    state.dictating.starting = Some(Opening {
+        token,
+        target: active.target.clone(),
+        cancel: cancel.clone(),
+        is_cancelled: false,
+    });
+    // Move the caret away and move it back before Event::Started arrives.
+    state.editor.move_to(iced::widget::text_editor::Cursor {
+        position: iced::widget::text_editor::Position { line: 1, column: 0 },
+        selection: None,
+    });
+    let _guard = guard(&mut state);
+    assert!(cancel.load(std::sync::atomic::Ordering::Acquire));
+    state.editor.move_to(original_cursor);
+    let delivery = std::sync::Arc::new(std::sync::Mutex::new(Some(Ok(active))));
+    let _finish = started(&mut state, token, delivery, false);
+    assert!(state.dictating.active.is_none());
+    let sessions = mneme_desktop::model::dictation::files::discover(&vault, document)?;
+    assert_eq!(
+        sessions[0].journal.lifecycle,
+        mneme_desktop::model::dictation::Lifecycle::TargetClosed
+    );
+    Ok(())
+}
+
+#[test]
+fn target_change_during_pending_recovery_preserves_retained_session_and_audio() -> Result<(), String>
+{
+    let (_temp, mut state) = prepared_session(mneme_desktop::model::dictation::Retention::Retained);
+    let mut active = state.dictating.active.take().expect("active capture");
+    let vault = active.store.vault().clone();
+    let document = active.target.document;
+    let wav_path = active.store.audio_path();
+    let wav = millisecond_wav();
+    std::fs::write(&wav_path, &wav).map_err(|e| e.to_string())?;
+    active.journal.fence(
+        mneme_desktop::model::dictation::Lifecycle::Interrupted,
+        "interrupted",
+    );
+    active.store.save(&active.journal)?;
+    let token = state.dictating.next;
+    let cancel = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+    state.dictating.starting = Some(Opening {
+        token,
+        target: active.target.clone(),
+        cancel,
+        is_cancelled: false,
+    });
+    // Move the caret while reopen is in flight.
+    state.editor.move_to(iced::widget::text_editor::Cursor {
+        position: iced::widget::text_editor::Position { line: 1, column: 0 },
+        selection: None,
+    });
+    let _guard = guard(&mut state);
+    let delivery = std::sync::Arc::new(std::sync::Mutex::new(Some(Ok(active))));
+    let task = started(&mut state, token, delivery, true);
+    assert_eq!(task.units(), 0, "stale recovery must not delete audio");
+    assert!(
+        wav_path.is_file(),
+        "retained WAV was deleted on stale recovery"
+    );
+    let sessions = mneme_desktop::model::dictation::files::discover(&vault, document)?;
+    assert_eq!(
+        sessions[0].journal.lifecycle,
+        mneme_desktop::model::dictation::Lifecycle::Interrupted
+    );
+    Ok(())
 }
 
 #[test]
@@ -544,7 +677,12 @@ fn a_late_successful_open_keeps_the_cancelled_fence() -> Result<(), String> {
     let vault = active.store.vault().clone();
     let document = active.target.document;
     let token = state.dictating.next;
-    state.dictating.starting = Some((token, active.target.clone()));
+    state.dictating.starting = Some(Opening {
+        token,
+        target: active.target.clone(),
+        cancel: std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false)),
+        is_cancelled: false,
+    });
     let source = state.editor.text();
     let _cancel = update(&mut state, Event::Cancel);
     let delivery = std::sync::Arc::new(std::sync::Mutex::new(Some(Ok(active))));
@@ -584,6 +722,49 @@ fn forgetting_an_active_target_revokes_retention_before_the_barrier() -> Result<
         mneme_desktop::model::dictation::Lifecycle::Cancelled
     );
     assert!(!is_active(&state), "confirmed forget must stop listening");
+    Ok(())
+}
+
+#[test]
+fn forgetting_during_pending_open_cancels_the_opener_and_keeps_cancelled_fence()
+-> Result<(), String> {
+    let (_temp, mut state) = prepared_session(mneme_desktop::model::dictation::Retention::Retained);
+    let active = state.dictating.active.take().expect("opened capture");
+    let vault = active.store.vault().clone();
+    let document = active.target.document;
+    let token = state.dictating.next;
+    let cancel = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+    state.dictating.starting = Some(Opening {
+        token,
+        target: active.target.clone(),
+        cancel: cancel.clone(),
+        is_cancelled: false,
+    });
+    state.work.dispatch = LoadDispatch::Background;
+    let _arm = super::super::super::update(
+        &mut state,
+        Message::Navigation(navigation::Action::ArmDelete),
+    );
+    assert!(
+        !cancel.load(std::sync::atomic::Ordering::Acquire),
+        "arming delete must not cancel an opening dictation"
+    );
+    let _forget = super::super::super::update(
+        &mut state,
+        Message::Navigation(navigation::Action::ConfirmDelete),
+    );
+    assert!(
+        cancel.load(std::sync::atomic::Ordering::Acquire),
+        "confirming delete must signal the pending opener to cancel"
+    );
+    let delivery = std::sync::Arc::new(std::sync::Mutex::new(Some(Ok(active))));
+    let _finish = started(&mut state, token, delivery, false);
+    assert!(state.dictating.active.is_none());
+    let sessions = mneme_desktop::model::dictation::files::discover(&vault, document)?;
+    assert_eq!(
+        sessions[0].journal.lifecycle,
+        mneme_desktop::model::dictation::Lifecycle::Cancelled
+    );
     Ok(())
 }
 

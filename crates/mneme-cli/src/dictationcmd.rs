@@ -189,9 +189,8 @@ fn begin(
                 mneme_desktop::model::dictation::Lifecycle::Failed,
                 error.clone(),
             );
-            if is_non_retained {
-                store.discard_audio().map_err(cli)?;
-            }
+            journal.original_unavailable_reason = Some("dictation stream did not start".to_owned());
+            store.discard_audio().map_err(cli)?;
             store.save(&journal).map_err(cli)?;
             return Err(cli(error));
         }

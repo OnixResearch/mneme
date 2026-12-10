@@ -440,6 +440,35 @@ physical device was exercised by this replay. The local
 report and package binding. Report SHA-256:
 `a61a564f87f40f70fefbee4c7697a3f620cc737a082328d93ca234193f1d8f30`.
 
+### Host qualification audit on `aspen3` (2026-12-10, engine `921ec40`)
+
+On `mneme-core@921ec40`, deterministic capture evaluation gates were re-run on
+an isolated binary copy: `eval capture lifecycle` passed **26/26** checks,
+`mneme-eval` `capture::` unit tests passed **15/15**, and the deterministic
+control lane (`eval capture generate`, `freeze`, `run`, and `decide --decision
+defer`) retained all planned control rows and emitted a lifecycle-bound `defer`
+decision.
+
+A fresh real-inference held-out arm (task 1.8) could **not** be executed on
+`aspen3` because the required runtime binaries and unseen natural corpora are
+not present:
+- Cached weights remain on disk (`ggml-base.en.bin`, `ggml-small.bin`,
+  `ggml-silero-v5.1.2.bin`, `ggml-silero-v6.2.0.bin`, `PaddleOCR-VL-1.6-GGUF`,
+  `mmproj`, `PP-DocLayoutV3`, `PaddleOCR-VL-1.6`, and `PP-LCNet_x1_0_doc_ori`).
+- Missing runtimes: `whisper-cli` is not installed in PATH or `/nix/store`,
+  and `~/.cache/mneme-media-runtimes/ocr/.venv/bin/python` points to a
+  garbage-collected Nix store Python
+  (`/nix/store/cny6mhn7k1jaj10nj9ix86mzkh6wai1g-python3-3.12.15/bin/python3.12`).
+- Missing unseen held-out corpus and physical evidence: no independently
+  authored held-out natural speech + handwriting corpus covering the required
+  label matrix (`technical`, `numbers`, `fragmented-speech`, `silence`,
+  `noise`, `overlapping-speech-limit`; `cursive`, `print`, `code`, `equation`,
+  `strikeout`, `margin`, `page-order`, `rotated`, `poor-photo`) or human
+  correction-time / physical capture measurements exists on this host.
+
+All prior negative/partial results remain retained honestly; `evaluate-capture-workflows`
+remains unarchived.
+
 ## Parent integration and verification commands
 
 Integrate page/ink/speech source and the exact reviewed engine pin first; this
