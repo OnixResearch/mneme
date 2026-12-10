@@ -277,3 +277,65 @@ fn workspace_verify_audits_bao_tree_outboards_for_large_blake3_blobs() {
     let restored = run(&["workspace", "verify", root_str]);
     assert!(restored.status.success(), "stderr: {}", stderr(&restored));
 }
+
+#[test]
+fn workspace_scrub_repairs_projection_drift() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let root = dir.path().join("ws");
+    let root_str = root.to_str().expect("utf8");
+
+    let init = run(&["workspace", "init", root_str]);
+    assert!(init.status.success(), "stderr: {}", stderr(&init));
+
+    let note_dir = root.join("working/notes");
+    std::fs::create_dir_all(&note_dir).expect("mkdir");
+    std::fs::write(
+        note_dir.join("scrub-me.adoc"),
+        "= Scrub Me\n\nProjected body.\n",
+    )
+    .expect("write note");
+    let imp = run(&[
+        "document",
+        "import",
+        root_str,
+        "notes/scrub-me.adoc",
+        "--scope",
+        "project:scrub",
+        "--actor",
+        "tester",
+        "--idempotency-key",
+        "scrub-1",
+    ]);
+    assert!(imp.status.success(), "stderr: {}", stderr(&imp));
+
+    // Corrupt the derived documents projection table directly while keeping the ledger intact.
+    let del = std::process::Command::new("sqlite3")
+        .arg(root.join(mneme_store::LEDGER_FILE))
+        .arg("DELETE FROM documents;")
+        .status()
+        .expect("run sqlite3");
+    assert!(del.success(), "sqlite3 DELETE FROM documents failed");
+
+    // Read-only verify catches the projection mismatch.
+    let broken = run(&["workspace", "verify", "--quick", root_str]);
+    assert!(!broken.status.success());
+    let broken_json: serde_json::Value =
+        serde_json::from_str(&stdout(&broken)).expect("broken json");
+    assert_eq!(broken_json["healthy"], false);
+    assert_eq!(broken_json["issues"][0]["kind"], "projection-mismatch");
+
+    // `workspace scrub` deterministically repairs the projection from verified blobs.
+    let scrub = run(&["workspace", "scrub", root_str]);
+    assert!(scrub.status.success(), "stderr: {}", stderr(&scrub));
+    let scrub_json: serde_json::Value = serde_json::from_str(&stdout(&scrub)).expect("scrub json");
+    assert_eq!(scrub_json["healthy"], true);
+    assert_eq!(scrub_json["projectionRepaired"], true);
+
+    // Subsequent verify and document list are healthy and complete.
+    let clean = run(&["workspace", "verify", root_str]);
+    assert!(clean.status.success(), "stderr: {}", stderr(&clean));
+    let list = run(&["document", "list", root_str]);
+    assert!(list.status.success(), "stderr: {}", stderr(&list));
+    let list_json: serde_json::Value = serde_json::from_str(&stdout(&list)).expect("list json");
+    assert_eq!(list_json["documents"].as_array().map(Vec::len), Some(1));
+}

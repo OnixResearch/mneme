@@ -726,6 +726,9 @@ pub(crate) enum WorkspaceCmd {
         root: std::path::PathBuf,
         /// Workspace command JSON document.
         command: String,
+        /// Permit committing records under a second scope class for an existing local scope name.
+        #[arg(long)]
+        allow_mixed_scope_class: bool,
     },
     /// Run startup recovery and report its observations.
     Recover { root: std::path::PathBuf },
@@ -772,6 +775,8 @@ pub(crate) enum WorkspaceCmd {
         #[arg(long)]
         quick: bool,
     },
+    /// Run a full physical integrity scrub and deterministically repair derived SQLite metadata projections and source facts when no payload damage is present.
+    Scrub { root: std::path::PathBuf },
     /// Print the current committed tagged-JSON envelope for one workspace record ID.
     Record {
         /// Workspace root directory.
@@ -1017,6 +1022,9 @@ pub(crate) enum DocumentCmd {
         actor: String,
         #[arg(long)]
         idempotency_key: String,
+        /// Permit importing documents under a second scope class for an existing local scope name.
+        #[arg(long)]
+        allow_mixed_scope_class: bool,
         #[arg(required = true, num_args = 1..)]
         paths: Vec<String>,
     },

@@ -916,7 +916,32 @@ fn workspace_status_reports_mixed_scope_warnings() {
     .expect("status1");
     assert_eq!(status1["mixedScopeWarnings"], serde_json::json!([]));
 
-    // Second doc under same local name (`onix-engineering`) with different scope class (`workspace`).
+    // Second doc under same local name (`onix-engineering`) with different scope class (`workspace`)
+    // fails closed by default unless `--allow-mixed-scope-class` is passed explicitly.
+    let imp2_refused = run_mneme(&[
+        "document",
+        "import",
+        root_str,
+        "insights/12-later.adoc",
+        "--scope",
+        "workspace:onix-engineering",
+        "--actor",
+        "local-operator",
+        "--idempotency-key",
+        "imp-2-refused",
+    ])
+    .expect("run mneme binary");
+    assert!(
+        !imp2_refused.status.success(),
+        "mixed scope class must be refused without --allow-mixed-scope-class"
+    );
+    let refused_stderr = String::from_utf8_lossy(&imp2_refused.stderr);
+    assert!(
+        refused_stderr.contains("mixed scope class"),
+        "expected mixed scope class refusal, got: {refused_stderr}"
+    );
+
+    // Explicit opt-in via `--allow-mixed-scope-class` permits the import and surfaces the warning.
     let imp2 = run_mneme(&[
         "document",
         "import",
@@ -928,6 +953,7 @@ fn workspace_status_reports_mixed_scope_warnings() {
         "local-operator",
         "--idempotency-key",
         "imp-2",
+        "--allow-mixed-scope-class",
     ])
     .expect("run mneme binary");
     assert!(imp2.status.success());

@@ -95,6 +95,9 @@ pub(crate) struct ImportArgs {
     title: Option<String>,
     #[arg(long)]
     dry_run: bool,
+    /// Permit importing under a second scope class for an existing local scope name.
+    #[arg(long)]
+    allow_mixed_scope_class: bool,
 }
 
 enum ImportMode {
@@ -114,7 +117,11 @@ impl ImportArgs {
     fn open_workspace(&self) -> Result<mneme_store::Workspace, crate::CliError> {
         match self.mode() {
             ImportMode::DryRun => open_read_only(&self.root),
-            ImportMode::Commit => open(&self.root),
+            ImportMode::Commit => {
+                let mut workspace = open(&self.root)?;
+                workspace.set_reject_mixed_scope_classes(!self.allow_mixed_scope_class);
+                Ok(workspace)
+            }
         }
     }
 
@@ -210,6 +217,7 @@ fn run_import_batch(
         scope,
         actor,
         idempotency_key,
+        allow_mixed_scope_class,
         paths,
     } = command
     else {
@@ -220,6 +228,7 @@ fn run_import_batch(
         scope,
         actor,
         idempotency_key,
+        allow_mixed_scope_class,
         paths,
     })
 }
@@ -229,12 +238,14 @@ struct BatchCommand {
     scope: String,
     actor: String,
     idempotency_key: String,
+    allow_mixed_scope_class: bool,
     paths: Vec<String>,
 }
 
 fn import_batch(input: BatchCommand) -> Result<std::process::ExitCode, crate::CliError> {
     let expanded = expand_batch_paths(&input.root, &input.paths)?;
     let mut workspace = open(&input.root)?;
+    workspace.set_reject_mixed_scope_classes(!input.allow_mixed_scope_class);
     let scope = parse_scope(&input.scope)?;
     let base = workspace.current_revision().map_err(store_error)?;
     let request = batch_request(input, expanded, base, scope);

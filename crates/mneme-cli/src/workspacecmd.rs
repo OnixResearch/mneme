@@ -58,7 +58,11 @@ pub(crate) fn run(command: crate::WorkspaceCmd) -> Result<std::process::ExitCode
         crate::WorkspaceCmd::Init { root } => run_init(root),
         crate::WorkspaceCmd::Status { root } => run_status(root),
         crate::WorkspaceCmd::Snapshot { root } => run_snapshot(root),
-        crate::WorkspaceCmd::Commit { root, command } => run_commit(root, command),
+        crate::WorkspaceCmd::Commit {
+            root,
+            command,
+            allow_mixed_scope_class,
+        } => run_commit(root, command, allow_mixed_scope_class),
         crate::WorkspaceCmd::Recover { root } => run_recover(root),
         crate::WorkspaceCmd::Publish { root } => run_publish(root),
         crate::WorkspaceCmd::Barrier { root } => run_barrier(root),
@@ -71,6 +75,7 @@ pub(crate) fn run(command: crate::WorkspaceCmd) -> Result<std::process::ExitCode
         }
         crate::WorkspaceCmd::RestoreBackup { root, archive } => run_restore_backup(root, archive),
         crate::WorkspaceCmd::Verify { root, quick } => run_verify(root, quick),
+        crate::WorkspaceCmd::Scrub { root } => run_scrub(root),
         crate::WorkspaceCmd::Record { root, record_id } => {
             let record_id = crate::parse_record_id(&record_id)?;
             let workspace = open_read_only(&root)?;
@@ -111,11 +116,13 @@ fn run_snapshot(root: std::path::PathBuf) -> Result<std::process::ExitCode, crat
 fn run_commit(
     root: std::path::PathBuf,
     command: String,
+    allow_mixed_scope_class: bool,
 ) -> Result<std::process::ExitCode, crate::CliError> {
     let text = crate::read_input(Some(&command))?;
     let command = parse_command(&text)?;
     let mut workspace =
         mneme_store::Workspace::open(&root, workspace_config()).map_err(store_error)?;
+    workspace.set_reject_mixed_scope_classes(!allow_mixed_scope_class);
     let outcome = workspace.commit(command).map_err(store_error)?;
     print_json(&serde_json::json!({
         "revision": outcome.revision.to_hex(),
@@ -224,6 +231,36 @@ fn run_verify(
     let report = mneme_store::verify_workspace(&root, mode).map_err(store_error)?;
     let is_healthy = report.is_healthy();
     crate::print_json(&verify_json(&report))?;
+    if is_healthy {
+        Ok(std::process::ExitCode::SUCCESS)
+    } else {
+        Ok(std::process::ExitCode::FAILURE)
+    }
+}
+
+fn run_scrub(root: std::path::PathBuf) -> Result<std::process::ExitCode, crate::CliError> {
+    let mut workspace =
+        mneme_store::Workspace::open(&root, workspace_config()).map_err(store_error)?;
+    let outcome = workspace
+        .scrub_workspace(&mneme_store::ScrubControl::new(), &mut |_| {})
+        .map_err(store_error)?;
+    let Some(report) = outcome.into_report() else {
+        return Err(crate::CliError::Message("scrub was cancelled".to_owned()));
+    };
+    let is_payload_healthy =
+        report.affected_digests.is_empty() && report.affected_records.is_empty();
+    let is_healthy = is_payload_healthy
+        && (report.verify.is_healthy()
+            || report.is_projection_repaired
+            || report.is_source_index_repaired);
+    crate::print_json(&serde_json::json!({
+        "healthy": is_healthy,
+        "projectionRepaired": report.is_projection_repaired,
+        "sourceIndexRepaired": report.is_source_index_repaired,
+        "affectedDigests": report.affected_digests,
+        "affectedRecords": report.affected_records,
+        "verify": verify_json(&report.verify),
+    }))?;
     if is_healthy {
         Ok(std::process::ExitCode::SUCCESS)
     } else {
