@@ -67,3 +67,19 @@ loop-verify:
 # Clear an explicit blocker before starting or resuming the loop.
 loop-resume:
     node scripts/loop-state.mjs resume
+
+# Export a deterministic versioned OpenSpec/Cairn slice (Issue #1).
+campaign-slice change:
+    node scripts/openspec-slice.mjs --change {{change}}
+
+# List all dependency-ready OpenSpec/Cairn slices (Issue #1).
+campaign-ready:
+    node scripts/openspec-slice.mjs --all-ready
+
+# Run an independent verification profile (rust | nix | rats | all) (Issue #2).
+campaign-verify profile:
+    node scripts/verify-profile.mjs --profile {{profile}}
+
+# Validate the typed Lattice campaign DAG and bounded policy (Issues #3 & #4).
+campaign-validate:
+    tmp=$(mktemp -d) && trap 'rm -rf "$tmp"' EXIT && lattice import --data-dir "$tmp/data" workflows/mneme-campaign.ncl && lattice workflow show --data-dir "$tmp/data" mneme-campaign && lattice authority inspect --data-dir "$tmp/data" mneme-campaign
