@@ -1,5 +1,6 @@
 //! Source-first document commands.
 
+mod office;
 mod pathpattern;
 mod stage;
 
@@ -139,6 +140,9 @@ impl ImportArgs {
 }
 
 fn run_import(args: ImportArgs) -> Result<std::process::ExitCode, crate::CliError> {
+    if let Some(format) = office::detect_format(&args.path, args.from_file.as_deref()) {
+        return office::run_import(args, format);
+    }
     if args.from_file.is_some() {
         return run_import_from_file(args);
     }
