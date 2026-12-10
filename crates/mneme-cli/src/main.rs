@@ -408,6 +408,12 @@ pub(crate) enum MemoryCmd {
     ExportOracleVerdicts(memorycmd::oracleexport::OracleExportArgs),
     /// Bounded recall with Wave 6 BM25F/bitemporal/query-budget options.
     Recall(memorycmd::RecallArgs),
+    /// Evaluate validity envelopes against world state and optional O(Delta) transitions.
+    RegimeStatus(memorycmd::epistemicregime::RegimeStatusArgs),
+    /// Synthesize quantitative metric-bound and pairwise contradiction attacks.
+    CheckBounds(memorycmd::epistemicregime::CheckBoundsArgs),
+    /// Assess Pearl Rung 2-3 causal backdoor and d-separation identifiability.
+    CausalAudit(memorycmd::epistemicregime::CausalAuditArgs),
 }
 
 #[derive(Clone, Copy, clap::ValueEnum)]
