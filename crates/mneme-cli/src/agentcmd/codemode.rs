@@ -51,6 +51,7 @@ enum ToolCategory {
     Memory,
     Context,
     Reasoning,
+    Epistemic,
     Workspace,
     Branches,
     Playbooks,
@@ -61,11 +62,12 @@ enum ToolCategory {
 }
 
 impl ToolCategory {
-    const ALL: [Self; 11] = [
+    const ALL: [Self; 12] = [
         Self::Core,
         Self::Memory,
         Self::Context,
         Self::Reasoning,
+        Self::Epistemic,
         Self::Workspace,
         Self::Branches,
         Self::Playbooks,
@@ -81,6 +83,7 @@ impl ToolCategory {
             Self::Memory => "memory",
             Self::Context => "context",
             Self::Reasoning => "reasoning",
+            Self::Epistemic => "epistemic",
             Self::Workspace => "workspace",
             Self::Branches => "branches",
             Self::Playbooks => "playbooks",
@@ -97,6 +100,7 @@ impl ToolCategory {
             "memory" => Some(Self::Memory),
             "context" => Some(Self::Context),
             "reasoning" => Some(Self::Reasoning),
+            "epistemic" => Some(Self::Epistemic),
             "workspace" => Some(Self::Workspace),
             "branches" => Some(Self::Branches),
             "playbooks" => Some(Self::Playbooks),
@@ -952,6 +956,16 @@ fn classify_tool(name: &str, description: &str) -> ToolMeta {
         ToolCategory::Watches
     } else if name.contains("scope") || name.contains("promote") {
         ToolCategory::ScopePolicy
+    } else if name.contains("lineage")
+        || name.contains("calibration")
+        || name.contains("regime")
+        || name.contains("bounds")
+        || name.contains("experiments")
+        || name.contains("causal")
+        || name.contains("disagreement")
+        || name.contains("warrant")
+    {
+        ToolCategory::Epistemic
     } else if name.contains("datalog") || name.contains("prolog") || name.contains("blast") {
         ToolCategory::Reasoning
     } else if name.contains("context") {
@@ -1162,6 +1176,46 @@ fn known_tool_meta(name: &str) -> Option<ToolMeta> {
             mode: ToolMode::Mutation,
             summary: "Explicitly promote a verified assertion across scope tiers with rationale.",
         },
+        "mneme_lineage" => ToolMeta {
+            category: ToolCategory::Epistemic,
+            mode: ToolMode::ReadOnly,
+            summary: "Collapse Read-Set lineage DAGs and compute exact effective sample size (N_eff).",
+        },
+        "mneme_calibration" => ToolMeta {
+            category: ToolCategory::Epistemic,
+            mode: ToolMode::ReadOnly,
+            summary: "Compute producer proper-scoring calibration (Brier/log-loss) and Subjective Logic trust discounting.",
+        },
+        "mneme_regime_status" => ToolMeta {
+            category: ToolCategory::Epistemic,
+            mode: ToolMode::ReadOnly,
+            summary: "Evaluate typed validity envelopes and incremental O(Delta) regime-drift transitions.",
+        },
+        "mneme_check_bounds" => ToolMeta {
+            category: ToolCategory::Epistemic,
+            mode: ToolMode::ReadOnly,
+            summary: "Synthesize quantitative MetricBound contradiction and stale-regime attacks.",
+        },
+        "mneme_plan_experiments" => ToolMeta {
+            category: ToolCategory::Epistemic,
+            mode: ToolMode::ReadOnly,
+            summary: "Score Epistemic Debt (HardCore/ProtectiveBelt/Leaf) and rank crucial experiments by exact rational VOI.",
+        },
+        "mneme_causal_audit" => ToolMeta {
+            category: ToolCategory::Epistemic,
+            mode: ToolMode::ReadOnly,
+            summary: "Run Pearl Rung 2-3 backdoor/d-separation causal identifiability audit.",
+        },
+        "mneme_decompose_disagreement" => ToolMeta {
+            category: ToolCategory::Epistemic,
+            mode: ToolMode::ReadOnly,
+            summary: "Decompose disagreement across views into informational, axiomatic, or regime-divergent causes.",
+        },
+        "mneme_audit_warrant" => ToolMeta {
+            category: ToolCategory::Epistemic,
+            mode: ToolMode::ReadOnly,
+            summary: "Audit Conservation of Epistemic Warrant against grounding premises and live regime drift.",
+        },
         _ => return None,
     };
     Some(meta)
@@ -1269,7 +1323,9 @@ fn synthesize_example_string(
         return serde_json::json!("00000000000000000000000000000000");
     }
     match field_name {
-        "scope" | "source_scope" | "target_scope" => serde_json::json!("project:example"),
+        "scope" | "scope_b" | "source_scope" | "target_scope" => {
+            serde_json::json!("project:example")
+        }
         "request_id" => serde_json::json!("req-1"),
         "idempotency_key" => serde_json::json!("idem-1"),
         "target" => serde_json::json!(

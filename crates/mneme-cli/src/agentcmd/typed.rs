@@ -40,15 +40,39 @@ pub(super) fn call(
     // Only the regular typed tools reach the service from here.
     debug_assert_ne!(input.name, super::context::TOOL_NAME);
     debug_assert!(!super::reasoning::is_tool(input.name));
-    let command = match decode_call(input) {
-        Ok(command) => command,
+    let (command, write_warrant) = match decode_call(input) {
+        Ok(decoded) => decoded,
         Err(error) => return super::structured_tool_error(error, server.diagnostics),
+    };
+    let warrant_audit_payload = if let Some(warrant_req) = write_warrant
+        && let mneme_api::ApiCommand::Record { scope, records, .. } = &command
+    {
+        let candidate_ids: Vec<mneme_core::RecordId> =
+            records.iter().map(|record| record.record_id).collect();
+        let audit = match super::epistemicmcp::audit_record_write(
+            server,
+            scope,
+            &candidate_ids,
+            &warrant_req,
+        ) {
+            Ok(audit) => audit,
+            Err(error) => return super::structured_tool_error(error, server.diagnostics),
+        };
+        if !matches!(audit.decision, mneme_memory::WarrantDecision::Admitted) {
+            return warrant_blocked_response(&audit, server.diagnostics);
+        }
+        Some(audit.payload)
+    } else {
+        None
     };
     let response = server.execute(&command)?;
     if !response.ok {
         super::report_error_document(&response.value, server.diagnostics);
     }
-    let document = mneme_core::encode_document(&response.value);
+    let mut document = mneme_core::encode_document(&response.value);
+    if let (Some(audit_payload), Some(object)) = (warrant_audit_payload, document.as_object_mut()) {
+        object.insert("warrant_audit".to_owned(), audit_payload);
+    }
     let text = serde_json::to_string(&document)
         .map_err(|_| (super::INTERNAL_ERROR, "cannot encode result"))?;
     if input.name == "mneme_recall" {
@@ -69,14 +93,55 @@ pub(super) fn call(
     Ok(super::tool_result(&text, !response.ok))
 }
 
-fn decode_call(input: super::ToolCall<'_>) -> Result<mneme_api::ApiCommand, mneme_api::ApiError> {
+fn warrant_blocked_response(
+    audit: &super::epistemicmcp::WriteWarrantAudit,
+    diagnostics: &super::DiagnosticOutput,
+) -> Result<serde_json::Value, (i64, &'static str)> {
+    let message = match &audit.decision {
+        mneme_memory::WarrantDecision::Refused { .. } => {
+            "epistemic warrant audit refused write; no records were committed"
+        }
+        mneme_memory::WarrantDecision::DowngradedToProposed { .. } => {
+            "epistemic warrant audit blocked posture or belief escalation; re-submit hedged as unverified_proposal or lower"
+        }
+        mneme_memory::WarrantDecision::Admitted => "epistemic warrant audit failed",
+    };
+    let error = mneme_api::ApiError::new(mneme_api::ApiErrorCode::Denied, message);
+    let value = mneme_api::error_document_for(&error);
+    super::report_error_document(&value, diagnostics);
+    let mut document = mneme_core::encode_document(&value);
+    if let Some(object) = document.as_object_mut() {
+        object.insert("warrant_audit".to_owned(), audit.payload.clone());
+    }
+    let text = serde_json::to_string(&document)
+        .map_err(|_| (super::INTERNAL_ERROR, "cannot encode warrant error result"))?;
+    Ok(super::tool_result(&text, true))
+}
+
+fn decode_call(
+    input: super::ToolCall<'_>,
+) -> Result<
+    (
+        mneme_api::ApiCommand,
+        Option<super::epistemicmcp::WriteWarrantRequest>,
+    ),
+    mneme_api::ApiError,
+> {
     let text = raw_arguments(input.raw).ok_or_else(|| {
         malformed_arguments("typed tool arguments must be one unambiguous JSON object")
     })?;
     let UniqueJson(arguments) = serde_json::from_str(text).map_err(|_| {
         malformed_arguments("typed tool arguments must be valid JSON without duplicate members")
     })?;
-    lower(input.name, &arguments)
+    let command = lower(input.name, &arguments)?;
+    let write_warrant = if input.name == "mneme_record"
+        && let Some(map) = arguments.as_object()
+    {
+        super::epistemicmcp::parse_write_warrant_request(map)?
+    } else {
+        None
+    };
+    Ok((command, write_warrant))
 }
 
 /// Preserve the original argument text so duplicate JSON members are refused.
@@ -412,6 +477,10 @@ const RECORD_ARGUMENTS: &[&str] = &[
     "idempotency_key",
     "records",
     "sources",
+    "read_set",
+    "claimed_posture",
+    "claimed_belief_num",
+    "claimed_belief_denom",
 ];
 const ACCEPT_ARGUMENTS: &[&str] = &[
     "contract_version",
@@ -1108,6 +1177,36 @@ fn record_tool() -> serde_json::Value {
                         "required": ["bytes", "media_type"],
                         "additionalProperties": false
                     }
+                }),
+            ),
+            (
+                "read_set",
+                serde_json::json!({
+                    "type": "array",
+                    "items": json_schema_id("Canonical lowercase 32-hex grounding premise record id."),
+                    "description": "Optional grounding read-set record ids. When supplied (with or without claimed_posture), Mneme automatically runs Conservation of Epistemic Warrant against the pinned view and live validity envelopes before committing."
+                }),
+            ),
+            (
+                "claimed_posture",
+                serde_json::json!({
+                    "type": "string",
+                    "enum": ["unknown", "unverified_proposal", "regime_drifted", "disputed", "accepted"],
+                    "description": "Optional claimed epistemic posture audited against read_set; escalating above grounding premises fails closed."
+                }),
+            ),
+            (
+                "claimed_belief_num",
+                serde_json::json!({
+                    "type": ["integer", "string"],
+                    "description": "Optional exact rational claimed belief numerator for warrant conservation audit (default 0)."
+                }),
+            ),
+            (
+                "claimed_belief_denom",
+                serde_json::json!({
+                    "type": ["integer", "string"],
+                    "description": "Optional exact rational claimed belief denominator for warrant conservation audit (default 1)."
                 }),
             ),
         ],

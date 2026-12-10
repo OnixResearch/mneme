@@ -10,6 +10,7 @@ use std::io::{BufRead, Read, Write};
 mod codemode;
 mod context;
 mod domain;
+mod epistemicmcp;
 mod pinned;
 mod reasoning;
 mod repl;
@@ -799,6 +800,9 @@ impl Server<'_> {
         }
         if domain::is_tool(name) {
             return Some(domain::call(self, tool));
+        }
+        if epistemicmcp::is_tool(name) {
+            return Some(epistemicmcp::call(self, tool));
         }
         if name == "mneme_direction_context" {
             return Some(crate::directioncmd::mcp(self.session, self.cache, raw));
@@ -1646,6 +1650,7 @@ fn tools() -> Vec<serde_json::Value> {
     tools.push(crate::directioncmd::tool());
     tools.push(repl::tool());
     tools.extend(domain::tools());
+    tools.extend(epistemicmcp::tools());
     tools
 }
 

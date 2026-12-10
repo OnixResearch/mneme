@@ -2,7 +2,7 @@
 
 ## Overview
 
-`mneme agent mcp` exposes a growing catalog of typed, scope-isolated stdio MCP tools covering memory recall/explanation, explicit proposal and acceptance workflows, bounded context compilation, Datalog/Prolog/blast-radius reasoning, copy-on-write branches, procedural playbooks, watches, scope policy, project direction context, and retained media inspection.
+`mneme agent mcp` exposes a growing catalog of typed, scope-isolated stdio MCP tools covering memory recall/explanation, explicit proposal and acceptance workflows, bounded context compilation, Datalog/Prolog/blast-radius reasoning, Wave 16 Epistemic Engine 2.0 analysis and anti-laundering warrant audits, copy-on-write branches, procedural playbooks, watches, scope policy, project direction context, and retained media inspection.
 
 Loading every tool's full JSON Schema into every agent session inflates upfront prompt context. Issue `#87` evaluates a **Code Mode** progressive-discovery surface (inspired by Cloudflare's Code Mode MCP and Anthropic's programmatic tool-calling pattern) tailored to Mneme's strict safety and proposal-lifecycle invariants:
 
@@ -18,31 +18,32 @@ Measured directly from the live `tools/list` JSON-RPC `result` object generated 
 
 | Mode | Advertised Tools | Compact JSON Bytes | Est. Tokens (`ceil(bytes / 4)`) | Pretty JSON Bytes | Upfront Compact Reduction |
 | --- | ---: | ---: | ---: | ---: | ---: |
-| **Full Catalog (default OFF)** | 36 | 54,388 B | ~13,597 tokens | 94,729 B | baseline |
-| **Code Mode (`--code-mode`)** | 2 | 2,026 B | ~507 tokens | 3,148 B | **-52,362 B (-96.2%)** |
+| **Full Catalog (default OFF)** | 44 | 67,073 B | ~16,769 tokens | 113,515 B | baseline |
+| **Code Mode (`--code-mode`)** | 2 | 2,038 B | ~510 tokens | 3,175 B | **-65,035 B (-96.9%)** |
 
 Key takeaways:
-- Even before future waves add additional tools, the catalog has grown to **36 tools** occupying **54.4 KB (~13.6k tokens)** of compact JSON in every session handshake.
-- Code Mode flattens upfront `tools/list` overhead to a constant **2,026 bytes (~507 tokens)** regardless of catalog growth — saving **~13,090 tokens per session (96.2% reduction in compact JSON; 96.7% in pretty JSON)**.
-- On-demand discovery via `mneme_search_tools` loads only the 1–3 tool schemas needed for the active task (typically 1.5–4 KB) instead of all 36 schemas.
+- With Wave 16 Epistemic Engine 2.0 tools registered natively, the catalog has grown to **44 tools** occupying **67.1 KB (~16.8k tokens)** of compact JSON in every session handshake.
+- Code Mode flattens upfront `tools/list` overhead to a constant **2,038 bytes (~510 tokens)** regardless of catalog growth — saving **~16,259 tokens per session (96.9% reduction in compact JSON; 97.2% in pretty JSON)**.
+- On-demand discovery via `mneme_search_tools` loads only the 1–3 tool schemas needed for the active task (typically 1.5–4 KB) instead of all 44 schemas.
 
 ### Current Full-Catalog Breakdown by Category
 
 | Category | Tool Count | Compact Schema Bytes | Share of Catalog |
 | --- | ---: | ---: | ---: |
-| `memory` (`mneme_recall`, `mneme_explain`, `mneme_resume`, `mneme_proposal_inspect`, `mneme_record`, `mneme_accept`, `mneme_revise`, `mneme_forget`) | 8 | 19,739 B | 36.3% |
-| `reasoning` (`mneme_blast_radius`, `mneme_query_datalog`, `mneme_reason_prolog`, `mneme_datalog_repl`) | 4 | 10,180 B | 18.7% |
-| `workspace` (`mneme_workspace_query`, `mneme_propose_consolidation`, `mneme_review_consolidation`, `mneme_entity_find`, `mneme_document_list`, `mneme_check_dsl`, `mneme_bitemporal_diff`) | 7 | 6,452 B | 11.9% |
-| `playbooks` (`mneme_playbook_*`) | 4 | 4,566 B | 8.4% |
-| `branches` (`mneme_branch_*`) | 5 | 4,032 B | 7.4% |
-| `scope_policy` (`mneme_scope_tier`, `mneme_promote_claim`) | 2 | 2,595 B | 4.8% |
-| `direction` (`mneme_direction_context`) | 1 | 2,536 B | 4.7% |
-| `context` (`mneme_compile_context`) | 1 | 1,962 B | 3.6% |
-| `watches` (`mneme_watch_poll`) | 1 | 1,297 B | 2.4% |
-| `core` (`mneme_capabilities`, `mneme_command`) | 2 | 525 B | 1.0% |
-| `media` (`mneme_image`) | 1 | 457 B | 0.8% |
-| **JSON envelope framing (`{"tools":[...]}` + separators)** | — | 47 B | 0.1% |
-| **Total** | **36** | **54,388 B** | **100.0%** |
+| `memory` (`mneme_recall`, `mneme_explain`, `mneme_resume`, `mneme_proposal_inspect`, `mneme_record`, `mneme_accept`, `mneme_revise`, `mneme_forget`) | 8 | 20,694 B | 30.9% |
+| `epistemic` (`mneme_lineage`, `mneme_calibration`, `mneme_regime_status`, `mneme_check_bounds`, `mneme_plan_experiments`, `mneme_causal_audit`, `mneme_decompose_disagreement`, `mneme_audit_warrant`) | 8 | 11,722 B | 17.5% |
+| `reasoning` (`mneme_blast_radius`, `mneme_query_datalog`, `mneme_reason_prolog`, `mneme_datalog_repl`) | 4 | 10,180 B | 15.2% |
+| `workspace` (`mneme_workspace_query`, `mneme_propose_consolidation`, `mneme_review_consolidation`, `mneme_entity_find`, `mneme_document_list`, `mneme_check_dsl`, `mneme_bitemporal_diff`) | 7 | 6,452 B | 9.6% |
+| `playbooks` (`mneme_playbook_*`) | 4 | 4,566 B | 6.8% |
+| `branches` (`mneme_branch_*`) | 5 | 4,032 B | 6.0% |
+| `scope_policy` (`mneme_scope_tier`, `mneme_promote_claim`) | 2 | 2,595 B | 3.9% |
+| `direction` (`mneme_direction_context`) | 1 | 2,536 B | 3.8% |
+| `context` (`mneme_compile_context`) | 1 | 1,962 B | 2.9% |
+| `watches` (`mneme_watch_poll`) | 1 | 1,297 B | 1.9% |
+| `core` (`mneme_capabilities`, `mneme_command`) | 2 | 525 B | 0.8% |
+| `media` (`mneme_image`) | 1 | 457 B | 0.7% |
+| **JSON envelope framing (`{"tools":[...]}` + separators)** | — | 55 B | 0.1% |
+| **Total** | **44** | **67,073 B** | **100.0%** |
 
 ## Usage
 
@@ -132,6 +133,6 @@ Code Mode preserves every invariant documented in [`docs/api-evaluation.md`](./a
 
 ## Trade-offs and Non-Goals
 
-- **One extra discovery round-trip on cold start:** Agents using Code Mode spend one `mneme_search_tools` turn before their first call to an unfamiliar tool, trading ~500 tokens + one round-trip for ~13,090 tokens of upfront context savings.
+- **One extra discovery round-trip on cold start:** Agents using Code Mode spend one `mneme_search_tools` turn before their first call to an unfamiliar tool, trading ~510 tokens + one round-trip for ~16,259 tokens of upfront context savings.
 - **No embedded scripting VM:** Because Mneme's reasoning surface already includes bounded, deterministic Datalog (`mneme_query_datalog`, `mneme_datalog_repl`) and sandboxed Prolog (`mneme_reason_prolog`), adding a general-purpose JS/Python/Wasm script runner to MCP would widen the attack surface without improving safety or determinism. Code Mode therefore keeps dispatch strictly declarative (typed JSON arguments to registered handlers).
 - **Live catalog synchronization:** `mneme_search_tools` reads `agentcmd::tools()` directly at runtime with a deterministic fallback classifier for any newly added tool, ensuring future waves' tools are automatically discoverable and executable without catalog drift.
