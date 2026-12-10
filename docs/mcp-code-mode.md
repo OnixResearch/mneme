@@ -1,13 +1,14 @@
-# Opt-in MCP Code Mode Progressive Discovery (`#87`)
+# Default-ON MCP Code Mode Progressive Discovery (`#87`)
 
 ## Overview
 
 `mneme agent mcp` exposes a growing catalog of typed, scope-isolated stdio MCP tools covering memory recall/explanation, explicit proposal and acceptance workflows, bounded context compilation, Datalog/Prolog/blast-radius reasoning, Wave 16 Epistemic Engine 2.0 analysis and anti-laundering warrant audits, copy-on-write branches, procedural playbooks, watches, scope policy, project direction context, and retained media inspection.
 
-Loading every tool's full JSON Schema into every agent session inflates upfront prompt context. Issue `#87` evaluates a **Code Mode** progressive-discovery surface (inspired by Cloudflare's Code Mode MCP and Anthropic's programmatic tool-calling pattern) tailored to Mneme's strict safety and proposal-lifecycle invariants:
+Loading every tool's full JSON Schema into every agent session inflates upfront prompt context. Issue `#87` implements a **Code Mode** progressive-discovery surface (inspired by Cloudflare's Code Mode MCP and Anthropic's programmatic tool-calling pattern) tailored to Mneme's strict safety and proposal-lifecycle invariants:
 
-- **Default OFF:** Backward compatibility is preserved. Without explicit opt-in, `mneme agent mcp` advertises the full catalog unchanged.
-- **Opt-in 2-tool surface:** Passing `--code-mode` or setting `MNEME_MCP_CODE_MODE=1` (also accepts `true`, `yes`, `on`; `0`/`false`/`no`/`off` disable; any other value fails closed at startup) reduces `tools/list` to two tools:
+- **Default ON:** `mneme agent mcp` advertises the compact 2-tool Code Mode surface (`2,038 B` / `~510 tokens`, `<= 4 KiB`) by default, cutting upfront handshake context by **96.9%** compared to the full 44-tool catalog (`67,073 B` / `~16,769 tokens`).
+- **Explicit compatibility opt-out:** Passing `--full-catalog` or setting `MNEME_MCP_CODE_MODE=0` (also accepts `false`, `no`, `off`; `1`/`true`/`yes`/`on` or `--code-mode` select Code Mode explicitly; any other value fails closed at startup) restores the full 44-tool catalog in `tools/list`. Explicit CLI flags (`--full-catalog`, `--code-mode`) take precedence over `MNEME_MCP_CODE_MODE`.
+- **2-tool progressive surface:**
   1. `mneme_search_tools` — read-only metadata discovery over the live registered tool catalog, returning bounded structured schemas and minimal valid argument examples on demand.
   2. `mneme_execute_tool` — schema-validated dispatcher that routes strictly to Mneme's existing registered MCP handlers.
 - **No host shell execution or arbitrary code evaluation:** Unlike script-sandboxed Code Mode designs that execute JavaScript/Python snippets against an SDK, Mneme's Code Mode dispatches strictly by exact registered tool name + typed JSON arguments. Every call traverses the exact same `LocalSession` scope authorization, duplicate-key rejection, publication fence (`pinned::Fence`), output-byte ceiling, and explicit-proposal lifecycle checks as direct MCP calls.
@@ -18,8 +19,8 @@ Measured directly from the live `tools/list` JSON-RPC `result` object generated 
 
 | Mode | Advertised Tools | Compact JSON Bytes | Est. Tokens (`ceil(bytes / 4)`) | Pretty JSON Bytes | Upfront Compact Reduction |
 | --- | ---: | ---: | ---: | ---: | ---: |
-| **Full Catalog (default OFF)** | 44 | 67,073 B | ~16,769 tokens | 113,515 B | baseline |
-| **Code Mode (`--code-mode`)** | 2 | 2,038 B | ~510 tokens | 3,175 B | **-65,035 B (-96.9%)** |
+| **Full Catalog (`--full-catalog` / `MNEME_MCP_CODE_MODE=0`)** | 44 | 67,073 B | ~16,769 tokens | 113,515 B | baseline |
+| **Code Mode (default ON / `--code-mode`)** | 2 | 2,038 B | ~510 tokens | 3,175 B | **-65,035 B (-96.9%)** |
 
 Key takeaways:
 - With Wave 16 Epistemic Engine 2.0 tools registered natively, the catalog has grown to **44 tools** occupying **67.1 KB (~16.8k tokens)** of compact JSON in every session handshake.
@@ -47,18 +48,26 @@ Key takeaways:
 
 ## Usage
 
-### Enabling Code Mode
+### Default Code Mode vs. Full-Catalog Opt-Out
 
-Via CLI flag:
+Code Mode is enabled by default:
+
+```sh
+mneme agent mcp --session ./session.json
+```
+
+Passing `--code-mode` or `MNEME_MCP_CODE_MODE=1` remains accepted for explicit compatibility:
 
 ```sh
 mneme agent mcp --session ./session.json --code-mode
 ```
 
-Via environment variable (default OFF when unset or `0`/`false`/`no`/`off`):
+Legacy clients requiring the full 44-tool `tools/list` catalog can opt out via CLI flag or environment variable (`0`/`false`/`no`/`off`):
 
 ```sh
-MNEME_MCP_CODE_MODE=1 mneme agent mcp --session ./session.json
+mneme agent mcp --session ./session.json --full-catalog
+# or:
+MNEME_MCP_CODE_MODE=0 mneme agent mcp --session ./session.json
 ```
 
 ### 1. Discover Tools with `mneme_search_tools`
@@ -125,7 +134,7 @@ Code Mode preserves every invariant documented in [`docs/api-evaluation.md`](./a
 | --- | --- |
 | **Zero host execution / zero script eval** | `mneme_execute_tool` accepts strictly `{ "tool": <registered_name>, "arguments": <json_object> }` (`additionalProperties: false`). Unknown tool names (including shell or eval names) and extra wrapper keys (`code`, `script`, `cmd`) are refused with JSON-RPC `-32602`. |
 | **No recursive meta-dispatch** | Calling `mneme_search_tools` or `mneme_execute_tool` inside `mneme_execute_tool` is unconditionally refused with JSON-RPC `-32602`. |
-| **Strict surface alignment** | In Code Mode, direct `tools/call` requests to underlying tool names outside `{mneme_search_tools, mneme_execute_tool}` are refused with JSON-RPC `-32602`. In default mode, calling `mneme_search_tools` or `mneme_execute_tool` is likewise refused. |
+| **Strict surface alignment** | In Code Mode (default ON), direct `tools/call` requests to underlying tool names outside `{mneme_search_tools, mneme_execute_tool}` are refused with JSON-RPC `-32602`. In `--full-catalog` mode (`MNEME_MCP_CODE_MODE=0`), calling `mneme_search_tools` or `mneme_execute_tool` is likewise refused. |
 | **Fail-closed schema & duplicate-key checks** | Both the outer `mneme_execute_tool` wrapper and inner `arguments` reject duplicate JSON keys (`UniqueJson` + `member_value_range`). Verbatim inner argument bytes are preserved when forwarding so downstream handlers (`typed.rs`, `domain.rs`, `mneme_api::decode`) retain exact duplicate-key and Preserves tagged-JSON validation. |
 | **Per-call `LocalSession` authorization** | `mneme_execute_tool` delegates directly to `Server::call_registered_tool`, which reloads `LocalSession` on every call. Scope revocations in the session file take effect immediately without restarting the server. |
 | **Read-only / explicit-proposal preservation** | Recording via `mneme_record` or `mneme_propose_consolidation` through `mneme_execute_tool` still commits strictly as `proposed` (never auto-accepted). All state transitions require explicit validated `ApiCommand` or domain mutation tools with idempotency keys and base revisions. |

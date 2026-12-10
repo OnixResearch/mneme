@@ -129,8 +129,9 @@ impl Fixture {
     fn serve_with(&self, removed: &[&str]) -> TestResult<Mcp> {
         let mut command = std::process::Command::new(env!("CARGO_BIN_EXE_mneme"));
         command
-            .args(["agent", "mcp", "--session"])
+            .args(["agent", "mcp", "--full-catalog", "--session"])
             .arg(&self.session)
+            .env_remove("MNEME_MCP_CODE_MODE")
             .stdin(std::process::Stdio::piped())
             .stdout(std::process::Stdio::piped())
             .stderr(std::process::Stdio::null());

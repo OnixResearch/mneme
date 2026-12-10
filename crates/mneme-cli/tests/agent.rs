@@ -552,9 +552,11 @@ impl Environment {
             .args([
                 "agent",
                 "mcp",
+                "--full-catalog",
                 "--session",
                 self.session.to_str().expect("session path"),
             ])
+            .env_remove("MNEME_MCP_CODE_MODE")
             .args(extra)
             .stdin(std::process::Stdio::piped())
             .stdout(std::process::Stdio::piped())
@@ -637,9 +639,11 @@ fn cli_and_mcp_share_commands_and_results() {
         .args([
             "agent",
             "mcp",
+            "--full-catalog",
             "--session",
             environment.session.to_str().expect("session path"),
         ])
+        .env_remove("MNEME_MCP_CODE_MODE")
         .stdin(std::process::Stdio::piped())
         .stdout(std::process::Stdio::piped())
         .stderr(std::process::Stdio::piped())
@@ -2616,8 +2620,9 @@ fn datalog_repl_mcp_enforces_pinning_stratification_limits_and_authority() {
     .expect("write session");
 
     let child = std::process::Command::new(env!("CARGO_BIN_EXE_mneme"))
-        .args(["agent", "mcp", "--session"])
+        .args(["agent", "mcp", "--full-catalog", "--session"])
         .arg(&session_path)
+        .env_remove("MNEME_MCP_CODE_MODE")
         .stdin(std::process::Stdio::piped())
         .stdout(std::process::Stdio::piped())
         .stderr(std::process::Stdio::null())
@@ -3124,8 +3129,9 @@ fn datalog_repl_mcp_advance_steps_across_commits_incrementally() {
     )
     .expect("write session");
     let child = std::process::Command::new(env!("CARGO_BIN_EXE_mneme"))
-        .args(["agent", "mcp", "--session"])
+        .args(["agent", "mcp", "--full-catalog", "--session"])
         .arg(&session_file)
+        .env_remove("MNEME_MCP_CODE_MODE")
         .stdin(std::process::Stdio::piped())
         .stdout(std::process::Stdio::piped())
         .stderr(std::process::Stdio::null())
@@ -3396,8 +3402,9 @@ fn mcp_datalog_repl_emits_epistemic_and_supports_explain_missing() {
     )
     .expect("write session");
     let child = std::process::Command::new(env!("CARGO_BIN_EXE_mneme"))
-        .args(["agent", "mcp", "--session"])
+        .args(["agent", "mcp", "--full-catalog", "--session"])
         .arg(&session_file)
+        .env_remove("MNEME_MCP_CODE_MODE")
         .stdin(std::process::Stdio::piped())
         .stdout(std::process::Stdio::piped())
         .stderr(std::process::Stdio::null())
@@ -3590,8 +3597,9 @@ fn mcp_domain_tools_workspace_consolidation_and_sqlite_metadata() {
     )
     .expect("write session");
     let child = std::process::Command::new(env!("CARGO_BIN_EXE_mneme"))
-        .args(["agent", "mcp", "--session"])
+        .args(["agent", "mcp", "--full-catalog", "--session"])
         .arg(&session_file)
+        .env_remove("MNEME_MCP_CODE_MODE")
         .stdin(std::process::Stdio::piped())
         .stdout(std::process::Stdio::piped())
         .stderr(std::process::Stdio::null())

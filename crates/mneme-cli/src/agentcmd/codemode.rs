@@ -1,12 +1,14 @@
-//! Opt-in Code Mode progressive-discovery surface for local stdio MCP (`#87`).
+//! Default-ON Code Mode progressive-discovery surface for local stdio MCP (`#87`).
 //!
-//! When enabled via `--code-mode` or `MNEME_MCP_CODE_MODE=1`, `tools/list`
-//! advertises only two compact tools — `mneme_search_tools` and
+//! By default (and whenever `--code-mode` or `MNEME_MCP_CODE_MODE=1` is set),
+//! `tools/list` advertises only two compact tools — `mneme_search_tools` and
 //! `mneme_execute_tool` — instead of the full catalog of individual tool
 //! schemas. Clients discover matching tool schemas on demand and dispatch
 //! validated JSON arguments strictly to Mneme's existing registered MCP
-//! handlers. There is no host shell execution, no arbitrary script evaluation,
-//! and no bypass of per-call `LocalSession` scope/capability authorization.
+//! handlers. Legacy clients can opt out with `--full-catalog` or
+//! `MNEME_MCP_CODE_MODE=0` (`false`/`no`/`off`). There is no host shell
+//! execution, no arbitrary script evaluation, and no bypass of per-call
+//! `LocalSession` scope/capability authorization.
 
 pub(super) const SEARCH_TOOL_NAME: &str = "mneme_search_tools";
 pub(super) const EXECUTE_TOOL_NAME: &str = "mneme_execute_tool";
@@ -37,9 +39,9 @@ const PERCENT_TENTHS_DIVISOR: u64 = 10;
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 #[cfg_attr(dylint_lib = "octet", octet::sealed_enum)]
 pub(super) enum DiscoveryMode {
-    /// Default backward-compatible mode: advertise all registered tools in `tools/list`.
+    /// Explicit compatibility opt-out (`--full-catalog` or `MNEME_MCP_CODE_MODE=0`): advertise all registered tools in `tools/list`.
     FullCatalog,
-    /// Opt-in progressive-discovery mode: advertise only `mneme_search_tools` and `mneme_execute_tool`.
+    /// Default progressive-discovery mode (`--code-mode` / default ON): advertise only `mneme_search_tools` and `mneme_execute_tool`.
     CodeMode,
 }
 
@@ -148,17 +150,19 @@ struct ToolMeta {
     summary: &'static str,
 }
 
-/// Resolve the active MCP discovery mode from the CLI flag and `MNEME_MCP_CODE_MODE`.
+/// Resolve the active MCP discovery mode from CLI flags and `MNEME_MCP_CODE_MODE`.
 ///
-/// Default is `DiscoveryMode::FullCatalog` (backward-compatible). An invalid
-/// environment variable value fails closed at startup instead of silently
-/// falling back.
+/// Default is `DiscoveryMode::CodeMode` (`<= 4 KiB` upfront `tools/list`).
+/// Explicit CLI flags (`--full-catalog` / `--code-mode`) override the
+/// environment variable, while `MNEME_MCP_CODE_MODE=0|false|no|off` opts out to
+/// `DiscoveryMode::FullCatalog`. An invalid environment variable value always
+/// fails closed at startup instead of silently falling back.
 pub(super) fn resolve_mode(
-    cli_mode: DiscoveryMode,
+    cli_override: Option<DiscoveryMode>,
     env_value: Option<std::ffi::OsString>,
 ) -> Result<DiscoveryMode, crate::CliError> {
     let env_mode = match env_value {
-        None => DiscoveryMode::FullCatalog,
+        None => None,
         Some(raw) => {
             let text = raw.to_str().ok_or_else(|| {
                 crate::CliError::Message(format!("{ENV_VAR} must be valid UTF-8"))
@@ -166,16 +170,16 @@ pub(super) fn resolve_mode(
             parse_env_mode(text)?
         }
     };
-    match (cli_mode, env_mode) {
-        (DiscoveryMode::CodeMode, _) | (_, DiscoveryMode::CodeMode) => Ok(DiscoveryMode::CodeMode),
-        (DiscoveryMode::FullCatalog, DiscoveryMode::FullCatalog) => Ok(DiscoveryMode::FullCatalog),
-    }
+    Ok(cli_override
+        .or(env_mode)
+        .unwrap_or(DiscoveryMode::CodeMode))
 }
 
-fn parse_env_mode(raw: &str) -> Result<DiscoveryMode, crate::CliError> {
+fn parse_env_mode(raw: &str) -> Result<Option<DiscoveryMode>, crate::CliError> {
     match raw.trim().to_ascii_lowercase().as_str() {
-        "" | "0" | "false" | "no" | "off" => Ok(DiscoveryMode::FullCatalog),
-        "1" | "true" | "yes" | "on" => Ok(DiscoveryMode::CodeMode),
+        "" => Ok(None),
+        "0" | "false" | "no" | "off" => Ok(Some(DiscoveryMode::FullCatalog)),
+        "1" | "true" | "yes" | "on" => Ok(Some(DiscoveryMode::CodeMode)),
         other => Err(crate::CliError::Message(format!(
             "invalid {ENV_VAR} value {other:?}; expected 1/0, true/false, yes/no, or on/off"
         ))),
@@ -1435,6 +1439,7 @@ mod tests {
         }
         assert!(report.full_tool_count >= 24);
         assert_eq!(report.codemode_tool_count, 2);
+        assert!(report.codemode_compact_bytes <= 4_096);
         assert!(report.codemode_compact_bytes < report.full_compact_bytes);
         assert!(report.reduction_percent_tenths >= 900);
     }
@@ -1458,32 +1463,55 @@ mod tests {
     }
 
     #[test]
-    fn resolve_mode_defaults_off_and_rejects_invalid_env() {
+    fn resolve_mode_defaults_on_and_rejects_invalid_env() {
         assert_eq!(
-            resolve_mode(DiscoveryMode::FullCatalog, None).expect("default"),
-            DiscoveryMode::FullCatalog
-        );
-        assert_eq!(
-            resolve_mode(DiscoveryMode::FullCatalog, Some("0".into())).expect("zero"),
-            DiscoveryMode::FullCatalog
-        );
-        assert_eq!(
-            resolve_mode(DiscoveryMode::FullCatalog, Some("false".into())).expect("false"),
-            DiscoveryMode::FullCatalog
-        );
-        assert_eq!(
-            resolve_mode(DiscoveryMode::FullCatalog, Some("1".into())).expect("one"),
+            resolve_mode(None, None).expect("default"),
             DiscoveryMode::CodeMode
         );
         assert_eq!(
-            resolve_mode(DiscoveryMode::FullCatalog, Some("TRUE".into())).expect("true"),
+            resolve_mode(None, Some("".into())).expect("empty env"),
             DiscoveryMode::CodeMode
         );
         assert_eq!(
-            resolve_mode(DiscoveryMode::CodeMode, None).expect("cli flag"),
+            resolve_mode(None, Some("0".into())).expect("zero"),
+            DiscoveryMode::FullCatalog
+        );
+        assert_eq!(
+            resolve_mode(None, Some("false".into())).expect("false"),
+            DiscoveryMode::FullCatalog
+        );
+        assert_eq!(
+            resolve_mode(None, Some("no".into())).expect("no"),
+            DiscoveryMode::FullCatalog
+        );
+        assert_eq!(
+            resolve_mode(None, Some("OFF".into())).expect("off"),
+            DiscoveryMode::FullCatalog
+        );
+        assert_eq!(
+            resolve_mode(None, Some("1".into())).expect("one"),
             DiscoveryMode::CodeMode
         );
-        assert!(resolve_mode(DiscoveryMode::FullCatalog, Some("maybe".into())).is_err());
+        assert_eq!(
+            resolve_mode(None, Some("TRUE".into())).expect("true"),
+            DiscoveryMode::CodeMode
+        );
+        assert_eq!(
+            resolve_mode(Some(DiscoveryMode::FullCatalog), None).expect("cli full catalog"),
+            DiscoveryMode::FullCatalog
+        );
+        assert_eq!(
+            resolve_mode(Some(DiscoveryMode::FullCatalog), Some("1".into()))
+                .expect("cli full catalog overrides env"),
+            DiscoveryMode::FullCatalog
+        );
+        assert_eq!(
+            resolve_mode(Some(DiscoveryMode::CodeMode), Some("0".into()))
+                .expect("cli code mode overrides env"),
+            DiscoveryMode::CodeMode
+        );
+        assert!(resolve_mode(None, Some("maybe".into())).is_err());
+        assert!(resolve_mode(Some(DiscoveryMode::FullCatalog), Some("maybe".into())).is_err());
     }
 
     #[test]

@@ -833,9 +833,11 @@ fn mneme_check_with_vault_is_strictly_read_only_and_explain_and_diff_work_end_to
         .args([
             "agent",
             "mcp",
+            "--full-catalog",
             "--session",
             session_path.to_str().expect("s"),
         ])
+        .env_remove("MNEME_MCP_CODE_MODE")
         .stdin(std::process::Stdio::piped())
         .stdout(std::process::Stdio::piped())
         .stderr(std::process::Stdio::piped())
@@ -986,9 +988,11 @@ fn skill_docs_oracle_matches_real_cli_and_mcp_registry() {
         .args([
             "agent",
             "mcp",
+            "--full-catalog",
             "--session",
             session_path.to_str().expect("s"),
         ])
+        .env_remove("MNEME_MCP_CODE_MODE")
         .stdin(std::process::Stdio::piped())
         .stdout(std::process::Stdio::piped())
         .stderr(std::process::Stdio::piped())
@@ -1667,9 +1671,11 @@ extract add(add("z", 0), 0) stratum accepted
         .args([
             "agent",
             "mcp",
+            "--full-catalog",
             "--session",
             session_path.to_str().expect("s"),
         ])
+        .env_remove("MNEME_MCP_CODE_MODE")
         .stdin(std::process::Stdio::piped())
         .stdout(std::process::Stdio::piped())
         .stderr(std::process::Stdio::piped())

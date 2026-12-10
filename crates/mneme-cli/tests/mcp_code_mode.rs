@@ -1,4 +1,4 @@
-//! End-to-end stdio MCP tests for opt-in Code Mode progressive discovery (`#87`).
+//! End-to-end stdio MCP tests for default-ON Code Mode progressive discovery (`#87`).
 #![allow(unknown_lints, no_unwrap)]
 #![allow(clippy::expect_used)]
 
@@ -147,11 +147,40 @@ fn pinned_fixture_records() -> Vec<serde_json::Value> {
 }
 
 #[test]
-fn default_off_preserves_full_catalog_and_hides_codemode_tools() {
+fn default_on_enables_codemode_and_full_catalog_opts_out() {
     let (_dir, session_path, _head) = setup_workspace();
-    let mut mcp = McpSession::spawn(&session_path, &[], None);
 
-    let list_resp = mcp.list_tools(1);
+    // Default (no flags, no env) uses Code Mode (2-tool compact surface <= 4 KiB).
+    let mut default_mcp = McpSession::spawn(&session_path, &[], None);
+    let default_list = default_mcp.list_tools(1);
+    let default_tools = default_list["result"]["tools"]
+        .as_array()
+        .expect("default tools array");
+    let default_names: Vec<&str> = default_tools
+        .iter()
+        .filter_map(|tool| tool["name"].as_str())
+        .collect();
+    assert_eq!(default_names, vec!["mneme_search_tools", "mneme_execute_tool"]);
+    let default_bytes = serde_json::to_string(&default_list["result"])
+        .expect("default bytes")
+        .len();
+    assert!(
+        default_bytes <= 4_096,
+        "default tools/list exceeded 4 KiB: {default_bytes} bytes"
+    );
+    let direct_rejected = default_mcp.call_tool(2, "mneme_capabilities", serde_json::json!({}));
+    assert_eq!(direct_rejected["error"]["code"], -32602);
+    let caps_via_exec = default_mcp.call_tool(
+        3,
+        "mneme_execute_tool",
+        serde_json::json!({ "tool": "mneme_capabilities" }),
+    );
+    assert_eq!(caps_via_exec["result"]["isError"], false);
+    assert!(default_mcp.finish());
+
+    // Explicit `--full-catalog` restores the full 44-tool catalog and hides Code Mode tools.
+    let mut full_mcp = McpSession::spawn(&session_path, &["--full-catalog"], None);
+    let list_resp = full_mcp.list_tools(1);
     let tools = list_resp["result"]["tools"]
         .as_array()
         .expect("tools array");
@@ -168,37 +197,72 @@ fn default_off_preserves_full_catalog_and_hides_codemode_tools() {
     assert!(!names.contains(&"mneme_search_tools"));
     assert!(!names.contains(&"mneme_execute_tool"));
 
-    let search_rejected = mcp.call_tool(2, "mneme_search_tools", serde_json::json!({}));
+    let search_rejected = full_mcp.call_tool(2, "mneme_search_tools", serde_json::json!({}));
     assert_eq!(search_rejected["error"]["code"], -32602);
 
-    let execute_rejected = mcp.call_tool(
+    let execute_rejected = full_mcp.call_tool(
         3,
         "mneme_execute_tool",
         serde_json::json!({ "tool": "mneme_capabilities" }),
     );
     assert_eq!(execute_rejected["error"]["code"], -32602);
 
-    let caps = mcp.call_tool(4, "mneme_capabilities", serde_json::json!({}));
+    let caps = full_mcp.call_tool(4, "mneme_capabilities", serde_json::json!({}));
     assert_eq!(caps["result"]["isError"], false);
 
-    assert!(mcp.finish());
+    assert!(full_mcp.finish());
 }
 
 #[test]
 fn codemode_flag_and_env_toggle_reduce_tools_list_footprint() {
     let (_dir, session_path, _head) = setup_workspace();
 
-    let mut full_mcp = McpSession::spawn(&session_path, &[], None);
-    let full_list = full_mcp.list_tools(1);
-    assert!(full_mcp.finish());
+    let mut default_mcp = McpSession::spawn(&session_path, &[], None);
+    let default_list = default_mcp.list_tools(1);
+    assert!(default_mcp.finish());
 
     let mut flag_mcp = McpSession::spawn(&session_path, &["--code-mode"], None);
     let flag_list = flag_mcp.list_tools(1);
     assert!(flag_mcp.finish());
 
-    let mut env_mcp = McpSession::spawn(&session_path, &[], Some(("MNEME_MCP_CODE_MODE", "1")));
-    let env_list = env_mcp.list_tools(1);
-    assert!(env_mcp.finish());
+    let mut env_on_mcp = McpSession::spawn(&session_path, &[], Some(("MNEME_MCP_CODE_MODE", "1")));
+    let env_on_list = env_on_mcp.list_tools(1);
+    assert!(env_on_mcp.finish());
+
+    let mut full_flag_mcp = McpSession::spawn(&session_path, &["--full-catalog"], None);
+    let full_list = full_flag_mcp.list_tools(1);
+    assert!(full_flag_mcp.finish());
+
+    // All documented opt-out env values (`0`, `false`, `no`, `off`) restore full catalog.
+    for opt_out in ["0", "false", "no", "off"] {
+        let mut env_off_mcp =
+            McpSession::spawn(&session_path, &[], Some(("MNEME_MCP_CODE_MODE", opt_out)));
+        let env_off_list = env_off_mcp.list_tools(1);
+        assert!(env_off_mcp.finish());
+        assert_eq!(
+            env_off_list["result"], full_list["result"],
+            "MNEME_MCP_CODE_MODE={opt_out} should select full catalog"
+        );
+    }
+
+    // Explicit CLI flags override env var.
+    let mut cli_full_over_env = McpSession::spawn(
+        &session_path,
+        &["--full-catalog"],
+        Some(("MNEME_MCP_CODE_MODE", "1")),
+    );
+    let cli_full_list = cli_full_over_env.list_tools(1);
+    assert!(cli_full_over_env.finish());
+    assert_eq!(cli_full_list["result"], full_list["result"]);
+
+    let mut cli_code_over_env = McpSession::spawn(
+        &session_path,
+        &["--code-mode"],
+        Some(("MNEME_MCP_CODE_MODE", "0")),
+    );
+    let cli_code_list = cli_code_over_env.list_tools(1);
+    assert!(cli_code_over_env.finish());
+    assert_eq!(cli_code_list["result"], default_list["result"]);
 
     let flag_tools = flag_list["result"]["tools"].as_array().expect("flag tools");
     let flag_names: Vec<&str> = flag_tools
@@ -206,15 +270,31 @@ fn codemode_flag_and_env_toggle_reduce_tools_list_footprint() {
         .filter_map(|tool| tool["name"].as_str())
         .collect();
     assert_eq!(flag_names, vec!["mneme_search_tools", "mneme_execute_tool"]);
-    assert_eq!(flag_list["result"], env_list["result"]);
+    assert_eq!(default_list["result"], flag_list["result"]);
+    assert_eq!(flag_list["result"], env_on_list["result"]);
 
     let full_bytes = serde_json::to_string(&full_list["result"])
         .expect("full bytes")
         .len();
-    let codemode_bytes = serde_json::to_string(&flag_list["result"])
+    let codemode_bytes = serde_json::to_string(&default_list["result"])
         .expect("codemode bytes")
         .len();
+    assert!(codemode_bytes <= 4_096);
     assert!(codemode_bytes < full_bytes / 10);
+
+    // Passing conflicting `--code-mode` and `--full-catalog` flags is refused.
+    let conflict = std::process::Command::new(env!("CARGO_BIN_EXE_mneme"))
+        .args([
+            "agent",
+            "mcp",
+            "--session",
+            session_path.to_str().expect("session utf8"),
+            "--code-mode",
+            "--full-catalog",
+        ])
+        .output()
+        .expect("run conflicting flags");
+    assert!(!conflict.status.success());
 
     // Invalid env value fails closed at startup.
     let output = std::process::Command::new(env!("CARGO_BIN_EXE_mneme"))
@@ -231,7 +311,7 @@ fn codemode_flag_and_env_toggle_reduce_tools_list_footprint() {
 #[test]
 fn codemode_search_discovers_schemas_filters_and_enforces_bounds() {
     let (_dir, session_path, _head) = setup_workspace();
-    let mut mcp = McpSession::spawn(&session_path, &["--code-mode"], None);
+    let mut mcp = McpSession::spawn(&session_path, &[], None);
 
     // 1. Keyword discovery returns ranked schema + example.
     let recall_search = mcp.call_tool(
@@ -315,7 +395,7 @@ fn codemode_search_discovers_schemas_filters_and_enforces_bounds() {
 fn codemode_execute_dispatches_readonly_proposal_stateful_and_enforces_scope() {
     let (dir, session_path, head) = setup_workspace();
     let root = dir.path().join("workspace");
-    let mut mcp = McpSession::spawn(&session_path, &["--code-mode"], None);
+    let mut mcp = McpSession::spawn(&session_path, &[], None);
 
     // 1. Read-only capabilities (with omitted arguments).
     let caps = mcp.call_tool(
@@ -499,7 +579,7 @@ fn codemode_execute_dispatches_readonly_proposal_stateful_and_enforces_scope() {
 #[test]
 fn codemode_rejects_unknown_forbidden_meta_and_malformed_calls() {
     let (_dir, session_path, _head) = setup_workspace();
-    let mut mcp = McpSession::spawn(&session_path, &["--code-mode"], None);
+    let mut mcp = McpSession::spawn(&session_path, &[], None);
 
     // 1. Direct call to underlying tool outside advertised 2-tool surface is rejected.
     let direct_denied = mcp.call_tool(30, "mneme_capabilities", serde_json::json!({}));

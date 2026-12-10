@@ -104,18 +104,21 @@ pub(crate) fn run(command: crate::AgentCmd) -> Result<std::process::ExitCode, cr
         crate::AgentCmd::Mcp {
             session,
             code_mode,
+            full_catalog,
             trace_log,
             trace_harness,
             trace_redact_scopes,
             ..
         } => {
-            let cli_mode = if code_mode {
-                codemode::DiscoveryMode::CodeMode
+            let cli_override = if full_catalog {
+                Some(codemode::DiscoveryMode::FullCatalog)
+            } else if code_mode {
+                Some(codemode::DiscoveryMode::CodeMode)
             } else {
-                codemode::DiscoveryMode::FullCatalog
+                None
             };
             let discovery_mode =
-                codemode::resolve_mode(cli_mode, std::env::var_os(codemode::ENV_VAR))?;
+                codemode::resolve_mode(cli_override, std::env::var_os(codemode::ENV_VAR))?;
             mcp(
                 &session,
                 semantic.as_ref(),

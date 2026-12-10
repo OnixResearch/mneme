@@ -915,7 +915,7 @@ fn all_eight_epistemic_tools_work_in_full_catalog_and_code_mode() {
     let fixture = build_seeded_fixture();
 
     // Part A: Full-catalog mode advertises all 44 tools and executes all 8 epistemic tools directly.
-    let mut full_mcp = McpSession::spawn(&fixture.session_path, &[]);
+    let mut full_mcp = McpSession::spawn(&fixture.session_path, &["--full-catalog"]);
     let list_resp = full_mcp.list_tools(1);
     let tools = list_resp["result"]["tools"].as_array().expect("tools list");
     assert_eq!(tools.len(), 44);
@@ -935,9 +935,9 @@ fn all_eight_epistemic_tools_work_in_full_catalog_and_code_mode() {
     exercise_all_eight_tools(&mut full_mcp, &fixture, TransportMode::FullCatalog);
     assert!(full_mcp.finish());
 
-    // Part B: Code Mode advertises only 2 tools, discovers all 8 via mneme_search_tools,
+    // Part B: Default Code Mode advertises only 2 tools, discovers all 8 via mneme_search_tools,
     // and executes all 8 via mneme_execute_tool.
-    let mut cm_mcp = McpSession::spawn(&fixture.session_path, &["--code-mode"]);
+    let mut cm_mcp = McpSession::spawn(&fixture.session_path, &[]);
     let cm_list = cm_mcp.list_tools(1);
     let cm_tools = cm_list["result"]["tools"].as_array().expect("cm tools");
     assert_eq!(cm_tools.len(), 2);
@@ -963,7 +963,7 @@ fn all_eight_epistemic_tools_work_in_full_catalog_and_code_mode() {
 #[test]
 fn epistemic_tools_enforce_scope_confinement_and_reject_invalid_arguments() {
     let fixture = build_seeded_fixture();
-    let mut mcp = McpSession::spawn(&fixture.session_path, &[]);
+    let mut mcp = McpSession::spawn(&fixture.session_path, &["--full-catalog"]);
 
     let sample_calls: BTreeMap<&str, serde_json::Value> = BTreeMap::from([
         (
@@ -1151,7 +1151,7 @@ fn epistemic_tools_enforce_scope_confinement_and_reject_invalid_arguments() {
 fn mneme_record_enforces_live_anti_laundering_warrant_guard() {
     let fixture = build_seeded_fixture();
     let sc_cedar = scope("cedar");
-    let mut mcp = McpSession::spawn(&fixture.session_path, &[]);
+    let mut mcp = McpSession::spawn(&fixture.session_path, &["--full-catalog"]);
 
     let make_candidate_record =
         |record_id: mneme_core::RecordId, rev_id: mneme_core::RevisionId, text: &str| {

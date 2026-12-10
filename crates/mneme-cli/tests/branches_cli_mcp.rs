@@ -1697,9 +1697,11 @@ fn agent_stdio_mcp_supports_branch_tools_scope_isolation_and_wave6_recall() -> T
         .args([
             "agent",
             "mcp",
+            "--full-catalog",
             "--session",
             session_path.to_str().ok_or_else(|| fail("session utf8"))?,
         ])
+        .env_remove("MNEME_MCP_CODE_MODE")
         .stdin(std::process::Stdio::piped())
         .stdout(std::process::Stdio::piped())
         .stderr(std::process::Stdio::piped())
@@ -2200,9 +2202,11 @@ fn audit_regressions_per_scope_same_branch_name_and_mcp_caps() -> TestResult {
         .args([
             "agent",
             "mcp",
+            "--full-catalog",
             "--session",
             session_path.to_str().ok_or_else(|| fail("session utf8"))?,
         ])
+        .env_remove("MNEME_MCP_CODE_MODE")
         .stdin(std::process::Stdio::piped())
         .stdout(std::process::Stdio::piped())
         .stderr(std::process::Stdio::piped())

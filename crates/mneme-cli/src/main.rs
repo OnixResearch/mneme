@@ -236,10 +236,13 @@ pub(crate) enum AgentCmd {
         /// Operator-owned embedding worker profile, pinned until server restart.
         #[arg(long)]
         semantic_config: Option<std::path::PathBuf>,
-        /// Enable opt-in Code Mode progressive discovery (`mneme_search_tools` + `mneme_execute_tool`).
-        /// Also configurable via `MNEME_MCP_CODE_MODE=1`. Default is off.
-        #[arg(long)]
+        /// Enable Code Mode progressive discovery (`mneme_search_tools` + `mneme_execute_tool`).
+        /// Default is ON (also configurable via `MNEME_MCP_CODE_MODE=1|0`); kept for explicit compatibility.
+        #[arg(long, conflicts_with = "full_catalog")]
         code_mode: bool,
+        /// Disable Code Mode and advertise the full 44-tool catalog in `tools/list` (compatibility opt-out; also `MNEME_MCP_CODE_MODE=0`).
+        #[arg(long, conflicts_with = "code_mode")]
+        full_catalog: bool,
         /// Opt-in path to append content-free JSONL operation trace records (or set MNEME_MCP_TRACE_PATH).
         #[arg(long)]
         trace_log: Option<std::path::PathBuf>,

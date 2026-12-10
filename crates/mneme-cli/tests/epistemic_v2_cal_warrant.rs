@@ -751,9 +751,11 @@ fn compile_context_emits_context_read_set_and_epistemic_posture() -> TestResult 
         .args([
             "agent",
             "mcp",
+            "--full-catalog",
             "--session",
             session_path.to_str().ok_or("utf8")?,
         ])
+        .env_remove("MNEME_MCP_CODE_MODE")
         .stdin(std::process::Stdio::piped())
         .stdout(std::process::Stdio::piped())
         .stderr(std::process::Stdio::piped())

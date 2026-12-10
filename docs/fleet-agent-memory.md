@@ -157,7 +157,7 @@ Supported on both stdio (`mneme agent mcp`) and daemon HTTP/Unix MCP (`mneme dae
 
 ### 1. Recommended Fleet-Wide Nix Module (`dots-onixos`)
 
-Because `dots-onixos/modules/swarm-news/client.nix` declaratively merges `onix.swarmNews.agentMcpServers` into **OMP**, **Claude Code**, **Codex**, and **Antigravity**, register Mneme once in a NixOS module (for example `modules/mneme/agent-client.nix` imported on pilot hosts):
+Because `dots-onixos/modules/swarm-news/client.nix` declaratively merges `onix.swarmNews.agentMcpServers` into **OMP**, **Claude Code**, **Codex**, and **Antigravity** (and `mneme agent mcp` defaults to Code Mode progressive discovery, keeping `tools/list <= 4 KiB`), register Mneme declaratively via `dots-onixos/modules/mneme/agent-client.nix` (standalone NixOS module exposing `onix.mneme.agentClient.*`) or `onix.swarmNews.mnemeFleet` (`modules/swarm-news/mneme-fleet.nix`):
 
 ```nix
 {
@@ -179,6 +179,7 @@ in
   # Propagates automatically to OMP (~/.omp/agent/mcp.json),
   # Claude Code (~/.claude.json via `claude mcp add --scope user`),
   # Codex (/etc/codex/config.toml), and Antigravity (~/.gemini/config/mcp_config.json).
+  # Code Mode is default ON (`--code-mode` kept explicit for compatibility with older binaries).
   onix.swarmNews.agentMcpServers.mneme = {
     command = "/run/current-system/sw/bin/mneme";
     args = [
@@ -186,9 +187,16 @@ in
       "mcp"
       "--session"
       sessionFile
+      "--code-mode"
       "--trace-log"
       traceLog
     ];
+    harnessArgs = {
+      omp = [ "--trace-harness" "omp" ];
+      claude-code = [ "--trace-harness" "claude-code" ];
+      codex = [ "--trace-harness" "codex" ];
+      antigravity = [ "--trace-harness" "antigravity" ];
+    };
   };
 }
 ```

@@ -161,8 +161,9 @@ fn rpc(
 ) -> Result<Vec<serde_json::Value>, String> {
     let failed = |error: std::io::Error| error.to_string();
     let mut child = std::process::Command::new(env!("CARGO_BIN_EXE_mneme"))
-        .args(["agent", "mcp", "--session"])
+        .args(["agent", "mcp", "--full-catalog", "--session"])
         .arg(session)
+        .env_remove("MNEME_MCP_CODE_MODE")
         .stdin(std::process::Stdio::piped())
         .stdout(std::process::Stdio::piped())
         .stderr(std::process::Stdio::piped())

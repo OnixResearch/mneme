@@ -125,6 +125,32 @@ function assertAcyclic(changeMap) {
   }
 }
 
+async function loadCairnDependencies(repoRoot, cairnDir, changeId) {
+  const metadataPath = path.join(repoRoot, cairnDir, 'metadata.json');
+  const stat = await pathStat(metadataPath);
+  if (!stat) return [];
+  if (!stat.isFile()) {
+    fail(`${cairnDir}/metadata.json: expected a regular file`);
+  }
+  let metadata;
+  try {
+    metadata = JSON.parse(await readFile(metadataPath, 'utf8'));
+  } catch (error) {
+    fail(`malformed ${cairnDir}/metadata.json: ${error.message}`);
+  }
+  if (!metadata || typeof metadata !== 'object' || Array.isArray(metadata)) {
+    fail(`${cairnDir}/metadata.json: expected a JSON object`);
+  }
+  if (metadata.depends_on === undefined) return [];
+  if (
+    !Array.isArray(metadata.depends_on)
+    || !metadata.depends_on.every((dep) => typeof dep === 'string' && VALID_CHANGE_ID.test(dep))
+  ) {
+    fail(`${cairnDir}/metadata.json: change "${changeId}" has malformed depends_on`);
+  }
+  return [...new Set(metadata.depends_on)].sort(cmp);
+}
+
 async function loadChangeInventory(repoRoot) {
   const planPath = path.join(repoRoot, 'docs/plan.json');
   let planRaw;
@@ -188,8 +214,6 @@ async function loadChangeInventory(repoRoot) {
     }
   }
 
-  assertAcyclic(changeMap);
-
   // Discover active Cairn changes under .cairn/changes/<id>.
   const cairnActiveDir = path.join(repoRoot, '.cairn/changes');
   const cairnActiveStat = await pathStat(cairnActiveDir);
@@ -198,6 +222,8 @@ async function loadChangeInventory(repoRoot) {
     for (const entry of entries) {
       if (!entry.isDirectory() || !VALID_CHANGE_ID.test(entry.name)) continue;
       if (changeMap.has(entry.name)) continue;
+      const cairnDir = `.cairn/changes/${entry.name}`;
+      const dependencies = await loadCairnDependencies(repoRoot, cairnDir, entry.name);
       changeMap.set(entry.name, {
         id: entry.name,
         source_kind: 'cairn',
@@ -205,9 +231,9 @@ async function loadChangeInventory(repoRoot) {
         capability: null,
         phase: null,
         status: 'in_progress',
-        dependencies: [],
+        dependencies,
         archivePath: null,
-        cairnDir: `.cairn/changes/${entry.name}`,
+        cairnDir,
       });
     }
   }
@@ -223,6 +249,8 @@ async function loadChangeInventory(repoRoot) {
       if (!match) continue;
       const id = match[2];
       if (changeMap.has(id)) continue;
+      const cairnDir = `.cairn/archive/${entry.name}`;
+      const dependencies = await loadCairnDependencies(repoRoot, cairnDir, id);
       changeMap.set(id, {
         id,
         source_kind: 'cairn',
@@ -230,12 +258,14 @@ async function loadChangeInventory(repoRoot) {
         capability: null,
         phase: null,
         status: 'implemented',
-        dependencies: [],
-        archivePath: `.cairn/archive/${entry.name}`,
-        cairnDir: `.cairn/archive/${entry.name}`,
+        dependencies,
+        archivePath: cairnDir,
+        cairnDir,
       });
     }
   }
+
+  assertAcyclic(changeMap);
 
   return { plan, changeMap };
 }

@@ -7,6 +7,7 @@ import { test } from 'node:test';
 import { fileURLToPath } from 'node:url';
 import { executableInPath } from './gate-process.mjs';
 import { exportReadySlices, exportSlice, SLICE_SCHEMA } from './openspec-slice.mjs';
+import { BEGIN_MARKER, checkStatusDocs, END_MARKER, writeStatusDocs } from './sync-status-docs.mjs';
 import {
   aggregateMergedReceipts,
   PROFILE_SCHEMA,
@@ -64,7 +65,27 @@ test('openspec-slice exports deterministic ready, blocked, archived, and cairn s
   const cairn = await exportSlice('add-aspen-distributed-backend', { root: repoRoot });
   assert.equal(cairn.source_kind, 'cairn');
   assert.equal(cairn.readiness, 'ready');
+  assert.deepEqual(cairn.dependencies, []);
+  assert.deepEqual(cairn.blocking_dependencies, []);
   assert.ok(cairn.artifact_paths.includes('.cairn/changes/add-aspen-distributed-backend/proposal.md'));
+
+  // Active Cairn changes with unsatisfied `metadata.json` `depends_on` edges are blocked.
+  const blockedCairn = await exportSlice('add-molten-system-extension-host', { root: repoRoot });
+  assert.equal(blockedCairn.source_kind, 'cairn');
+  assert.equal(blockedCairn.readiness, 'blocked');
+  assert.deepEqual(blockedCairn.dependencies, [
+    'add-aspen-distributed-backend',
+    'add-columnar-interned-datalog',
+    'add-persistent-hybrid-recall',
+    'close-scaling-gate-and-fleet-dogfooding',
+  ]);
+  assert.deepEqual(blockedCairn.blocking_dependencies, blockedCairn.dependencies);
+
+  const blockedExtraction = await exportSlice('add-constrained-model-extraction', { root: repoRoot });
+  assert.equal(blockedExtraction.source_kind, 'cairn');
+  assert.equal(blockedExtraction.readiness, 'blocked');
+  assert.deepEqual(blockedExtraction.dependencies, ['add-persistent-hybrid-recall']);
+  assert.deepEqual(blockedExtraction.blocking_dependencies, ['add-persistent-hybrid-recall']);
 
   const allReady = await exportReadySlices({ root: repoRoot });
   assert.equal(allReady.schema, SLICE_SCHEMA);
@@ -74,8 +95,134 @@ test('openspec-slice exports deterministic ready, blocked, archived, and cairn s
   assert.ok(readyIds.includes('add-handwriting-pages'));
   assert.ok(readyIds.includes('add-live-dictation'));
   assert.ok(readyIds.includes('add-aspen-distributed-backend'));
+  assert.ok(readyIds.includes('close-scaling-gate-and-fleet-dogfooding'));
   assert.ok(!readyIds.includes('add-native-ink'));
+  assert.ok(!readyIds.includes('add-molten-system-extension-host'));
+  assert.ok(!readyIds.includes('add-constrained-model-extraction'));
+  assert.ok(!readyIds.includes('streamline-workspace-architecture-and-specs'));
   assert.deepEqual(readyIds, [...readyIds].sort());
+});
+
+test('openspec-slice parses Cairn metadata.json dependencies, archives, cycles, and malformed metadata', async () => {
+  const temp = await mkdtemp(path.join(os.tmpdir(), 'mneme-cairn-slice-test-'));
+  try {
+    await copyPinFixtures(temp);
+    await mkdir(path.join(temp, 'docs'), { recursive: true });
+    await writeFile(path.join(temp, 'docs/plan.json'), JSON.stringify({
+      formatVersion: 1,
+      state: 'active',
+      changes: [],
+    }));
+    await mkdir(path.join(temp, '.cairn/archive/2026-12-01-base-change'), { recursive: true });
+    await writeFile(path.join(temp, '.cairn/archive/2026-12-01-base-change/proposal.md'), '# Base\n');
+    await mkdir(path.join(temp, '.cairn/changes/mid-change'), { recursive: true });
+    await writeFile(path.join(temp, '.cairn/changes/mid-change/proposal.md'), '# Mid\n');
+    await writeFile(
+      path.join(temp, '.cairn/changes/mid-change/metadata.json'),
+      JSON.stringify({ depends_on: ['base-change'] }),
+    );
+    await mkdir(path.join(temp, '.cairn/changes/top-change'), { recursive: true });
+    await writeFile(path.join(temp, '.cairn/changes/top-change/proposal.md'), '# Top\n');
+    await writeFile(
+      path.join(temp, '.cairn/changes/top-change/metadata.json'),
+      JSON.stringify({ depends_on: ['mid-change', 'base-change'] }),
+    );
+
+    // Archived dependency satisfies readiness; active dependency blocks readiness.
+    const mid = await exportSlice('mid-change', { root: temp });
+    assert.equal(mid.readiness, 'ready');
+    assert.deepEqual(mid.dependencies, ['base-change']);
+    assert.deepEqual(mid.blocking_dependencies, []);
+
+    const top = await exportSlice('top-change', { root: temp });
+    assert.equal(top.readiness, 'blocked');
+    assert.deepEqual(top.dependencies, ['base-change', 'mid-change']);
+    assert.deepEqual(top.blocking_dependencies, ['mid-change']);
+
+    const ready = await exportReadySlices({ root: temp });
+    assert.deepEqual(ready.slices.map((s) => s.change_id), ['mid-change']);
+
+    // Cyclic Cairn dependencies fail closed.
+    await writeFile(
+      path.join(temp, '.cairn/changes/mid-change/metadata.json'),
+      JSON.stringify({ depends_on: ['top-change'] }),
+    );
+    const cyclic = spawnSync(process.execPath, [sliceScript, '--root', temp, '--all-ready'], {
+      encoding: 'utf8',
+    });
+    assert.notEqual(cyclic.status, 0);
+    assert.match(cyclic.stderr, /dependency cycle/);
+
+    // Unknown Cairn dependency fails closed.
+    await writeFile(
+      path.join(temp, '.cairn/changes/mid-change/metadata.json'),
+      JSON.stringify({ depends_on: ['nonexistent-change'] }),
+    );
+    const missingDep = spawnSync(process.execPath, [sliceScript, '--root', temp, '--all-ready'], {
+      encoding: 'utf8',
+    });
+    assert.notEqual(missingDep.status, 0);
+    assert.match(missingDep.stderr, /unknown change "nonexistent-change"/);
+
+    // Malformed Cairn metadata.json fails closed.
+    await writeFile(
+      path.join(temp, '.cairn/changes/mid-change/metadata.json'),
+      '{invalid-json',
+    );
+    const badMeta = spawnSync(process.execPath, [sliceScript, '--root', temp, '--all-ready'], {
+      encoding: 'utf8',
+    });
+    assert.notEqual(badMeta.status, 0);
+    assert.match(badMeta.stderr, /malformed \.cairn\/changes\/mid-change\/metadata\.json/);
+  } finally {
+    await rm(temp, { recursive: true, force: true });
+  }
+});
+
+test('sync-status-docs validates README.md status block and rejects drift or stale 10k claims', async () => {
+  const live = await checkStatusDocs({ root: repoRoot });
+  assert.equal(live.ok, true, live.errors.join('\n'));
+
+  const temp = await mkdtemp(path.join(os.tmpdir(), 'mneme-status-sync-test-'));
+  try {
+    await copyPinFixtures(temp);
+    await mkdir(path.join(temp, 'docs'), { recursive: true });
+    await cp(path.join(repoRoot, 'docs/plan.json'), path.join(temp, 'docs/plan.json'));
+    await cp(path.join(repoRoot, 'docs/benchmarks.md'), path.join(temp, 'docs/benchmarks.md'));
+    await cp(path.join(repoRoot, 'README.md'), path.join(temp, 'README.md'));
+
+    assert.equal((await checkStatusDocs({ root: temp })).ok, true);
+
+    // Drift inside generated block fails closed.
+    const readmePath = path.join(temp, 'README.md');
+    const original = await readFile(readmePath, 'utf8');
+    await writeFile(readmePath, original.replace('1.5 GiB', '9.9 GiB'), 'utf8');
+    const drifted = await checkStatusDocs({ root: temp });
+    assert.equal(drifted.ok, false);
+    assert.match(drifted.errors.join('\n'), /drifted/);
+
+    // `--write` repairs drift.
+    await writeStatusDocs({ root: temp });
+    assert.equal((await checkStatusDocs({ root: temp })).ok, true);
+
+    // Reintroducing stale pre-Wave-17 10k prose fails closed even if generated block matches.
+    await writeFile(
+      readmePath,
+      `${original}\nAt 10,000 notes a note switch takes about half a second and a save about 1.4 seconds.\n`,
+      'utf8',
+    );
+    const stale = await checkStatusDocs({ root: temp });
+    assert.equal(stale.ok, false);
+    assert.match(stale.errors.join('\n'), /stale 10k/);
+
+    // Missing markers fail closed.
+    await writeFile(readmePath, original.replace(BEGIN_MARKER, '').replace(END_MARKER, ''), 'utf8');
+    const missingMarkers = await checkStatusDocs({ root: temp });
+    assert.equal(missingMarkers.ok, false);
+    assert.match(missingMarkers.errors.join('\n'), /missing/);
+  } finally {
+    await rm(temp, { recursive: true, force: true });
+  }
 });
 
 test('openspec-slice digest changes when an artifact changes and fails closed on invalid plans', async () => {

@@ -642,6 +642,7 @@ process.stdout.write(JSON.stringify({ model: req.model, data }));
         .args([
             "agent",
             "mcp",
+            "--full-catalog",
             "--session",
             session_path.to_str().ok_or_else(|| fail("session utf8"))?,
             "--semantic-config",
@@ -1394,9 +1395,11 @@ fn mcp_scope_policy_tools_on_agent_stdio_and_mnemed_enforce_auth_and_erasure() -
         .args([
             "agent",
             "mcp",
+            "--full-catalog",
             "--session",
             stdio_session.to_str().ok_or_else(|| fail("session utf8"))?,
         ])
+        .env_remove("MNEME_MCP_CODE_MODE")
         .stdin(std::process::Stdio::piped())
         .stdout(std::process::Stdio::piped())
         .stderr(std::process::Stdio::piped())

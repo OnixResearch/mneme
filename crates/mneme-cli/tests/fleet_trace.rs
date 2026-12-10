@@ -164,6 +164,7 @@ fn stdio_mcp_trace_is_content_free_and_feeds_eval_fleet_trace() -> TestResult {
         .args([
             "agent",
             "mcp",
+            "--full-catalog",
             "--session",
             session.to_str().ok_or("session path utf8")?,
             "--trace-log",
@@ -171,6 +172,7 @@ fn stdio_mcp_trace_is_content_free_and_feeds_eval_fleet_trace() -> TestResult {
             "--trace-harness",
             "omp",
         ])
+        .env_remove("MNEME_MCP_CODE_MODE")
         .stdin(std::process::Stdio::piped())
         .stdout(std::process::Stdio::piped())
         .stderr(std::process::Stdio::piped())

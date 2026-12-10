@@ -132,7 +132,7 @@ async function recall(cli, environment, temporary, workspace, revision, target) 
   ].join('\n');
   // The server reads newline-delimited stdin through EOF. Invoke the packaged
   // binary directly with the same allowlisted environment as the other calls.
-  const child = spawnSync(cli, ['agent', 'mcp', '--session', session], {
+  const child = spawnSync(cli, ['agent', 'mcp', '--full-catalog', '--session', session], {
     input, cwd: temporary, env: environment, encoding: 'utf8',
     timeout: commandTimeoutMs, killSignal: 'SIGKILL', maxBuffer: 3 * 1024 * 1024,
   });

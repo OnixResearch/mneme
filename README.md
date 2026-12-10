@@ -28,10 +28,22 @@ claim linked to its sources, time, scope, and revision.
    session file supplies the scope allowlist, not a login or read-only restriction.
    See [typed MCP tools](docs/api-evaluation.md#typed-mcp-operation-tools).
 
-**Status: capture qualification in progress.** [`docs/plan.json`](docs/plan.json)
-tracks 93 changes (76 product capabilities and 17 tooling capabilities), keeping
-the 88 implemented and archived changes separate from the 5 active capture
-changes. This status does not claim that
+<!-- BEGIN GENERATED:STATUS -->
+**Status: capture qualification in progress.** [`docs/plan.json`](docs/plan.json) tracks 93 changes (76 product capabilities and 17 tooling capabilities), keeping the 88 implemented and archived changes separate from the 5 active capture changes. Engine pin: [`OnixResearch/mneme-core@c04ed08d`](https://github.com/OnixResearch/mneme-core) (updated via `just pin-core <rev>`).
+
+Latest Wave 18 scaling measurements (2026-12-10, `mneme-core@c04ed08d`, [details](docs/benchmarks.md)):
+
+| Metric | Wave 18 Observed | Qualification Caveat |
+| --- | --- | --- |
+| 10k / 100k `open_note` (ZFS p50 / p95) | `1.387 / 1.953 ms` / `3.455 / 6.082 ms` | `replayed_snapshot_reads = 0`; passes `p50_ratio <= 2×` (`load1 = 29.47–32.80`) |
+| 10k / 100k `save` (ZFS p50 / p95) | `14.625 / 28.880 ms` / `72.449 / 255.881 ms` | 10k passes `p95 <= 50 ms`; isolated 100k `save(shared)` `4.260 ms`; loaded ZFS fsync failed 100k gate |
+| 100k ZFS `ledger.sqlite3` footprint | `1.5 GiB` | ~2× smaller than Wave 17 via `MMZ2` zstd Merkle-map nodes |
+| 4k warm single-record commit (`#17`) | tmpfs `2.275 / 3.524 ms` (-98.0% vs 113.0 ms); ZFS `12.821 / 63.516 ms` | Single-arm loaded-host run (`load1 = 41.04`); paired quiet-host A/B still required |
+
+Wave 18 loaded-host `#169` gate (`load1 = 29.47–32.80`, dirty `vendor/rats`): `passed: false` (9/17 Pass, 5 Fail, 3 Diagnostic); `#169`, `#17`, `#173`, `#172`, and `#182` remain open pending a clean-`vendor/rats`, quiet-host (`load1 < 4.00`) qualification run.
+<!-- END GENERATED:STATUS -->
+
+This status does not claim that
 every optional experiment improved results or that every declared performance
 acceptance was met. The backend is owned by
 [OnixResearch/mneme-core](https://github.com/OnixResearch/mneme-core), preserving
@@ -41,11 +53,12 @@ Lexical recall weights stems by rarity and remains the default
 ([results](docs/benchmarks.md)). The 2026-11-14 reader comparison found semantic
 retrieval identical to lexical on the measured sets, so semantic mode remains
 opt-in; the bounded model extractor produced malformed output in all 28 calls,
-so deterministic consolidation remains the default. Issue #17's workload driver
-and history-bound refusal are implemented, but the attempted manifest-reuse
-optimization was rejected after a 18.3% ZFS p95 regression against a 10% limit;
-commit/snapshot cost still grows with retained state. These measurements do not
-establish broader model quality or a performance improvement. The pure
+so deterministic consolidation remains the default. Wave 18 (`mneme-core@c04ed08d`)
+reduced 4k warm single-record commits on tmpfs from `113.0 ms` to `2.28 ms`
+(`-98.0%`) and 10k ZFS saves to `14.6 ms`, but a clean-`vendor/rats`, quiet-host
+(`load1 < 4.00`) `#169` and paired `#17` A/B qualification run is still required
+before closing the scaling gate. These measurements do not
+establish broader model quality or formal quiet-host gate closure. The pure
 decision kernel from `add-verified-decision-kernel` is what the shells call at
 [the decision points below](#the-decision-kernel).
 
@@ -75,9 +88,11 @@ their current evidence, and the [progress log](docs/implementation-progress.md)
 for the verification record and the open items listed below.
 
 Open items are stated where the affected capability is described, and collected
-here: issue #17's commit and snapshot cost per operation still grows with retained
-records, so at 10,000 notes a note switch takes about half a second and a save
-about 1.4 seconds; a view holds at most 1,000,000 history entries; the vault
+here: scaling issues `#169`, `#17`, `#173`, `#172`, and `#182` remain open
+pending an admitted quiet-host (`load1 < 4.00`), clean-`vendor/rats`
+qualification run (Wave 18 measured `1.39 ms` / `3.46 ms` `open_note` p50 at
+10k / 100k notes and `14.6 ms` `save` p50 at 10k notes on loaded ZFS); a view
+holds at most 1,000,000 history entries; the vault
 index holds at most 100,000 notes per scope and parses at most 512 KiB of each
 note; opt-in fused recall
 (lexical plus trigram vector) still ranks below lexical recall alone on

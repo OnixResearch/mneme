@@ -988,8 +988,9 @@ fn read_only_vault_commands_and_mcp_repl_succeed_with_zero_writes() {
 
     // 5. MCP Datalog REPL (`open` + `query_relation` + `close`) succeeds on read-only vault.
     let mut mcp_child = std::process::Command::new(mneme_bin())
-        .args(["agent", "mcp", "--session"])
+        .args(["agent", "mcp", "--full-catalog", "--session"])
         .arg(&session_path)
+        .env_remove("MNEME_MCP_CODE_MODE")
         .stdin(std::process::Stdio::piped())
         .stdout(std::process::Stdio::piped())
         .stderr(std::process::Stdio::null())
