@@ -965,3 +965,70 @@ fn a_regular_file_replacing_a_valid_key_tree_clears_the_graph_and_the_index() {
          re-read"
     );
 }
+
+#[test]
+fn epistemics_panel_renders_wave16_signal_badges_and_details_headlessly() {
+    let (_temp, mut state) = three_note_state();
+    run(&mut state, OPEN);
+    let node_id = view(&state)
+        .graph
+        .nodes()
+        .next()
+        .expect("at least one node")
+        .id
+        .clone();
+    if let Some(exploration) = state.epistemics.exploration.as_mut() {
+        exploration.signals.regime_by_node.insert(
+            node_id.clone(),
+            mneme_desktop::model::views::epistemics::v2::RegimeIndicator {
+                node_id: node_id.clone(),
+                state: mneme_desktop::model::views::epistemics::v2::RegimeState::Drifted {
+                    violated_keys: vec!["vault_size".to_owned()],
+                },
+            },
+        );
+        let debt = mneme_desktop::model::views::epistemics::v2::DebtIndicator {
+            node_id: node_id.clone(),
+            fragility_rank: 1,
+            role: mneme_desktop::model::views::epistemics::v2::DebtRole::HardCore,
+            is_spof: true,
+            downstream_blast_radius: 3,
+            independent_support_roots: 1,
+            uncertainty_milli: 250,
+            conflict_milli: 0,
+            is_regime_drifted: true,
+            fragility_score: 1_500,
+        };
+        exploration.signals.debt_ranked.push(debt.clone());
+        exploration
+            .signals
+            .debt_by_node
+            .insert(node_id.clone(), debt);
+        exploration.signals.producer_trust.push(
+            mneme_desktop::model::views::epistemics::v2::ProducerTrustSummary {
+                producer_id: "agent-alpha".to_owned(),
+                sample_count: 4,
+                brier_ppm: 62_500,
+                log_loss_milli: 210,
+                false_positive_num: 0,
+                false_positive_denom: 3,
+                trust_belief_milli: 750,
+                trust_disbelief_milli: 50,
+                trust_uncertainty_milli: 200,
+            },
+        );
+        exploration.signals.bound_attacks.push(
+            mneme_desktop::model::views::epistemics::v2::BoundAttackIndicator {
+                attacker_node_id: "obs-1".to_owned(),
+                target_node_id: node_id.clone(),
+                kind: mneme_desktop::model::views::epistemics::v2::BoundAttackKind::RebutsQuantitativeBound,
+                entity: "first-journey".to_owned(),
+                metric: "open_note_p95".to_owned(),
+                explanation: "observed 120 ms violates <= 50 ms".to_owned(),
+            },
+        );
+    }
+    state.epistemics.selected = Some(node_id);
+    let pixels = render(pane(&state));
+    assert!(!pixels.is_empty());
+}

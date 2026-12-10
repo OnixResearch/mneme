@@ -321,3 +321,521 @@ fn explore_holds_custody_guard_across_collection_blocking_exclusive_writers() {
     let refusal = recheck(&reader, view.custody()).expect_err("advanced barrier withholds view");
     assert!(crate::notes::catalog::withholds_index(&refusal));
 }
+
+fn v2_record_id(seed: u8) -> mneme_core::RecordId {
+    mneme_core::RecordId::from_bytes([seed; 16])
+}
+
+fn v2_revision_id(seed: u8) -> mneme_core::RevisionId {
+    mneme_core::RevisionId::from_bytes([seed; 16])
+}
+
+struct SeededV2Fixture {
+    _temp: tempfile::TempDir,
+    root: std::path::PathBuf,
+    scope: mneme_core::ScopeId,
+    reader: super::super::runtime::ViewReader,
+    source_id: mneme_core::RecordId,
+    hard_core_id: mneme_core::RecordId,
+    downstream_id: mneme_core::RecordId,
+    drifted_bound_id: mneme_core::RecordId,
+    proposed_id: mneme_core::RecordId,
+}
+
+fn seed_v2_epistemic_fixture() -> SeededV2Fixture {
+    let temp = tempfile::tempdir().expect("temp");
+    let root = temp.path().to_path_buf();
+    let config = mneme_store::WorkspaceConfig::new(
+        Box::new(mneme_store::SystemClock),
+        Box::new(mneme_store::NoFaults),
+    );
+    let mut workspace = mneme_store::Workspace::create(&root, config).expect("workspace");
+    let scope = mneme_core::ScopeId::new(mneme_core::ScopeClass::Project, "cedar").expect("scope");
+
+    let entity_id = mneme_core::fixtures::entity_id();
+    let entity = mneme_core::fixtures::entity();
+    let entity_draft = mneme_store::RecordDraft {
+        schema_version: entity.schema_version,
+        kind: entity.kind,
+        record_id: entity.record_id,
+        revision_id: entity.revision_id,
+        predecessor: entity.predecessor,
+        scope: scope.clone(),
+        payload: entity.payload,
+    };
+
+    let source_id = v2_record_id(0x10);
+    let source_rev = v2_revision_id(0x10);
+    let (source_draft, source_blob) = mneme_memory::build_source(
+        source_id,
+        source_rev,
+        &scope,
+        mneme_memory::SourceOptions {
+            bytes: b"Benchmark observation log.",
+            media_type: "text/plain",
+            entity: Some(entity_id),
+            path_hint: Some("bench.txt"),
+        },
+    )
+    .expect("source draft");
+
+    let hard_core_id = v2_record_id(0x21);
+    let downstream_id = v2_record_id(0x22);
+    let drifted_bound_id = v2_record_id(0x23);
+    let world_fact_id = v2_record_id(0x24);
+    let obs_id = v2_record_id(0x25);
+    let proposed_id = v2_record_id(0x26);
+    let evidence_id = v2_record_id(0x31);
+    let verdict_id = v2_record_id(0x41);
+    let derivation_id = v2_record_id(0x51);
+
+    let evidence_draft = mneme_memory::build_evidence(
+        evidence_id,
+        v2_revision_id(0x31),
+        &scope,
+        mneme_memory::EvidenceOptions {
+            assertion: hard_core_id,
+            source: source_id,
+            source_revision: source_rev,
+            span: None,
+            anchor: Some("line-1"),
+            relation: mneme_memory::SupportRelation::Supports,
+            origin: mneme_core::Origin::AuthoredStatement,
+            ancestry: &[],
+        },
+    );
+    let ev_refs = [mneme_core::Reference::local(
+        evidence_id,
+        mneme_core::RecordKind::Evidence,
+    )];
+
+    let hard_core_draft = mneme_memory::build_proposed_assertion(
+        hard_core_id,
+        v2_revision_id(0x21),
+        &scope,
+        mneme_memory::ProposedAssertionOptions {
+            subject: entity_id,
+            predicate: "core-assumption",
+            value: mneme_core::Value::string("ledger-indexed"),
+            stance: mneme_memory::Stance::Affirm,
+            origin: mneme_core::Origin::AuthoredStatement,
+            asserted_by: "agent-alpha",
+            valid_time: mneme_core::ValidTime::always(),
+            evidence: &ev_refs,
+            extraction: None,
+            superseded_by: None,
+        },
+    );
+
+    let downstream_draft = mneme_memory::build_proposed_assertion(
+        downstream_id,
+        v2_revision_id(0x22),
+        &scope,
+        mneme_memory::ProposedAssertionOptions {
+            subject: entity_id,
+            predicate: "derived-claim",
+            value: mneme_core::Value::string("fast-open"),
+            stance: mneme_memory::Stance::Affirm,
+            origin: mneme_core::Origin::Inference,
+            asserted_by: "agent-alpha",
+            valid_time: mneme_core::ValidTime::always(),
+            evidence: &[],
+            extraction: None,
+            superseded_by: None,
+        },
+    );
+
+    let envelope = mneme_datalog::ValidityEnvelope::new(vec![mneme_datalog::RegimePredicate {
+        fact_key: "vault_size".to_owned(),
+        op: mneme_datalog::RegimeOp::Lte,
+        expected: mneme_datalog::RegimeExpected::Single(mneme_datalog::RegimeValue::integer(1_000)),
+    }]);
+    let bound = mneme_datalog::MetricBound {
+        record_id: drifted_bound_id,
+        entity: "first-journey".to_owned(),
+        metric: "open_note_p95".to_owned(),
+        op: mneme_datalog::BoundOp::Le,
+        threshold: mneme_datalog::ScaledQuantity::integer(50, "ms"),
+        regime: None,
+    };
+    let mut drifted_bound_draft = mneme_memory::build_proposed_assertion(
+        drifted_bound_id,
+        v2_revision_id(0x23),
+        &scope,
+        mneme_memory::ProposedAssertionOptions {
+            subject: entity_id,
+            predicate: "open_note_bound",
+            value: mneme_core::Value::string("<= 50 ms"),
+            stance: mneme_memory::Stance::Affirm,
+            origin: mneme_core::Origin::AuthoredStatement,
+            asserted_by: "agent-beta",
+            valid_time: mneme_core::ValidTime::always(),
+            evidence: &[],
+            extraction: None,
+            superseded_by: None,
+        },
+    );
+    drifted_bound_draft.payload.insert(
+        mneme_core::Symbol::from("validity-envelope"),
+        envelope.to_preserves_value(),
+    );
+    drifted_bound_draft.payload.insert(
+        mneme_core::Symbol::from("metric-bound"),
+        mneme_core::Value::string(serde_json::to_string(&bound).expect("bound json")),
+    );
+
+    let world_fact_draft = mneme_memory::build_proposed_assertion(
+        world_fact_id,
+        v2_revision_id(0x24),
+        &scope,
+        mneme_memory::ProposedAssertionOptions {
+            subject: entity_id,
+            predicate: "vault_size",
+            value: mneme_core::Value::integer(5_000),
+            stance: mneme_memory::Stance::Affirm,
+            origin: mneme_core::Origin::AuthoredStatement,
+            asserted_by: "system-probe",
+            valid_time: mneme_core::ValidTime::always(),
+            evidence: &[],
+            extraction: None,
+            superseded_by: None,
+        },
+    );
+
+    let observation = mneme_datalog::MetricObservation {
+        record_id: obs_id,
+        entity: "first-journey".to_owned(),
+        metric: "open_note_p95".to_owned(),
+        observed: mneme_datalog::ScaledQuantity::integer(120, "ms"),
+        regime: None,
+        from_oracle_verdict: false,
+    };
+    let mut obs_draft = mneme_memory::build_proposed_assertion(
+        obs_id,
+        v2_revision_id(0x25),
+        &scope,
+        mneme_memory::ProposedAssertionOptions {
+            subject: entity_id,
+            predicate: "open_note_observed",
+            value: mneme_core::Value::string("120 ms"),
+            stance: mneme_memory::Stance::Affirm,
+            origin: mneme_core::Origin::AuthoredStatement,
+            asserted_by: "bench-runner",
+            valid_time: mneme_core::ValidTime::always(),
+            evidence: &[],
+            extraction: None,
+            superseded_by: None,
+        },
+    );
+    obs_draft.payload.insert(
+        mneme_core::Symbol::from("metric-observation"),
+        mneme_core::Value::string(serde_json::to_string(&observation).expect("obs json")),
+    );
+
+    let proposed_evidence_id = v2_record_id(0x32);
+    let proposed_evidence_draft = mneme_memory::build_evidence(
+        proposed_evidence_id,
+        v2_revision_id(0x32),
+        &scope,
+        mneme_memory::EvidenceOptions {
+            assertion: proposed_id,
+            source: source_id,
+            source_revision: source_rev,
+            span: None,
+            anchor: Some("line-2"),
+            relation: mneme_memory::SupportRelation::Supports,
+            origin: mneme_core::Origin::AuthoredStatement,
+            ancestry: &[],
+        },
+    );
+    let proposed_ev_refs = [mneme_core::Reference::local(
+        proposed_evidence_id,
+        mneme_core::RecordKind::Evidence,
+    )];
+
+    let proposed_draft = mneme_memory::build_proposed_assertion(
+        proposed_id,
+        v2_revision_id(0x26),
+        &scope,
+        mneme_memory::ProposedAssertionOptions {
+            subject: entity_id,
+            predicate: "unaccepted-hypothesis",
+            value: mneme_core::Value::string("pending-review"),
+            stance: mneme_memory::Stance::Affirm,
+            origin: mneme_core::Origin::AuthoredStatement,
+            asserted_by: "agent-gamma",
+            valid_time: mneme_core::ValidTime::always(),
+            evidence: &proposed_ev_refs,
+            extraction: None,
+            superseded_by: None,
+        },
+    );
+
+    let verdict_payload = mneme_core::OracleVerdictPayload {
+        oracle_kind: "bench-verifier".to_owned(),
+        artifact_digest: "sha256:0000000000000000000000000000000000000000000000000000000000000001"
+            .to_owned(),
+        outcome: mneme_core::OracleVerdictOutcome::Verified,
+        hypothesis: mneme_core::Reference::local(hard_core_id, mneme_core::RecordKind::Assertion),
+        boundary_conditions: None,
+        artifact_sources: Vec::new(),
+        receipt: None,
+        status: mneme_core::OracleVerdictStatus::Accepted,
+    };
+    let verdict_draft = mneme_store::RecordDraft {
+        schema_version: mneme_core::ORACLE_VERDICT_SCHEMA_VERSION,
+        kind: mneme_core::RecordKind::OracleVerdict,
+        record_id: verdict_id,
+        revision_id: v2_revision_id(0x41),
+        predecessor: None,
+        scope: scope.clone(),
+        payload: verdict_payload.to_payload(),
+    };
+
+    let mut engine = mneme_memory::Engine::new(&mut workspace, mneme_memory::Access::Operator);
+    engine
+        .commit(mneme_memory::Batch {
+            actor: "ui-test".to_owned(),
+            scope: scope.clone(),
+            idempotency_key: "seed-v2-base".to_owned(),
+            records: vec![
+                entity_draft,
+                source_draft,
+                evidence_draft,
+                proposed_evidence_draft,
+                hard_core_draft,
+                downstream_draft,
+                drifted_bound_draft,
+                world_fact_draft,
+                obs_draft,
+                proposed_draft,
+                verdict_draft,
+            ],
+            source_blobs: vec![source_blob],
+            publications: Vec::new(),
+        })
+        .expect("commit base records");
+
+    let eval_rev = workspace.current_revision().expect("eval revision");
+    let premises = [mneme_core::Reference::local(
+        hard_core_id,
+        mneme_core::RecordKind::Assertion,
+    )];
+    let derivation_draft = mneme_memory::build_derivation(
+        derivation_id,
+        v2_revision_id(0x51),
+        &scope,
+        mneme_memory::DerivationOptions {
+            conclusion: downstream_id,
+            premises: &premises,
+            rule_id: "rule.fast-open",
+            rule_version: 1,
+            evaluation_revision: eval_rev,
+            completeness: "complete",
+        },
+    );
+    let mut engine = mneme_memory::Engine::new(&mut workspace, mneme_memory::Access::Operator);
+    engine
+        .commit(mneme_memory::Batch {
+            actor: "ui-test".to_owned(),
+            scope: scope.clone(),
+            idempotency_key: "seed-v2-derivation".to_owned(),
+            records: vec![derivation_draft],
+            source_blobs: Vec::new(),
+            publications: Vec::new(),
+        })
+        .expect("commit derivation");
+
+    let vault = crate::notes::Vault::open(&root, "ui-test", scope.clone());
+    let reader = vault.view_reader();
+    SeededV2Fixture {
+        _temp: temp,
+        root,
+        scope,
+        reader,
+        source_id,
+        hard_core_id,
+        downstream_id,
+        drifted_bound_id,
+        proposed_id,
+    }
+}
+
+#[test]
+fn v2_signals_project_all_four_indicators_and_preserve_non_promotion() {
+    let fixture = seed_v2_epistemic_fixture();
+    let config = mneme_store::WorkspaceConfig::new(
+        Box::new(mneme_store::SystemClock),
+        Box::new(mneme_store::NoFaults),
+    );
+    let before_ws = mneme_store::Workspace::open_read_only(&fixture.root, config).expect("ro ws");
+    let before_rev = before_ws.current_revision().expect("rev before");
+    drop(before_ws);
+
+    let view = explore(&fixture.reader, &Request::default()).expect("explore v2 fixture");
+
+    // 1. RegimeDrifted indicator
+    let drifted_node = node_id(fixture.drifted_bound_id);
+    let regime = view
+        .signals
+        .regime_for(&drifted_node)
+        .expect("drifted regime indicator");
+    assert!(regime.is_drifted());
+    assert_eq!(view.signals.drifted_count(), 1);
+    assert!(matches!(
+        &regime.state,
+        v2::RegimeState::Drifted { violated_keys } if violated_keys == &vec!["vault_size".to_owned()]
+    ));
+
+    // 2. Epistemic Debt / SPOF HardCore & fragility rank
+    let hard_core_node = node_id(fixture.hard_core_id);
+    let downstream_node = node_id(fixture.downstream_id);
+    let hard_core_debt = view
+        .signals
+        .debt_for(&hard_core_node)
+        .expect("hard-core debt indicator");
+    let downstream_debt = view
+        .signals
+        .debt_for(&downstream_node)
+        .expect("downstream debt indicator");
+    assert_eq!(hard_core_debt.role, v2::DebtRole::HardCore);
+    assert!(hard_core_debt.is_spof);
+    assert!(hard_core_debt.downstream_blast_radius >= 1);
+    assert!(hard_core_debt.fragility_rank < downstream_debt.fragility_rank);
+    assert_eq!(view.signals.spof_hard_core_count(), 1);
+
+    // 3. Calibrated Producer Trust summary
+    let alpha = view
+        .signals
+        .producer_for("agent-alpha")
+        .expect("agent-alpha calibration summary");
+    assert_eq!(alpha.sample_count, 1);
+    assert!(alpha.trust_belief_milli > 0);
+    assert_eq!(view.signals.calibrated_producer_count(), 1);
+
+    // 4. Quantitative Bound Attack indicator
+    let attacks = view.signals.attacks_targeting(&drifted_node);
+    assert!(!attacks.is_empty());
+    assert!(
+        attacks
+            .iter()
+            .any(|attack| attack.kind == v2::BoundAttackKind::RebutsQuantitativeBound)
+    );
+    assert!(view.signals.bound_attack_count() >= 1);
+
+    // Badges reflect all projected indicators.
+    let drifted_badges = view.signals.node_badges(&drifted_node);
+    assert!(
+        drifted_badges
+            .iter()
+            .any(|badge| badge.label == "RegimeDrifted")
+    );
+    assert!(
+        drifted_badges
+            .iter()
+            .any(|badge| badge.label.starts_with("BoundAttack"))
+    );
+    let hard_core_badges = view.signals.node_badges(&hard_core_node);
+    assert!(
+        hard_core_badges
+            .iter()
+            .any(|badge| badge.label.starts_with("SPOF HardCore #"))
+    );
+
+    // Non-promotion & read-only: workspace revision did not advance, and proposed
+    // assertions remain ineligible / unpromoted.
+    let after_config = mneme_store::WorkspaceConfig::new(
+        Box::new(mneme_store::SystemClock),
+        Box::new(mneme_store::NoFaults),
+    );
+    let after_ws = mneme_store::Workspace::open_read_only(&fixture.root, after_config).expect("ro");
+    let after_rev = after_ws.current_revision().expect("rev after");
+    assert_eq!(after_rev, before_rev);
+    let proposed_env = after_ws
+        .current_record(fixture.proposed_id)
+        .expect("read proposed")
+        .expect("proposed exists");
+    let parsed_proposed = mneme_memory::AssertionView::parse(proposed_env).expect("parse proposed");
+    assert_eq!(parsed_proposed.lifecycle, mneme_core::Lifecycle::Proposed);
+    let proposed_node = view
+        .graph
+        .node(&node_id(fixture.proposed_id))
+        .expect("proposed node present");
+    assert!(proposed_node.label.contains("proposed"));
+    assert_eq!(
+        view.graph.standing(&downstream_node),
+        Some(mneme_notes::direction::epistemics::support::Standing::Unsupported)
+    );
+}
+
+#[test]
+fn v2_signals_respect_suppression_and_erasure_barriers() {
+    let fixture = seed_v2_epistemic_fixture();
+    let initial = explore(&fixture.reader, &Request::default()).expect("initial v2 explore");
+    let drifted_node = node_id(fixture.drifted_bound_id);
+    assert!(initial.signals.regime_for(&drifted_node).is_some());
+    assert!(!initial.signals.attacks_targeting(&drifted_node).is_empty());
+
+    // Retract the drifted bound assertion via the retention engine.
+    let policy = mneme_retention::Policy {
+        version: mneme_retention::POLICY_VERSION.to_owned(),
+        retain_assertion_after_prune: false,
+        block_content_replay: true,
+        retain_withdrawn_evidence_metadata: true,
+    };
+    let config = mneme_store::WorkspaceConfig::new(
+        Box::new(mneme_store::SystemClock),
+        Box::new(mneme_store::NoFaults),
+    );
+    let mut workspace = mneme_store::Workspace::open(&fixture.root, config).expect("workspace");
+    let base = workspace.current_revision().expect("base");
+    mneme_retention::Engine::new(&mut workspace)
+        .execute(mneme_retention::Request {
+            actor: "ui-test".to_owned(),
+            scope: fixture.scope.clone(),
+            base_revision: base,
+            idempotency_key: "withdraw-drifted-bound".to_owned(),
+            operation: mneme_retention::OperationKind::AssertionRetraction,
+            selector: mneme_retention::Selector::Assertion(fixture.drifted_bound_id),
+            effective: None,
+            policy: policy.clone(),
+        })
+        .expect("retract drifted bound");
+
+    // Fresh explore hides the retracted record from regime, debt, and bound-attack signals.
+    let after_withdraw = explore(&fixture.reader, &Request::default()).expect("re-explore");
+    assert!(after_withdraw.signals.regime_for(&drifted_node).is_none());
+    assert!(after_withdraw.signals.debt_for(&drifted_node).is_none());
+    assert!(
+        after_withdraw
+            .signals
+            .attacks_targeting(&drifted_node)
+            .is_empty()
+    );
+    assert_eq!(after_withdraw.signals.drifted_count(), 0);
+
+    // Forget the supporting source: erasure barrier advances, invalidates prior
+    // custody, and removes the forgotten source and its pruned hard-core claim.
+    let base_for_forget = workspace.current_revision().expect("base for forget");
+    mneme_retention::Engine::new(&mut workspace)
+        .execute(mneme_retention::Request {
+            actor: "ui-test".to_owned(),
+            scope: fixture.scope.clone(),
+            base_revision: base_for_forget,
+            idempotency_key: "forget-hard-core-source".to_owned(),
+            operation: mneme_retention::OperationKind::Forget,
+            selector: mneme_retention::Selector::Source(fixture.source_id),
+            effective: None,
+            policy,
+        })
+        .expect("forget supporting source");
+
+    let forget_refusal =
+        recheck(&fixture.reader, after_withdraw.custody()).expect_err("erasure refuses view");
+    assert!(crate::notes::catalog::withholds_index(&forget_refusal));
+
+    let after_forget = explore(&fixture.reader, &Request::default()).expect("post-forget explore");
+    let hard_core_node = node_id(fixture.hard_core_id);
+    assert!(after_forget.signals.debt_for(&hard_core_node).is_none());
+    assert_eq!(after_forget.signals.spof_hard_core_count(), 0);
+}
