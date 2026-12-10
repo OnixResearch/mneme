@@ -89,6 +89,7 @@ pub(crate) fn run(command: crate::AgentCmd) -> Result<std::process::ExitCode, cr
         | crate::AgentCmd::Mcp {
             semantic_config, ..
         } => semantic_config.as_deref(),
+        crate::AgentCmd::AuditWarrant(_) => None,
     };
     let semantic = path.map(crate::modelconfig::load).transpose()?;
     match command {
@@ -96,6 +97,9 @@ pub(crate) fn run(command: crate::AgentCmd) -> Result<std::process::ExitCode, cr
             execute(&session, input.as_deref(), semantic.as_ref())
         }
         crate::AgentCmd::Capabilities { session, .. } => capabilities(&session, semantic.as_ref()),
+        crate::AgentCmd::AuditWarrant(args) => {
+            crate::memorycmd::epistemiccal::run_audit_warrant(args)
+        }
         crate::AgentCmd::Mcp {
             session,
             code_mode,
