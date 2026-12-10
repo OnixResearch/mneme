@@ -70,6 +70,10 @@ pub(crate) struct VeinCloneMatch {
 pub(crate) struct VeinReport {
     #[serde(default = "Vec::new")]
     pub(crate) matches: Vec<VeinCloneMatch>,
+    #[serde(default)]
+    pub(crate) clusters: Vec<super::oracle_platonic::VeinSeamCluster>,
+    #[serde(default)]
+    pub(crate) structural_type_clusters: Vec<super::oracle_platonic::VeinStructuralTypeCluster>,
 }
 
 /// One `oracle_verdict` extracted from tool JSON before workspace draft building.
@@ -184,7 +188,10 @@ fn detect_json_format(text: &str) -> Option<InputFormat> {
 }
 
 fn detect_report_format(value: &serde_json::Value) -> Option<InputFormat> {
-    if value.get("matches").is_some() && value.get("files_indexed").is_some() {
+    let has_vein_payload = value.get("matches").is_some()
+        || value.get("clusters").is_some()
+        || value.get("structural_type_clusters").is_some();
+    if has_vein_payload && value.get("files_indexed").is_some() {
         return Some(InputFormat::Vein);
     }
     value
@@ -1200,7 +1207,23 @@ pub(crate) fn build_vein_drafts(
         emit_vein_match(&ctx, m, &mut emitted_ids, &mut drafts, &mut counters);
     }
 
-    (drafts, counters.stats(report.matches.len()))
+    let platonic = super::oracle_platonic::emit_platonic_clusters(
+        &ctx,
+        &report.clusters,
+        &report.structural_type_clusters,
+        &mut emitted_ids,
+        &mut drafts,
+    );
+
+    (
+        drafts,
+        counters.stats(
+            report.matches.len(),
+            report.clusters.len(),
+            report.structural_type_clusters.len(),
+            platonic,
+        ),
+    )
 }
 
 fn existing_vein_records<'a>(
@@ -1221,11 +1244,24 @@ struct VeinCounters {
 }
 
 impl VeinCounters {
-    fn stats(self, matches_read: usize) -> VeinImportStats {
+    fn stats(
+        self,
+        matches_read: usize,
+        seam_clusters_read: usize,
+        type_shape_clusters_read: usize,
+        platonic: super::oracle_platonic::PlatonicCounters,
+    ) -> VeinImportStats {
         VeinImportStats {
             matches_read: matches_read as u64,
             clone_relations: self.clone_relations,
-            proposals: self.proposals,
+            proposals: self.proposals.saturating_add(platonic.proposals),
+            seam_clusters_read: seam_clusters_read as u64,
+            seam_clusters: platonic.seam_clusters,
+            member_of_relations: platonic.member_of_relations,
+            type_shape_clusters_read: type_shape_clusters_read as u64,
+            type_shape_clusters: platonic.type_shape_clusters,
+            type_units: platonic.type_units,
+            isomorphic_type_shape_relations: platonic.isomorphic_type_shape_relations,
         }
     }
 }
@@ -1359,14 +1395,14 @@ fn clone_relation_properties(m: &VeinCloneMatch) -> mneme_core::Value {
     ])
 }
 
-fn symbol_string(name: &str, value: String) -> (mneme_core::Symbol, mneme_core::Value) {
+pub(super) fn symbol_string(name: &str, value: String) -> (mneme_core::Symbol, mneme_core::Value) {
     (
         mneme_core::Symbol::from(name),
         mneme_core::Value::string(value),
     )
 }
 
-fn symbol_symbol(field: (&str, &str)) -> (mneme_core::Symbol, mneme_core::Value) {
+pub(super) fn symbol_symbol(field: (&str, &str)) -> (mneme_core::Symbol, mneme_core::Value) {
     let (name, value) = field;
     (
         mneme_core::Symbol::from(name),
@@ -1374,7 +1410,7 @@ fn symbol_symbol(field: (&str, &str)) -> (mneme_core::Symbol, mneme_core::Value)
     )
 }
 
-fn record_draft(
+pub(super) fn record_draft(
     scope: &mneme_core::ScopeId,
     next_sequence: u64,
     kind: mneme_core::RecordKind,
@@ -1435,18 +1471,25 @@ pub(crate) struct VeinImportStats {
     pub(crate) matches_read: u64,
     pub(crate) clone_relations: u64,
     pub(crate) proposals: u64,
+    pub(crate) seam_clusters_read: u64,
+    pub(crate) seam_clusters: u64,
+    pub(crate) member_of_relations: u64,
+    pub(crate) type_shape_clusters_read: u64,
+    pub(crate) type_shape_clusters: u64,
+    pub(crate) type_units: u64,
+    pub(crate) isomorphic_type_shape_relations: u64,
 }
 
-struct VeinBuildCtx<'a> {
-    existing_by_id:
+pub(super) struct VeinBuildCtx<'a> {
+    pub(super) existing_by_id:
         &'a std::collections::BTreeMap<mneme_core::RecordId, &'a mneme_core::RecordEnvelope>,
-    indexed_symbols:
+    pub(super) indexed_symbols:
         &'a std::collections::BTreeMap<(&'a str, &'a str, &'a str), mneme_core::RecordId>,
-    scope: &'a mneme_core::ScopeId,
-    next_sequence: u64,
+    pub(super) scope: &'a mneme_core::ScopeId,
+    pub(super) next_sequence: u64,
 }
 
-fn ensure_vein_repo(
+pub(super) fn ensure_vein_repo(
     ctx: &VeinBuildCtx<'_>,
     repo_name: &str,
     emitted_ids: &mut std::collections::BTreeSet<mneme_core::RecordId>,
@@ -1482,7 +1525,7 @@ fn vein_repo_draft(
     )
 }
 
-fn ensure_vein_unit(
+pub(super) fn ensure_vein_unit(
     ctx: &VeinBuildCtx<'_>,
     u: &VeinCodeUnitRef,
     emitted_ids: &mut std::collections::BTreeSet<mneme_core::RecordId>,
@@ -1545,7 +1588,7 @@ fn vein_unit_properties(u: &VeinCodeUnitRef) -> mneme_core::Value {
     mneme_core::Value::symbol_dictionary(entries)
 }
 
-fn push_vein_optional_integer(
+pub(super) fn push_vein_optional_integer(
     entries: &mut Vec<(mneme_core::Symbol, mneme_core::Value)>,
     key: &str,
     value: u64,
@@ -1558,7 +1601,7 @@ fn push_vein_optional_integer(
     }
 }
 
-fn ensure_vein_unit_in_repo(
+pub(super) fn ensure_vein_unit_in_repo(
     ctx: &VeinBuildCtx<'_>,
     unit_id: mneme_core::RecordId,
     repo_id: mneme_core::RecordId,

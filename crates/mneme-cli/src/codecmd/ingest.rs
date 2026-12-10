@@ -196,6 +196,13 @@ fn print_clone_import(outcome: &CloneImportOutcome) -> Result<(), crate::CliErro
         "revision": outcome.revision.to_hex(),
         "matchesRead": outcome.stats.matches_read,
         "proposedCloneRelations": outcome.stats.clone_relations,
+        "seamClustersRead": outcome.stats.seam_clusters_read,
+        "seamClusters": outcome.stats.seam_clusters,
+        "proposedMemberOfRelations": outcome.stats.member_of_relations,
+        "typeShapeClustersRead": outcome.stats.type_shape_clusters_read,
+        "typeShapeClusters": outcome.stats.type_shape_clusters,
+        "typeUnits": outcome.stats.type_units,
+        "proposedIsomorphicTypeShapes": outcome.stats.isomorphic_type_shape_relations,
         "proposals": outcome.stats.proposals,
         "recordsWritten": outcome.records_written,
     }))
@@ -206,8 +213,29 @@ fn load_vein_existing_records(
     scope: &mneme_core::ScopeId,
 ) -> Result<Vec<mneme_core::RecordEnvelope>, crate::CliError> {
     let entity_rows = query_entities_paged(workspace, Some(scope), None)?;
-    let mut records = current_records(workspace, entity_rows)?;
-    for rel_type in ["ast_clone_of", "in_repo"] {
+    let mut records = current_records(workspace, &entity_rows)?;
+    for meta in &entity_rows {
+        let proposal_id = match meta.entity_type.as_str() {
+            "seam_cluster" => Some(super::oracle_platonic::seam_cluster_proposal_id(
+                meta.record_id,
+            )),
+            "type_shape_cluster" => Some(super::oracle_platonic::type_shape_cluster_proposal_id(
+                meta.record_id,
+            )),
+            _ => None,
+        };
+        if let Some(prop_id) = proposal_id
+            && let Some(prop) = lookup_current_record(workspace, prop_id)?
+        {
+            records.push(prop);
+        }
+    }
+    for rel_type in [
+        "ast_clone_of",
+        "in_repo",
+        "member_of",
+        "isomorphic_type_shape",
+    ] {
         records.extend(current_relation_records(workspace, scope, rel_type)?);
     }
     Ok(records)
@@ -215,7 +243,7 @@ fn load_vein_existing_records(
 
 fn current_records(
     workspace: &mneme_store::Workspace,
-    metas: Vec<mneme_store::EntityMetadata>,
+    metas: &[mneme_store::EntityMetadata],
 ) -> Result<Vec<mneme_core::RecordEnvelope>, crate::CliError> {
     let mut records = Vec::with_capacity(metas.len());
     for meta in metas {
@@ -247,7 +275,9 @@ fn current_relation_records(
     Ok(records)
 }
 
-pub(super) fn run_ingest_oracle(req: OracleRequest) -> Result<std::process::ExitCode, crate::CliError> {
+pub(super) fn run_ingest_oracle(
+    req: OracleRequest,
+) -> Result<std::process::ExitCode, crate::CliError> {
     let raw = crate::read_input(Some(&req.input))?;
     let detected = detect_oracle_format(req.kind, &raw)?;
     if detected == oracle::InputFormat::Vein {
