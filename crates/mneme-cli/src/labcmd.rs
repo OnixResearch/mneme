@@ -178,6 +178,14 @@ impl LabOutcome {
     const fn failure(self) -> Option<OutcomeFailure> {
         self.policy().failure
     }
+
+    const fn oracle_verdict_outcome(self) -> mneme_core::OracleVerdictOutcome {
+        match self {
+            Self::Verified => mneme_core::OracleVerdictOutcome::Verified,
+            Self::Falsified | Self::NoGo => mneme_core::OracleVerdictOutcome::Falsified,
+            Self::Inconclusive => mneme_core::OracleVerdictOutcome::Inconclusive,
+        }
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -502,9 +510,10 @@ fn run_ingest(args: IngestArgs) -> Result<std::process::ExitCode, crate::CliErro
     // 4. Optional Target Revision Entity (`target_revision`)
     let target_revision_id = add_target_revision_entity(&mut builder, &prepared);
 
-    // 5. Verdict / Run Receipt Entity (`oracle_verdict`)
+    // 5. Verdict / Run Receipt Entity (`oracle_verdict`) + first-class schema v7 `oracle-verdict`
     let verdict_id = verdict_record_id(&prepared);
-    let source_pins = add_source_artifacts(&mut builder, &prepared, verdict_id, artifacts)?;
+    let (source_pins, source_refs) =
+        add_source_artifacts(&mut builder, &prepared, verdict_id, artifacts)?;
 
     let ids = IngestEntityIds {
         lab: lab_id,
@@ -514,6 +523,7 @@ fn run_ingest(args: IngestArgs) -> Result<std::process::ExitCode, crate::CliErro
         verdict: verdict_id,
     };
     add_verdict_entity(&mut builder, &prepared, ids.verdict)?;
+    add_typed_oracle_verdict(&mut builder, &prepared, &ids, source_refs);
 
     // 7. Relations linking Verdict -> Lab, Verdict -> Target, and Revision lineage.
     add_verdict_relations(&mut builder, &prepared, &ids);
@@ -757,14 +767,15 @@ fn add_source_artifacts(
     prepared: &PreparedIngest,
     verdict_id: mneme_core::RecordId,
     artifacts: Vec<LoadedArtifact>,
-) -> Result<Vec<serde_json::Value>, crate::CliError> {
+) -> Result<(Vec<serde_json::Value>, Vec<mneme_core::Reference>), crate::CliError> {
     let mut pins = Vec::with_capacity(artifacts.len());
+    let mut refs = Vec::with_capacity(artifacts.len());
     for artifact in artifacts {
-        pins.push(add_source_artifact(
-            builder, prepared, verdict_id, artifact,
-        )?);
+        let (pin, source_ref) = add_source_artifact(builder, prepared, verdict_id, artifact)?;
+        pins.push(pin);
+        refs.push(source_ref);
     }
-    Ok(pins)
+    Ok((pins, refs))
 }
 
 fn source_artifact_payload(
@@ -809,7 +820,7 @@ fn add_source_artifact(
     prepared: &PreparedIngest,
     verdict_id: mneme_core::RecordId,
     artifact: LoadedArtifact,
-) -> Result<serde_json::Value, crate::CliError> {
+) -> Result<(serde_json::Value, mneme_core::Reference), crate::CliError> {
     let src_id = det_record_id(&format!(
         "lab:source:{}:{}:{}:{}",
         prepared.lab_name, prepared.suite, prepared.metrics_digest_hex, artifact.filename
@@ -818,6 +829,8 @@ fn add_source_artifact(
         "lab:source-rev:{src_id}:{}",
         artifact.digest.to_hex()
     ));
+    let source_ref =
+        mneme_core::Reference::pinned(src_id, src_rev, mneme_core::RecordKind::SourceRevision);
     let pin = serde_json::json!({
         "filename": artifact.filename,
         "mediaType": artifact.media_type,
@@ -856,7 +869,41 @@ fn add_source_artifact(
         debug_assert!(byte_len <= MAX_ARTIFACT_BYTES);
     }
     debug_assert!(!artifact.filename.is_empty());
-    Ok(pin)
+    Ok((pin, source_ref))
+}
+
+fn add_typed_oracle_verdict(
+    builder: &mut LabDraftBuilder<'_>,
+    prepared: &PreparedIngest,
+    ids: &IngestEntityIds,
+    artifact_sources: Vec<mneme_core::Reference>,
+) {
+    let typed_id = det_record_id(&format!("lab:oracle-verdict:{}", ids.verdict));
+    if !builder.should_emit(typed_id) {
+        return;
+    }
+    let typed_rev = det_revision_id(&format!("lab:rev:{typed_id}:v1"));
+    let artifact_digest = mneme_core::format_artifact_digest(prepared.loaded.results_digest);
+    let boundary = format!("lab={} suite={}", prepared.lab_name, prepared.suite);
+    let draft = mneme_memory::build_oracle_verdict(mneme_memory::OracleVerdictOptions {
+        record_id: typed_id,
+        revision_id: typed_rev,
+        scope: &prepared.scope,
+        oracle_kind: "lab_run",
+        artifact_digest: &artifact_digest,
+        outcome: prepared.outcome.oracle_verdict_outcome(),
+        hypothesis: mneme_core::Reference::local(ids.target, mneme_core::RecordKind::Entity),
+        boundary_conditions: Some(boundary.as_str()),
+        artifact_sources,
+        receipt: None,
+        status: mneme_core::OracleVerdictStatus::Proposed,
+    });
+    debug_assert_eq!(draft.kind, mneme_core::RecordKind::OracleVerdict);
+    debug_assert_eq!(
+        draft.schema_version,
+        mneme_core::ORACLE_VERDICT_SCHEMA_VERSION
+    );
+    builder.drafts.push(draft);
 }
 
 fn add_verdict_entity(

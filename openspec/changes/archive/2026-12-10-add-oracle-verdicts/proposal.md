@@ -43,7 +43,7 @@ untouched.
 
 - A typed `oracle_verdict` record kind / schema version bump.
 - Promotion of the `entities.properties` convention into that typed record; see
-  [the training export contract](../../../docs/oracle-verdicts.md#training-export).
+  [the training export contract](../../../../docs/oracle-verdicts.md#training-export).
 
 ## Dependencies
 

@@ -51,18 +51,20 @@
 //! held; bytes a downstream reader has already consumed cannot be recalled,
 //! because stdout is a stream rather than an atomic publish.
 //!
-//! A bridge is one `verifies`, `falsifies` or `inconclusive_for` relation from
-//! an `oracle_verdict` entity to a `hypothesis` entity (see
-//! `docs/oracle-verdicts.md`). A verdict that fails the convention, or whose
-//! cited `artifact_source` cannot be resolved to an eligible source record, is
-//! withheld and reported, never exported.
+//! A verdict is either a first-class schema v7 `oracle-verdict` record
+//! (`RecordKind::OracleVerdict`) carrying its outcome, hypothesis reference,
+//! embedded `artifact-sources`, optional `ReproducibilityReceipt`, and
+//! lifecycle `status`, or a legacy `verifies` / `falsifies` / `inconclusive_for`
+//! relation from an `oracle_verdict` entity to a `hypothesis` entity (see
+//! `docs/oracle-verdicts.md`). A verdict that fails validation, is inactive
+//! (`retracted`, `rejected`, or `superseded`), or whose cited artifact source
+//! cannot be resolved to an eligible source record, is withheld and reported,
+//! never exported.
 
 pub(crate) const EXPORT_SCHEMA: &str = "mneme.oracle-verdict-export.v1";
 const DEFAULT_LIMIT: usize = 10_000;
 const MAX_LIMIT: usize = 100_000;
 const MAX_WITHHELD_DETAILS: usize = 1_000;
-const MAX_ORACLE_KIND_LEN: usize = 64;
-const DIGEST_HEX_LEN: usize = 64;
 const ARTIFACT_SOURCE: &str = "artifact_source";
 const FORGOTTEN_SOURCE_REASON: &str =
     "verdict artifact source is no longer present (forgotten or erased)";
@@ -86,6 +88,10 @@ const PINNED_BRIDGE_REVISION_REASON: &str =
     "bridge pins a revision other than the revision this export reads";
 const VERDICT_FORGOTTEN_REASON: &str = "verdict was forgotten by retention";
 const VERDICT_WITHDRAWN_REASON: &str = "verdict was withdrawn by retention";
+const VERDICT_RETRACTED_REASON: &str = "verdict was retracted";
+const VERDICT_REJECTED_REASON: &str = "verdict was rejected";
+const VERDICT_SUPERSEDED_REASON: &str = "verdict was superseded";
+const INVALID_TYPED_VERDICT_REASON: &str = "typed oracle-verdict payload is invalid";
 const HYPOTHESIS_FORGOTTEN_REASON: &str = "hypothesis was forgotten by retention";
 const HYPOTHESIS_WITHDRAWN_REASON: &str = "hypothesis was withdrawn by retention";
 const EDGE_FORGOTTEN_REASON: &str = "verdict artifact source relation was forgotten by retention";
@@ -269,6 +275,16 @@ struct Relation {
     status: Option<String>,
 }
 
+/// One first-class schema v7 `oracle-verdict` record of the exported scope.
+struct TypedVerdict {
+    record: mneme_core::RecordId,
+    revision: mneme_core::RevisionId,
+    label: Option<String>,
+    hypothesis: Endpoint,
+    artifact_sources: Vec<Endpoint>,
+    payload: Result<mneme_core::OracleVerdictPayload, &'static str>,
+}
+
 /// One relation endpoint, decoded with the core typed reference decoder.
 ///
 /// Keeping an undecodable endpoint as [`Endpoint::Malformed`] is deliberate: a
@@ -317,10 +333,12 @@ impl Endpoint {
     }
 }
 
-/// The scope's entities and relations, indexed for the convention walk.
+/// The scope's entities, relations, and typed `oracle-verdict` records,
+/// indexed for export.
 struct Graph {
     entities: std::collections::BTreeMap<mneme_core::RecordId, Entity>,
     relations: Vec<Relation>,
+    verdicts: std::collections::BTreeMap<mneme_core::RecordId, TypedVerdict>,
     /// Every record of the scope present in the pinned snapshot.
     present: std::collections::BTreeSet<mneme_core::RecordId>,
     /// The record kind of every record present in the requested view.
@@ -431,12 +449,50 @@ fn insert_suppression<K: Ord>(
     }
 }
 
-/// One authoritative `artifact_source` edge of a verdict.
+/// One authoritative artifact source of a verdict (either an `artifact_source`
+/// relation edge for a legacy verdict or an embedded `artifact-sources`
+/// reference for a schema v7 `oracle-verdict`).
 #[derive(Debug, PartialEq, Eq)]
 struct ArtifactSource {
     target: mneme_core::RecordId,
-    edge: mneme_core::RecordId,
+    cited_record: mneme_core::RecordId,
+    cited_revision: mneme_core::RevisionId,
+}
+
+/// One resolved `source-revision` endpoint with the revision it cites.
+struct SourceResolution {
+    target: mneme_core::RecordId,
     revision: mneme_core::RevisionId,
+}
+
+/// One candidate verdict entry to validate and export in deterministic order.
+#[cfg_attr(dylint_lib = "octet", octet::sealed_enum)]
+enum Candidate<'a> {
+    Legacy(&'a Relation, &'static str),
+    Typed(&'a TypedVerdict),
+}
+
+impl Candidate<'_> {
+    fn sort_key(
+        &self,
+    ) -> (
+        Option<mneme_core::RecordId>,
+        Option<mneme_core::RecordId>,
+        mneme_core::RecordId,
+    ) {
+        match self {
+            Candidate::Legacy(relation, _) => (
+                relation.to.target(),
+                relation.from.target(),
+                relation.record,
+            ),
+            Candidate::Typed(verdict) => (
+                verdict.hypothesis.target(),
+                Some(verdict.record),
+                verdict.record,
+            ),
+        }
+    }
 }
 
 /// The first admitted bridge that closed a hypothesis, in export order.
@@ -484,17 +540,24 @@ impl Citations {
     }
 }
 
-/// A validated verdict bridge: the typed `oracle_verdict` convention.
+/// A validated verdict bridge: either a first-class schema v7 `oracle-verdict`
+/// record or the legacy `oracle_verdict` entity + bridge relation convention.
 struct Bridge<'a> {
-    relation: &'a Relation,
+    bridge_record: mneme_core::RecordId,
+    bridge_revision: mneme_core::RevisionId,
+    bridge_relation_type: &'a str,
+    bridge_status: &'a str,
     label: &'static str,
     verdict_id: mneme_core::RecordId,
+    verdict_revision: mneme_core::RevisionId,
+    verdict_label: Option<&'a str>,
+    verdict_status: &'a str,
     hypothesis_id: mneme_core::RecordId,
-    verdict: &'a Entity,
     hypothesis: &'a Entity,
     oracle_kind: &'a str,
     artifact_digest: &'a str,
     boundary_conditions: &'a str,
+    receipt: Option<&'a mneme_core::ReproducibilityReceipt>,
     artifact_sources: Vec<ArtifactSource>,
 }
 
@@ -628,14 +691,110 @@ impl Provenance {
             if seen.insert(target) {
                 sources.push(ArtifactSource {
                     target,
-                    edge: edge.record,
-                    revision: edge.revision,
+                    cited_record: edge.record,
+                    cited_revision: edge.revision,
                 });
             }
         }
         debug_assert_eq!(sources.len(), seen.len());
         debug_assert!(sources.len() <= max_sources);
         Ok(sources)
+    }
+
+    /// The authoritative schema v7 `oracle-verdict` record, present, active,
+    /// and not suppressed in the retention ledger.
+    fn eligible_typed_verdict(
+        &self,
+        verdict: mneme_core::RecordId,
+        visible_revision: mneme_core::RevisionId,
+    ) -> Result<&TypedVerdict, &'static str> {
+        self.check_verdict_suppression(verdict, visible_revision)?;
+        let current = self
+            .graph
+            .verdicts
+            .get(&verdict)
+            .ok_or(UNRESOLVED_PROVENANCE_REASON)?;
+        self.check_verdict_suppression(verdict, current.revision)?;
+        let payload = current.payload.as_ref().map_err(|reason| *reason)?;
+        active_verdict_status(payload.status)?;
+        Ok(current)
+    }
+
+    fn check_verdict_suppression(
+        &self,
+        verdict: mneme_core::RecordId,
+        revision: mneme_core::RevisionId,
+    ) -> Result<(), &'static str> {
+        match self.suppressions.mode(verdict, Some(revision)) {
+            None => Ok(()),
+            Some(mneme_store::SuppressionMode::Forgotten) => Err(VERDICT_FORGOTTEN_REASON),
+            Some(mneme_store::SuppressionMode::Withdrawn) => Err(VERDICT_WITHDRAWN_REASON),
+        }
+    }
+
+    /// Resolve a schema v7 `oracle-verdict`'s authoritative embedded
+    /// `artifact-sources` and any `artifact_source` edges.
+    fn resolve_typed(
+        &self,
+        verdict: mneme_core::RecordId,
+        visible_revision: mneme_core::RevisionId,
+    ) -> Result<Vec<ArtifactSource>, &'static str> {
+        let current = self.eligible_typed_verdict(verdict, visible_revision)?;
+        if self.graph.unresolved_citation(verdict, ARTIFACT_SOURCE) {
+            return Err(UNRESOLVED_EDGE_REASON);
+        }
+        let max_sources = current
+            .artifact_sources
+            .len()
+            .saturating_add(self.graph.edge_count(verdict, ARTIFACT_SOURCE));
+        let mut sources = Vec::with_capacity(max_sources);
+        let mut seen = std::collections::BTreeSet::new();
+        for endpoint in &current.artifact_sources {
+            let resolved = self.eligible_source_revision(endpoint)?;
+            if seen.insert(resolved.target) {
+                sources.push(ArtifactSource {
+                    target: resolved.target,
+                    cited_record: resolved.target,
+                    cited_revision: resolved.revision,
+                });
+            }
+        }
+        for edge in self.graph.relations_from(verdict, ARTIFACT_SOURCE) {
+            self.check_edge_suppression(edge)?;
+            let target = self.eligible_source(&edge.to)?;
+            if seen.insert(target) {
+                sources.push(ArtifactSource {
+                    target,
+                    cited_record: edge.record,
+                    cited_revision: edge.revision,
+                });
+            }
+        }
+        sources.sort_by_key(|source| source.target);
+        debug_assert_eq!(sources.len(), seen.len());
+        debug_assert!(sources.len() <= max_sources);
+        Ok(sources)
+    }
+
+    /// Check every authoritative artifact source of a schema v7 `oracle-verdict`
+    /// without collecting sources a tuple `--limit` will not render.
+    fn check_typed_sources(
+        &self,
+        verdict: mneme_core::RecordId,
+        visible_revision: mneme_core::RevisionId,
+    ) -> Result<(), &'static str> {
+        let current = self.eligible_typed_verdict(verdict, visible_revision)?;
+        if self.graph.unresolved_citation(verdict, ARTIFACT_SOURCE) {
+            return Err(UNRESOLVED_EDGE_REASON);
+        }
+        for endpoint in &current.artifact_sources {
+            self.eligible_source(endpoint)?;
+        }
+        for edge in self.graph.relations_from(verdict, ARTIFACT_SOURCE) {
+            self.check_edge_suppression(edge)?;
+            self.eligible_source(&edge.to)?;
+        }
+        Ok(())
     }
 
     /// Check every authoritative `artifact_source` edge of a verdict without
@@ -655,12 +814,22 @@ impl Provenance {
     /// Require one cited endpoint to resolve to a present, in-scope source
     /// revision that retention has not touched.
     fn eligible_source(&self, endpoint: &Endpoint) -> Result<mneme_core::RecordId, &'static str> {
+        self.eligible_source_revision(endpoint)
+            .map(|resolved| resolved.target)
+    }
+
+    /// Resolve one cited source endpoint to its `(record, revision)` pair,
+    /// verifying presence, scope, retention, and revision pin validity.
+    fn eligible_source_revision(
+        &self,
+        endpoint: &Endpoint,
+    ) -> Result<SourceResolution, &'static str> {
         let reference = endpoint.typed().ok_or(UNRESOLVED_SOURCE_REASON)?;
         if reference.kind() != mneme_core::RecordKind::SourceRevision {
             return Err(NOT_SOURCE_REASON);
         }
         debug_assert_eq!(reference.kind(), mneme_core::RecordKind::SourceRevision);
-        let (target, revision) = match reference {
+        let (target, pinned_revision) = match reference {
             mneme_core::Reference::Local { target, .. } => (*target, None),
             mneme_core::Reference::Pinned {
                 target, revision, ..
@@ -669,17 +838,20 @@ impl Provenance {
                 return Err(UNRESOLVED_SOURCE_REASON);
             }
         };
-        self.check_source(target, revision)?;
+        self.check_source(target, pinned_revision)?;
         debug_assert!(matches!(
             self.graph.kinds.get(&target),
             Some(mneme_core::RecordKind::SourceRevision)
         ));
-        if let Some(revision) = revision
+        if let Some(revision) = pinned_revision
             && !self.known_revisions.contains(&(target, revision))
         {
             return Err(UNKNOWN_SOURCE_REVISION_REASON);
         }
-        Ok(target)
+        let revision = pinned_revision
+            .or_else(|| self.graph.revisions.get(&target).copied())
+            .ok_or(NOT_PRESENT_REASON)?;
+        Ok(SourceResolution { target, revision })
     }
 
     /// Require the cited identity to be a present, in-scope source revision at
@@ -767,6 +939,7 @@ impl Graph {
         let mut graph = Self {
             entities: std::collections::BTreeMap::new(),
             relations: Vec::new(),
+            verdicts: std::collections::BTreeMap::new(),
             present: std::collections::BTreeSet::new(),
             kinds: std::collections::BTreeMap::new(),
             revisions: std::collections::BTreeMap::new(),
@@ -819,13 +992,9 @@ impl Graph {
 
     /// Index one visible record and the graph data its kind contributes.
     ///
-    /// Only `Entity` and `Relation` records contribute data this export can
-    /// render. Every other declared kind (documents, source revisions,
-    /// episodes, assertions, evidence, derivations, checkpoints, proposals,
-    /// decisions, retention directives, document bindings, document anchors,
-    /// comments, recognition runs, recognition segments) is present in the
-    /// scope but contributes no graph data; every kind stays indexed by
-    /// identity for retention and presence checks.
+    /// `Entity`, `Relation`, and first-class schema v7 `OracleVerdict` records
+    /// contribute data this export renders; every other declared kind stays
+    /// indexed by identity for retention and presence checks.
     fn index_record(&mut self, record: &mneme_core::RecordEnvelope) {
         self.present.insert(record.record_id);
         self.kinds.insert(record.record_id, record.kind);
@@ -837,6 +1006,10 @@ impl Graph {
             && let Some(relation) = relation(record)
         {
             self.relations.push(relation);
+        }
+        if record.kind == mneme_core::RecordKind::OracleVerdict {
+            self.verdicts
+                .insert(record.record_id, typed_verdict(record));
         }
     }
 
@@ -852,16 +1025,24 @@ impl Graph {
             .is_some_and(|indexes| !indexes.is_empty())
     }
 
-    /// Every revision-pinned reference named by any relation of this view.
+    /// Every revision-pinned reference named by any relation or typed
+    /// `oracle-verdict` record of this view.
     fn pins(&self) -> impl Iterator<Item = &mneme_core::Reference> {
-        self.relations
+        let relation_pins = self
+            .relations
             .iter()
-            .flat_map(|relation| [&relation.from, &relation.to])
+            .flat_map(|relation| [&relation.from, &relation.to]);
+        let verdict_pins = self.verdicts.values().flat_map(|verdict| {
+            std::iter::once(&verdict.hypothesis).chain(verdict.artifact_sources.iter())
+        });
+        relation_pins
+            .chain(verdict_pins)
             .filter_map(Endpoint::typed)
             .filter(|reference| matches!(reference, mneme_core::Reference::Pinned { .. }))
     }
 
-    /// Traverse bridge relations in output sort order, constructing only the
+    /// Traverse legacy bridge relations and first-class schema v7
+    /// `oracle-verdict` records in output sort order, constructing only the
     /// tuples `--limit` admits.
     fn export(
         &self,
@@ -870,43 +1051,39 @@ impl Graph {
         scope: &mneme_core::ScopeId,
         max_tuples: usize,
     ) -> Result<Export, crate::CliError> {
-        let mut bridges = self
-            .relations
-            .iter()
-            .filter(|relation| bridge_label(&relation.relation_type).is_some())
-            .collect::<Vec<_>>();
-        bridges.sort_by_key(|relation| {
-            (
-                relation.to.target(),
-                relation.from.target(),
-                relation.record,
-            )
-        });
+        let mut candidates =
+            Vec::with_capacity(self.relations.len().saturating_add(self.verdicts.len()));
+        for relation in &self.relations {
+            if let Some(label) = bridge_label(&relation.relation_type) {
+                candidates.push(Candidate::Legacy(relation, label));
+            }
+        }
+        for verdict in self.verdicts.values() {
+            candidates.push(Candidate::Typed(verdict));
+        }
+        candidates.sort_by_key(Candidate::sort_key);
 
-        let mut detailed = Vec::with_capacity(bridges.len().min(max_tuples));
+        let mut detailed = Vec::with_capacity(candidates.len().min(max_tuples));
         let mut withheld = Vec::new();
         let mut withheld_count = 0_usize;
         let mut admitted = 0_usize;
         let mut closed: std::collections::BTreeMap<mneme_core::RecordId, Closure> =
             std::collections::BTreeMap::new();
-        for relation in bridges {
-            let Some(label) = bridge_label(&relation.relation_type) else {
-                continue;
-            };
+        for candidate in &candidates {
             let detail = if admitted < max_tuples {
                 BridgeDetail::Full
             } else {
                 BridgeDetail::Summary
             };
-            match self.bridge(relation, label, provenance, detail) {
+            match self.evaluate_candidate(candidate, provenance, detail) {
                 Ok(bridge) => {
                     admitted = admitted.saturating_add(1);
-                    if label == "verified" || label == "falsified" {
+                    if bridge.label == "verified" || bridge.label == "falsified" {
                         closed.entry(bridge.hypothesis_id).or_insert(Closure {
-                            bridge: bridge.relation.record,
-                            bridge_revision: bridge.relation.revision,
+                            bridge: bridge.bridge_record,
+                            bridge_revision: bridge.bridge_revision,
                             verdict: bridge.verdict_id,
-                            verdict_revision: bridge.verdict.revision,
+                            verdict_revision: bridge.verdict_revision,
                         });
                     }
                     // Only the tuples `--limit` renders keep the detailed
@@ -919,7 +1096,7 @@ impl Graph {
                 Err(reason) => {
                     withheld_count = withheld_count.saturating_add(1);
                     if withheld.len() < MAX_WITHHELD_DETAILS {
-                        withheld.push(self.withheld(relation, reason));
+                        withheld.push(self.withheld_candidate(candidate, reason));
                     }
                 }
             }
@@ -943,6 +1120,29 @@ impl Graph {
         })
     }
 
+    fn evaluate_candidate<'a>(
+        &'a self,
+        candidate: &Candidate<'a>,
+        provenance: &Provenance,
+        detail: BridgeDetail,
+    ) -> Result<Bridge<'a>, &'static str> {
+        match candidate {
+            Candidate::Legacy(relation, label) => self.bridge(relation, label, provenance, detail),
+            Candidate::Typed(verdict) => self.typed_bridge(verdict, provenance, detail),
+        }
+    }
+
+    fn withheld_candidate(
+        &self,
+        candidate: &Candidate<'_>,
+        reason: &'static str,
+    ) -> serde_json::Value {
+        match candidate {
+            Candidate::Legacy(relation, _) => self.withheld(relation, reason),
+            Candidate::Typed(verdict) => self.withheld_typed(verdict, reason),
+        }
+    }
+
     fn withheld(&self, relation: &Relation, reason: &'static str) -> serde_json::Value {
         let mut item = serde_json::json!({
             "bridge": relation.record.to_hex(),
@@ -963,8 +1163,77 @@ impl Graph {
         item
     }
 
-    /// Validate one bridge relation against the `oracle_verdict` convention
-    /// and authoritative retention eligibility.
+    fn withheld_typed(&self, verdict: &TypedVerdict, reason: &'static str) -> serde_json::Value {
+        let mut item = serde_json::json!({
+            "bridge": verdict.record.to_hex(),
+            "verdict": verdict.record.to_hex(),
+            "reason": reason,
+        });
+        if let Some(object) = item.as_object_mut()
+            && let Some(hypothesis) = verdict.hypothesis.target()
+            && self.present.contains(&hypothesis)
+        {
+            object.insert("hypothesis".to_owned(), hypothesis.to_hex().into());
+        }
+        item
+    }
+
+    /// Validate one first-class schema v7 `oracle-verdict` record against
+    /// lifecycle status, hypothesis resolution, and authoritative retention
+    /// eligibility.
+    fn typed_bridge<'a>(
+        &'a self,
+        verdict: &'a TypedVerdict,
+        provenance: &Provenance,
+        detail: BridgeDetail,
+    ) -> Result<Bridge<'a>, &'static str> {
+        provenance.check_verdict_suppression(verdict.record, verdict.revision)?;
+        let payload = verdict.payload.as_ref().map_err(|reason| *reason)?;
+        active_verdict_status(payload.status)?;
+        let hypothesis_id =
+            self.resolve_bridge_endpoint(&verdict.hypothesis, BridgeSide::Hypothesis, provenance)?;
+        let hypothesis = self
+            .entities
+            .get(&hypothesis_id)
+            .filter(|entity| entity.entity_type == "hypothesis")
+            .ok_or(BridgeSide::Hypothesis.missing_reason())?;
+        let artifact_sources = match detail {
+            BridgeDetail::Full => provenance.resolve_typed(verdict.record, verdict.revision)?,
+            BridgeDetail::Summary => {
+                provenance.check_typed_sources(verdict.record, verdict.revision)?;
+                Vec::new()
+            }
+        };
+        for endpoint in &verdict.artifact_sources {
+            provenance.eligible_source(endpoint)?;
+        }
+        self.check_citation_binding(verdict.record, provenance)?;
+        debug_assert!(mneme_core::is_valid_oracle_kind(&payload.oracle_kind));
+        debug_assert!(mneme_core::is_valid_artifact_digest(
+            &payload.artifact_digest
+        ));
+        Ok(Bridge {
+            bridge_record: verdict.record,
+            bridge_revision: verdict.revision,
+            bridge_relation_type: payload.outcome.bridge_relation_type(),
+            bridge_status: payload.status.symbol(),
+            label: payload.outcome.symbol(),
+            verdict_id: verdict.record,
+            verdict_revision: verdict.revision,
+            verdict_label: verdict.label.as_deref(),
+            verdict_status: payload.status.symbol(),
+            hypothesis_id,
+            hypothesis,
+            oracle_kind: payload.oracle_kind.as_str(),
+            artifact_digest: payload.artifact_digest.as_str(),
+            boundary_conditions: payload.boundary_conditions.as_deref().unwrap_or(""),
+            receipt: payload.receipt.as_ref(),
+            artifact_sources,
+        })
+    }
+
+    /// Validate one legacy bridge relation against the `oracle_verdict`
+    /// convention and authoritative retention eligibility.
     fn bridge<'a>(
         &'a self,
         relation: &'a Relation,
@@ -991,21 +1260,21 @@ impl Graph {
             Some(Property::Other) => return Err("verdict oracle_kind is not text"),
             None => return Err("verdict has no oracle_kind"),
         };
-        if !valid_oracle_kind(oracle_kind) {
+        if !mneme_core::is_valid_oracle_kind(oracle_kind) {
             return Err("verdict oracle_kind has invalid syntax");
         }
-        debug_assert!(valid_oracle_kind(oracle_kind));
+        debug_assert!(mneme_core::is_valid_oracle_kind(oracle_kind));
         let artifact_digest = match verdict.properties.get("artifact_digest") {
             Some(Property::Text(value)) => value.as_str(),
             Some(Property::Other) => return Err("verdict artifact_digest is not text"),
             None => return Err("verdict has no artifact_digest"),
         };
-        if !valid_artifact_digest(artifact_digest) {
+        if !mneme_core::is_valid_artifact_digest(artifact_digest) {
             return Err(
                 "verdict artifact_digest is not sha256:<64 lowercase hex> or blake3:<64 lowercase hex>",
             );
         }
-        debug_assert!(valid_artifact_digest(artifact_digest));
+        debug_assert!(mneme_core::is_valid_artifact_digest(artifact_digest));
         let outcome = match verdict.properties.get("outcome") {
             Some(Property::Text(value)) => value.as_str(),
             Some(Property::Other) => return Err("verdict outcome is not text"),
@@ -1028,15 +1297,23 @@ impl Graph {
         };
         self.check_citation_binding(verdict_id, provenance)?;
         Ok(Bridge {
-            relation,
+            bridge_record: relation.record,
+            bridge_revision: relation.revision,
+            bridge_relation_type: relation.relation_type.as_str(),
+            bridge_status: review_status(relation.status.as_deref()),
             label,
             verdict_id,
+            verdict_revision: verdict.revision,
+            verdict_label: Some(verdict.label.as_str()),
+            verdict_status: review_status(
+                verdict.properties.get("status").and_then(Property::text),
+            ),
             hypothesis_id,
-            verdict,
             hypothesis,
             oracle_kind,
             artifact_digest,
             boundary_conditions,
+            receipt: None,
             artifact_sources,
         })
     }
@@ -1195,11 +1472,11 @@ impl Graph {
         let mut citations = Citations::default();
         let hypothesis_id = bridge.hypothesis_id;
         let verdict_id = bridge.verdict_id;
-        citations.cite(bridge.relation.record, bridge.relation.revision);
+        citations.cite(bridge.bridge_record, bridge.bridge_revision);
+        citations.cite(verdict_id, bridge.verdict_revision);
         let closure = closed.get(&hypothesis_id);
         let closed_by = Self::closure_json(closure, &mut citations);
         let hypothesis = self.reference(hypothesis_id, &mut citations);
-        let verdict_ref = self.reference(verdict_id, &mut citations);
         let boundary = self.linked(verdict_id, "boundary_condition", &mut citations);
         let causal = self.causal_skeleton(hypothesis_id, &mut citations);
         let retested = self.targets(hypothesis_id, "retested_with");
@@ -1218,6 +1495,21 @@ impl Graph {
         if let Some(object) = provenance.as_object_mut() {
             object.insert("artifact_sources".to_owned(), artifact_sources.into());
         }
+        let mut verdict_json = serde_json::json!({
+            "id": verdict_id.to_hex(),
+            "revision": bridge.verdict_revision.to_hex(),
+            "label": bridge.verdict_label,
+            "oracle_kind": bridge.oracle_kind,
+            "artifact_digest": bridge.artifact_digest,
+            "outcome": bridge.label,
+            "boundary_conditions": bridge.boundary_conditions,
+            "status": bridge.verdict_status,
+        });
+        if let Some(receipt) = bridge.receipt
+            && let Some(object) = verdict_json.as_object_mut()
+        {
+            object.insert("receipt".to_owned(), receipt_json(receipt));
+        }
         serde_json::json!({
             "schema": EXPORT_SCHEMA,
             "scope": scope.to_string(),
@@ -1226,21 +1518,12 @@ impl Graph {
             "label": bridge.label,
             "hypothesis": hypothesis,
             "bridge": {
-                "id": bridge.relation.record.to_hex(),
-                "revision": bridge.relation.revision.to_hex(),
-                "relation_type": bridge.relation.relation_type,
-                "status": review_status(bridge.relation.status.as_deref()),
+                "id": bridge.bridge_record.to_hex(),
+                "revision": bridge.bridge_revision.to_hex(),
+                "relation_type": bridge.bridge_relation_type,
+                "status": bridge.bridge_status,
             },
-            "verdict": {
-                "id": verdict_id.to_hex(),
-                "revision": bridge.verdict.revision.to_hex(),
-                "label": verdict_ref.get("label"),
-                "oracle_kind": bridge.oracle_kind,
-                "artifact_digest": bridge.artifact_digest,
-                "outcome": bridge.label,
-                "boundary_conditions": bridge.boundary_conditions,
-                "status": review_status(bridge.verdict.properties.get("status").and_then(Property::text)),
-            },
+            "verdict": verdict_json,
             "hypothesis_revision": bridge.hypothesis.revision.to_hex(),
             "boundary_condition": boundary,
             "precondition": causal.preconditions,
@@ -1301,7 +1584,7 @@ impl Graph {
             .artifact_sources
             .iter()
             .map(|source| {
-                citations.cite(source.edge, source.revision);
+                citations.cite(source.cited_record, source.cited_revision);
                 source.target.to_hex()
             })
             .collect()
@@ -1425,35 +1708,53 @@ fn review_status(status: Option<&str>) -> &str {
     status.unwrap_or("unreviewed")
 }
 
-/// Accepted `oracle_kind` syntax: `[a-z0-9][a-z0-9_.-]{0,63}`.
-fn valid_oracle_kind(value: &str) -> bool {
-    if value.is_empty() || value.len() > MAX_ORACLE_KIND_LEN {
-        return false;
+/// Require a schema v7 `oracle-verdict` lifecycle status to be active
+/// (`proposed` or `accepted`), withholding inactive verdicts.
+fn active_verdict_status(status: mneme_core::OracleVerdictStatus) -> Result<(), &'static str> {
+    match status {
+        mneme_core::OracleVerdictStatus::Proposed | mneme_core::OracleVerdictStatus::Accepted => {
+            Ok(())
+        }
+        mneme_core::OracleVerdictStatus::Retracted => Err(VERDICT_RETRACTED_REASON),
+        mneme_core::OracleVerdictStatus::Rejected => Err(VERDICT_REJECTED_REASON),
+        mneme_core::OracleVerdictStatus::Superseded => Err(VERDICT_SUPERSEDED_REASON),
     }
-    let mut bytes = value.bytes();
-    let Some(first) = bytes.next() else {
-        return false;
-    };
-    if !first.is_ascii_lowercase() && !first.is_ascii_digit() {
-        return false;
-    }
-    bytes.all(|byte| {
-        byte.is_ascii_lowercase() || byte.is_ascii_digit() || matches!(byte, b'_' | b'.' | b'-')
-    })
 }
 
-/// Accepted digests: `sha256:` or `blake3:` plus exactly 64 lowercase hex digits.
-fn valid_artifact_digest(value: &str) -> bool {
-    let Some((algorithm, digits)) = value.split_once(':') else {
-        return false;
-    };
-    if !matches!(algorithm, "sha256" | "blake3") {
-        return false;
+fn typed_verdict(record: &mneme_core::RecordEnvelope) -> TypedVerdict {
+    let hypothesis = record
+        .payload
+        .get("hypothesis")
+        .map_or(Endpoint::Malformed, Endpoint::decode);
+    let artifact_sources = record
+        .payload
+        .get("artifact-sources")
+        .and_then(mneme_core::Value::as_set)
+        .map(|items| items.iter().map(Endpoint::decode).collect())
+        .unwrap_or_default();
+    let payload = mneme_core::OracleVerdictPayload::from_envelope(record)
+        .map_err(|_diagnostic| INVALID_TYPED_VERDICT_REASON);
+    TypedVerdict {
+        record: record.record_id,
+        revision: record.revision_id,
+        label: payload_text(record, "label"),
+        hypothesis,
+        artifact_sources,
+        payload,
     }
-    digits.len() == DIGEST_HEX_LEN
-        && digits
-            .bytes()
-            .all(|byte| byte.is_ascii_digit() || (b'a'..=b'f').contains(&byte))
+}
+
+fn receipt_json(receipt: &mneme_core::ReproducibilityReceipt) -> serde_json::Value {
+    serde_json::json!({
+        "subject_digest": receipt.subject_digest,
+        "git_rev": receipt.git_rev,
+        "flake_lock_digest": receipt.flake_lock_digest,
+        "command_spec_digest": receipt.command_spec_digest,
+        "seed_class": receipt.seed_class,
+        "boundary_conditions": receipt.boundary_conditions,
+        "outcome": receipt.outcome,
+        "metrics_digest": receipt.metrics_digest,
+    })
 }
 
 fn entity(record: &mneme_core::RecordEnvelope) -> Entity {
@@ -2346,6 +2647,180 @@ mod tests {
                 &provenance,
             ),
             Err(super::UNRESOLVED_BRIDGE_REASON)
+        );
+        Ok(())
+    }
+
+    fn draft_to_envelope(draft: mneme_store::RecordDraft) -> mneme_core::RecordEnvelope {
+        mneme_core::RecordEnvelope {
+            schema_version: draft.schema_version,
+            kind: draft.kind,
+            record_id: draft.record_id,
+            revision_id: draft.revision_id,
+            predecessor: draft.predecessor,
+            scope: draft.scope,
+            recorded: mneme_core::RecordedTime::new(mneme_core::Timestamp::from_nanos(1), 1),
+            payload: draft.payload,
+        }
+    }
+
+    /// Schema v7 `oracle-verdict` records export directly with embedded pinned
+    /// `artifact-sources` and optional `ReproducibilityReceipt`, and withhold
+    /// when retracted, suppressed, or pinning an unknown source revision.
+    #[test]
+    fn typed_v7_oracle_verdict_exports_and_respects_retraction_and_pins()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let scope = scope()?;
+        let hypothesis = mneme_core::RecordId::from_bytes([0x81; 16]);
+        let source = mneme_core::RecordId::from_bytes([0x82; 16]);
+        let known_src_rev = mneme_core::RevisionId::from_bytes([0x83; 16]);
+        let unknown_src_rev = mneme_core::RevisionId::from_bytes([0x84; 16]);
+        let verdict_id = mneme_core::RecordId::from_bytes([0x85; 16]);
+        let verdict_rev1 = mneme_core::RevisionId::from_bytes([0x86; 16]);
+        let verdict_rev2 = mneme_core::RevisionId::from_bytes([0x87; 16]);
+        let bad_pin_verdict = mneme_core::RecordId::from_bytes([0x88; 16]);
+        let bad_pin_rev = mneme_core::RevisionId::from_bytes([0x89; 16]);
+        let digest = mneme_core::format_artifact_digest(
+            mneme_core::ContentDigest::of_source_bytes(b"typed-v7-artifact"),
+        );
+        let receipt = mneme_core::ReproducibilityReceipt {
+            subject_digest: digest.clone(),
+            git_rev: "96f0815".to_owned(),
+            flake_lock_digest: format!("blake3:{}", "bb".repeat(32)),
+            command_spec_digest: format!("blake3:{}", "cc".repeat(32)),
+            seed_class: "deterministic".to_owned(),
+            boundary_conditions: vec!["no-std".to_owned()],
+            outcome: "verified".to_owned(),
+            metrics_digest: format!("blake3:{}", "dd".repeat(32)),
+        };
+
+        let accepted_env = draft_to_envelope(mneme_memory::build_oracle_verdict(
+            mneme_memory::OracleVerdictOptions {
+                record_id: verdict_id,
+                revision_id: verdict_rev1,
+                scope: &scope,
+                oracle_kind: "just-proofs",
+                artifact_digest: &digest,
+                outcome: mneme_core::OracleVerdictOutcome::Verified,
+                hypothesis: mneme_core::Reference::local(
+                    hypothesis,
+                    mneme_core::RecordKind::Entity,
+                ),
+                boundary_conditions: Some("no-std"),
+                artifact_sources: vec![mneme_core::Reference::pinned(
+                    source,
+                    known_src_rev,
+                    mneme_core::RecordKind::SourceRevision,
+                )],
+                receipt: Some(receipt),
+                status: mneme_core::OracleVerdictStatus::Accepted,
+            },
+        ));
+        let bad_pin_env = draft_to_envelope(mneme_memory::build_oracle_verdict(
+            mneme_memory::OracleVerdictOptions {
+                record_id: bad_pin_verdict,
+                revision_id: bad_pin_rev,
+                scope: &scope,
+                oracle_kind: "just-proofs",
+                artifact_digest: &digest,
+                outcome: mneme_core::OracleVerdictOutcome::Falsified,
+                hypothesis: mneme_core::Reference::local(
+                    hypothesis,
+                    mneme_core::RecordKind::Entity,
+                ),
+                boundary_conditions: None,
+                artifact_sources: vec![mneme_core::Reference::pinned(
+                    source,
+                    unknown_src_rev,
+                    mneme_core::RecordKind::SourceRevision,
+                )],
+                receipt: None,
+                status: mneme_core::OracleVerdictStatus::Proposed,
+            },
+        ));
+
+        let mut index = mneme_core::SnapshotIndex::new();
+        assert!(index.insert(
+            source,
+            mneme_core::RecordKind::SourceRevision,
+            known_src_rev
+        ));
+        let live_snapshot = snapshot(
+            vec![
+                record(
+                    mneme_core::RecordKind::Entity,
+                    0x81,
+                    &scope,
+                    entity_payload("hypothesis", "Typed v7 hypothesis".to_owned()),
+                ),
+                record(
+                    mneme_core::RecordKind::SourceRevision,
+                    0x82,
+                    &scope,
+                    mneme_core::Payload::new([]),
+                ),
+                accepted_env.clone(),
+                bad_pin_env,
+            ],
+            index.clone(),
+        );
+        let graph = super::Graph::new(&live_snapshot, &scope, None);
+        let provenance = super::Provenance::new(&live_snapshot, &graph, &scope, Vec::new());
+        let export = graph
+            .export(&provenance, &live_snapshot, &scope, 10)
+            .map_err(|error| error.to_string())?;
+        assert_eq!(export.lines.len(), 1);
+        assert_eq!(export.withheld_count, 1);
+        assert_eq!(export.withheld[0]["bridge"], bad_pin_verdict.to_hex());
+        assert_eq!(
+            export.withheld[0]["reason"],
+            super::UNKNOWN_SOURCE_REVISION_REASON
+        );
+        let tuple: serde_json::Value = serde_json::from_str(&export.lines[0])?;
+        assert_eq!(tuple["label"], "verified");
+        assert_eq!(tuple["verdict"]["id"], verdict_id.to_hex());
+        assert_eq!(tuple["verdict"]["status"], "accepted");
+        assert_eq!(tuple["verdict"]["receipt"]["git_rev"], "96f0815");
+        assert_eq!(
+            tuple["provenance"]["artifact_sources"],
+            serde_json::json!([source.to_hex()])
+        );
+
+        // Retracting via replacement revision withholds even historical exports.
+        let retracted_env = draft_to_envelope(mneme_memory::build_oracle_verdict_revision(
+            &accepted_env,
+            verdict_rev2,
+            mneme_core::OracleVerdictStatus::Retracted,
+        )?);
+        let retracted_snapshot = snapshot(
+            vec![
+                record(
+                    mneme_core::RecordKind::Entity,
+                    0x81,
+                    &scope,
+                    entity_payload("hypothesis", "Typed v7 hypothesis".to_owned()),
+                ),
+                record(
+                    mneme_core::RecordKind::SourceRevision,
+                    0x82,
+                    &scope,
+                    mneme_core::Payload::new([]),
+                ),
+                retracted_env,
+            ],
+            index,
+        );
+        let auth_provenance =
+            super::Provenance::new(&retracted_snapshot, &graph, &scope, Vec::new());
+        let hist_export = graph
+            .export(&auth_provenance, &live_snapshot, &scope, 10)
+            .map_err(|error| error.to_string())?;
+        assert!(hist_export.lines.is_empty());
+        assert_eq!(hist_export.withheld_count, 2);
+        assert_eq!(hist_export.withheld[0]["bridge"], verdict_id.to_hex());
+        assert_eq!(
+            hist_export.withheld[0]["reason"],
+            super::VERDICT_RETRACTED_REASON
         );
         Ok(())
     }

@@ -353,6 +353,7 @@ fn fixture_keys() -> Vec<TupleKey> {
     [
         (1, 0x28, 0x101, "falsified"),
         (2, 0x29, 0x103, "verified"),
+        (2, 0x2e, 0x2e, "verified"),
         (3, 0x2a, 0x104, "inconclusive"),
         (5, 0x2d, 0x105, "falsified"),
     ]
@@ -404,10 +405,21 @@ fn oracle_verdict_export_emits_exact_deterministic_tuples() -> TestResult {
     let (tuples, summary) = export(&root, SCOPE)?;
     assert_eq!(keys(&tuples)?, fixture_keys());
     assert_eq!(summary["schema"], "mneme.oracle-verdict-export.v1");
-    assert_eq!(summary["tuples"], 4);
+    assert_eq!(summary["tuples"], 5);
     assert_eq!(summary["withheld"], serde_json::json!([]));
     assert_eq!(summary["withheldCount"], 0);
     assert_eq!(summary["workspaceRevision"], head(&root)?.as_str());
+    let typed_v7 = &tuples[2];
+    assert_eq!(typed_v7["verdict"]["id"], id(0x2e));
+    assert_eq!(typed_v7["verdict"]["oracle_kind"], "lean-proof");
+    assert_eq!(
+        typed_v7["verdict"]["artifact_digest"],
+        digest("blake3", Unit("b2"))
+    );
+    assert_eq!(typed_v7["verdict"]["status"], "accepted");
+    assert_eq!(typed_v7["bridge"]["id"], id(0x2e));
+    assert_eq!(typed_v7["bridge"]["relation_type"], "verifies");
+    assert_eq!(typed_v7["bridge"]["status"], "accepted");
 
     // `falsified_under(H, C)`: exactly (H1, C30) and (H5, C31).
     let mut falsified_under = Vec::with_capacity(tuples.len());
@@ -528,7 +540,7 @@ fn oracle_verdict_export_emits_exact_deterministic_tuples() -> TestResult {
         "--output",
         text(&file)?,
     ])?;
-    assert_eq!(written["tuples"], 4);
+    assert_eq!(written["tuples"], 5);
     assert_eq!(std::fs::read(&file)?, first_run.stdout);
     let overwrite = run(&[
         "memory",
@@ -1561,7 +1573,7 @@ fn oracle_verdict_export_names_the_bridge_that_closed_a_hypothesis() -> TestResu
     )?;
 
     let (tuples, summary) = export(&root, SCOPE)?;
-    assert_eq!(summary["tuples"], 6);
+    assert_eq!(summary["tuples"], 7);
     let observer = tuples
         .iter()
         .find(|tuple| tuple["bridge"]["id"] == id(0x480))
@@ -1584,7 +1596,7 @@ fn oracle_verdict_export_names_the_bridge_that_closed_a_hypothesis() -> TestResu
         "the closing bridge is not cited"
     );
 
-    // The closing bridge sorts after the inconclusive one: with `--limit 5`
+    // The closing bridge sorts after the inconclusive one: with `--limit 6`
     // the falsifies tuple is not rendered, but its closure evidence remains.
     let limited = succeed(&[
         "memory",
@@ -1593,7 +1605,7 @@ fn oracle_verdict_export_names_the_bridge_that_closed_a_hypothesis() -> TestResu
         "--scope",
         SCOPE,
         "--limit",
-        "5",
+        "6",
     ])?;
     let summary: serde_json::Value = serde_json::from_slice(&limited.stderr)?;
     assert_eq!(summary["truncated"], true);
@@ -1601,7 +1613,7 @@ fn oracle_verdict_export_names_the_bridge_that_closed_a_hypothesis() -> TestResu
         .lines()
         .map(serde_json::from_str)
         .collect::<Result<Vec<serde_json::Value>, _>>()?;
-    assert_eq!(tuples.len(), 5);
+    assert_eq!(tuples.len(), 6);
     assert!(
         tuples
             .iter()
@@ -1618,5 +1630,671 @@ fn oracle_verdict_export_names_the_bridge_that_closed_a_hypothesis() -> TestResu
         id(0x481),
         "closure evidence for a truncated bridge was retained"
     );
+    Ok(())
+}
+
+fn store_config() -> mneme_store::WorkspaceConfig {
+    mneme_store::WorkspaceConfig::new(
+        Box::new(mneme_store::SystemClock),
+        Box::new(mneme_store::NoFaults),
+    )
+}
+
+fn record_id(number: u128) -> mneme_core::RecordId {
+    mneme_core::RecordId::from_bytes(number.to_be_bytes())
+}
+
+fn revision_id(number: u128) -> mneme_core::RevisionId {
+    mneme_core::RevisionId::from_bytes(number.to_be_bytes())
+}
+
+fn entity_draft(
+    number: u128,
+    scope: &mneme_core::ScopeId,
+    entity_type: &str,
+    label: Label<'_>,
+) -> mneme_store::RecordDraft {
+    mneme_store::RecordDraft {
+        schema_version: 1,
+        kind: mneme_core::RecordKind::Entity,
+        record_id: record_id(number),
+        revision_id: revision_id(number | 0xe000_0000),
+        predecessor: None,
+        scope: scope.clone(),
+        payload: mneme_core::Payload::new([
+            (
+                mneme_core::Symbol::from("entity-type"),
+                mneme_core::Value::symbol(entity_type),
+            ),
+            (
+                mneme_core::Symbol::from("label"),
+                mneme_core::Value::string(label.0),
+            ),
+            (
+                mneme_core::Symbol::from("properties"),
+                mneme_core::Value::dictionary([]),
+            ),
+        ]),
+    }
+}
+
+fn relation_draft(
+    number: u128,
+    scope: &mneme_core::ScopeId,
+    relation_type: &str,
+    from: mneme_core::Reference,
+    to: mneme_core::Reference,
+) -> mneme_store::RecordDraft {
+    mneme_store::RecordDraft {
+        schema_version: 1,
+        kind: mneme_core::RecordKind::Relation,
+        record_id: record_id(number),
+        revision_id: revision_id(number | 0xe000_0000),
+        predecessor: None,
+        scope: scope.clone(),
+        payload: mneme_core::Payload::new([
+            (
+                mneme_core::Symbol::from("relation-type"),
+                mneme_core::Value::symbol(relation_type),
+            ),
+            (mneme_core::Symbol::from("from"), from.to_value()),
+            (mneme_core::Symbol::from("to"), to.to_value()),
+            (
+                mneme_core::Symbol::from("properties"),
+                mneme_core::Value::symbol_dictionary([(
+                    mneme_core::Symbol::from("status"),
+                    mneme_core::Value::symbol("accepted"),
+                )]),
+            ),
+        ]),
+    }
+}
+
+fn query_rows(
+    root: &std::path::Path,
+    scope: &str,
+    relation: &str,
+) -> Result<Vec<Vec<String>>, Box<dyn std::error::Error>> {
+    let rules = repository().join("examples/oracle-verdict-rules.json");
+    let result = report(&[
+        "memory",
+        "query",
+        text(root)?,
+        "--scope",
+        scope,
+        "--rules",
+        text(&rules)?,
+        "--relation",
+        relation,
+    ])?;
+    assert_eq!(result["status"], "complete", "{result}");
+    assert_eq!(result["exhaustive"], true, "{result}");
+    let mut rows = result["rows"]
+        .as_array()
+        .ok_or_else(|| invalid("query rows"))?
+        .iter()
+        .map(|row| -> Result<Vec<String>, Box<dyn std::error::Error>> {
+            row["values"]
+                .as_array()
+                .ok_or_else(|| invalid("row values"))?
+                .iter()
+                .map(|value| -> Result<String, Box<dyn std::error::Error>> {
+                    value["v"]
+                        .as_str()
+                        .or_else(|| value["fields"][0]["v"].as_str())
+                        .map(str::to_owned)
+                        .ok_or_else(|| invalid("row term").into())
+                })
+                .collect()
+        })
+        .collect::<Result<Vec<_>, _>>()?;
+    rows.sort();
+    Ok(rows)
+}
+
+fn sample_receipt(
+    digest: &str,
+    outcome: &str,
+    git_rev: &str,
+) -> mneme_core::ReproducibilityReceipt {
+    mneme_core::ReproducibilityReceipt {
+        subject_digest: digest.to_owned(),
+        git_rev: git_rev.to_owned(),
+        flake_lock_digest: format!("blake3:{}", "bb".repeat(32)),
+        command_spec_digest: format!("blake3:{}", "cc".repeat(32)),
+        seed_class: "deterministic".to_owned(),
+        boundary_conditions: vec!["context length >= 1M tokens".to_owned()],
+        outcome: outcome.to_owned(),
+        metrics_digest: format!("blake3:{}", "dd".repeat(32)),
+    }
+}
+
+/// First-class schema v7 `oracle-verdict` records built via
+/// `mneme_memory::build_oracle_verdict` export cleanly via
+/// `mneme memory export-oracle-verdicts` and project directly into Datalog
+/// `verdict/6`, `falsified_under`, `open_hypothesis`, and
+/// `unblocked_retest_candidate` with zero legacy bridge relations.
+#[test]
+fn typed_v7_oracle_verdict_exports_and_projects_to_datalog_verdict_6() -> TestResult {
+    let temp = tempfile::tempdir()?;
+    let root = temp.path().join("workspace");
+    let scope = mneme_core::ScopeId::new(mneme_core::ScopeClass::Project, "v7-lab")?;
+    let scope_text = scope.to_string();
+    let mut ws = mneme_store::Workspace::create(&root, store_config())?;
+
+    let src_bytes = b"counterexample trace for sparse attention >= 1M tokens\n";
+    let (src_draft, src_blob) = mneme_memory::build_source(
+        record_id(0x70),
+        revision_id(0xe000_0070),
+        &scope,
+        mneme_memory::SourceOptions {
+            media_type: "text/plain",
+            bytes: src_bytes,
+            entity: Some(record_id(1)),
+            path_hint: Some("artifacts/counterexample.txt"),
+        },
+    )?;
+    let falsified_digest =
+        mneme_core::format_artifact_digest(mneme_core::ContentDigest::of_source_bytes(src_bytes));
+    let verified_digest = digest("blake3", Unit("22"));
+    let inconclusive_digest = digest("sha256", Unit("33"));
+
+    let v1 = mneme_memory::build_oracle_verdict(mneme_memory::OracleVerdictOptions {
+        record_id: record_id(0x81),
+        revision_id: revision_id(0xe000_0081),
+        scope: &scope,
+        oracle_kind: "counterexample-search",
+        artifact_digest: &falsified_digest,
+        outcome: mneme_core::OracleVerdictOutcome::Falsified,
+        hypothesis: mneme_core::Reference::local(record_id(1), mneme_core::RecordKind::Entity),
+        boundary_conditions: Some("context length >= 1M tokens"),
+        artifact_sources: vec![mneme_core::Reference::pinned(
+            record_id(0x70),
+            revision_id(0xe000_0070),
+            mneme_core::RecordKind::SourceRevision,
+        )],
+        receipt: Some(sample_receipt(&falsified_digest, "falsified", "rev-v7-a")),
+        status: mneme_core::OracleVerdictStatus::Accepted,
+    });
+    let v2 = mneme_memory::build_oracle_verdict(mneme_memory::OracleVerdictOptions {
+        record_id: record_id(0x82),
+        revision_id: revision_id(0xe000_0082),
+        scope: &scope,
+        oracle_kind: "lean-proof",
+        artifact_digest: &verified_digest,
+        outcome: mneme_core::OracleVerdictOutcome::Verified,
+        hypothesis: mneme_core::Reference::local(record_id(2), mneme_core::RecordKind::Entity),
+        boundary_conditions: Some("bounded depth"),
+        artifact_sources: Vec::new(),
+        receipt: Some(sample_receipt(&verified_digest, "verified", "rev-v7-b")),
+        status: mneme_core::OracleVerdictStatus::Accepted,
+    });
+    let v3 = mneme_memory::build_oracle_verdict(mneme_memory::OracleVerdictOptions {
+        record_id: record_id(0x83),
+        revision_id: revision_id(0xe000_0083),
+        scope: &scope,
+        oracle_kind: "lockbox-metric",
+        artifact_digest: &inconclusive_digest,
+        outcome: mneme_core::OracleVerdictOutcome::Inconclusive,
+        hypothesis: mneme_core::Reference::local(record_id(3), mneme_core::RecordKind::Entity),
+        boundary_conditions: Some("single seed"),
+        artifact_sources: Vec::new(),
+        receipt: None,
+        status: mneme_core::OracleVerdictStatus::Proposed,
+    });
+
+    let base = ws.current_revision()?;
+    let _ = ws.commit(mneme_store::CommitCommand {
+        base,
+        actor: "v7-author".to_owned(),
+        scope: scope.clone(),
+        idempotency_key: "v7-seed".to_owned(),
+        records: vec![
+            entity_draft(1, &scope, "hypothesis", Label("H1 sparse attention")),
+            entity_draft(2, &scope, "hypothesis", Label("H2 rotary scaling")),
+            entity_draft(3, &scope, "hypothesis", Label("H3 cache eviction")),
+            entity_draft(4, &scope, "hypothesis", Label("H4 untested claim")),
+            entity_draft(0x10, &scope, "blocker", Label("Needs 1 TB RAM")),
+            entity_draft(0x20, &scope, "unblocker", Label("Streaming oracle")),
+            entity_draft(
+                0x30,
+                &scope,
+                "context",
+                Label("context length >= 1M tokens"),
+            ),
+            src_draft,
+            v1,
+            v2,
+            v3,
+            relation_draft(
+                0x101,
+                &scope,
+                "boundary_condition",
+                mneme_core::Reference::local(
+                    record_id(0x81),
+                    mneme_core::RecordKind::OracleVerdict,
+                ),
+                mneme_core::Reference::local(record_id(0x30), mneme_core::RecordKind::Entity),
+            ),
+            relation_draft(
+                0x102,
+                &scope,
+                "denied_because",
+                mneme_core::Reference::local(record_id(1), mneme_core::RecordKind::Entity),
+                mneme_core::Reference::local(record_id(0x10), mneme_core::RecordKind::Entity),
+            ),
+            relation_draft(
+                0x103,
+                &scope,
+                "mitigates",
+                mneme_core::Reference::local(record_id(0x20), mneme_core::RecordKind::Entity),
+                mneme_core::Reference::local(record_id(0x10), mneme_core::RecordKind::Entity),
+            ),
+        ],
+        source_blobs: vec![src_blob],
+        publications: Vec::new(),
+        import_candidates: Vec::new(),
+        retention: None,
+    })?;
+    drop(ws);
+
+    // 1. Export JSONL directly from schema v7 OracleVerdict records.
+    let (tuples, summary) = export(&root, &scope_text)?;
+    assert_eq!(summary["tuples"], 3);
+    assert_eq!(summary["withheldCount"], 0);
+    assert_eq!(
+        keys(&tuples)?,
+        vec![
+            (id(1), id(0x81), id(0x81), "falsified".to_owned()),
+            (id(2), id(0x82), id(0x82), "verified".to_owned()),
+            (id(3), id(0x83), id(0x83), "inconclusive".to_owned()),
+        ]
+    );
+    assert_eq!(tuples[0]["verdict"]["status"], "accepted");
+    assert_eq!(tuples[0]["verdict"]["receipt"]["git_rev"], "rev-v7-a");
+    assert_eq!(
+        tuples[0]["provenance"]["artifact_sources"],
+        serde_json::json!([id(0x70)])
+    );
+    assert_eq!(
+        ids(&tuples[0]["derived"]["falsified_under"])?,
+        vec![id(0x30)]
+    );
+    assert_eq!(tuples[0]["derived"]["open_hypothesis"], false);
+    assert_eq!(tuples[2]["verdict"]["status"], "proposed");
+    assert_eq!(tuples[2]["derived"]["open_hypothesis"], true);
+
+    // 2. Datalog verdict/6 and derived oracle-verdict rules work purely on v7 records.
+    let verdict_rows = query_rows(&root, &scope_text, "verdict")?;
+    assert_eq!(
+        verdict_rows,
+        vec![
+            vec![
+                id(0x81),
+                id(1),
+                "falsified".to_owned(),
+                falsified_digest,
+                format!("blake3:{}", "bb".repeat(32)),
+                "rev-v7-a".to_owned(),
+            ],
+            vec![
+                id(0x82),
+                id(2),
+                "verified".to_owned(),
+                verified_digest,
+                format!("blake3:{}", "bb".repeat(32)),
+                "rev-v7-b".to_owned(),
+            ],
+            vec![
+                id(0x83),
+                id(3),
+                "inconclusive".to_owned(),
+                inconclusive_digest,
+                String::new(),
+                String::new(),
+            ],
+        ]
+    );
+    assert_eq!(
+        query_rows(&root, &scope_text, "falsified_under")?,
+        vec![vec![id(1), id(0x30)]]
+    );
+    assert_eq!(
+        query_rows(&root, &scope_text, "open_hypothesis")?,
+        vec![
+            vec![id(3), "H3 cache eviction".to_owned()],
+            vec![id(4), "H4 untested claim".to_owned()],
+        ]
+    );
+    assert_eq!(
+        query_rows(&root, &scope_text, "unblocked_retest_candidate")?,
+        vec![vec![id(1), id(0x10), id(0x20)]]
+    );
+    Ok(())
+}
+
+/// Retracting, rejecting, or superseding a schema v7 `oracle-verdict` via
+/// replacement revision excludes it from Datalog `verdict/6`, re-opens its
+/// hypothesis, and withholds it from `export-oracle-verdicts` (even at an
+/// earlier `--revision`).
+#[test]
+fn typed_v7_oracle_verdict_retraction_and_suppression_exclude_from_export_and_datalog() -> TestResult
+{
+    let temp = tempfile::tempdir()?;
+    let root = temp.path().join("workspace");
+    let scope = mneme_core::ScopeId::new(mneme_core::ScopeClass::Project, "v7-retract")?;
+    let scope_text = scope.to_string();
+    let mut ws = mneme_store::Workspace::create(&root, store_config())?;
+
+    let d1 = digest("blake3", Unit("a1"));
+    let d2 = digest("blake3", Unit("a2"));
+    let d3 = digest("blake3", Unit("a3"));
+    let base1 = ws.current_revision()?;
+    let _ = ws.commit(mneme_store::CommitCommand {
+        base: base1,
+        actor: "v7-author".to_owned(),
+        scope: scope.clone(),
+        idempotency_key: "v7-retract-seed".to_owned(),
+        records: vec![
+            entity_draft(1, &scope, "hypothesis", Label("H1 retractable")),
+            mneme_memory::build_oracle_verdict(mneme_memory::OracleVerdictOptions {
+                record_id: record_id(0x91),
+                revision_id: revision_id(0xe000_0091),
+                scope: &scope,
+                oracle_kind: "lean-proof",
+                artifact_digest: &d1,
+                outcome: mneme_core::OracleVerdictOutcome::Verified,
+                hypothesis: mneme_core::Reference::local(
+                    record_id(1),
+                    mneme_core::RecordKind::Entity,
+                ),
+                boundary_conditions: None,
+                artifact_sources: Vec::new(),
+                receipt: None,
+                status: mneme_core::OracleVerdictStatus::Accepted,
+            }),
+            mneme_memory::build_oracle_verdict(mneme_memory::OracleVerdictOptions {
+                record_id: record_id(0x92),
+                revision_id: revision_id(0xe000_0092),
+                scope: &scope,
+                oracle_kind: "lockbox-metric",
+                artifact_digest: &d2,
+                outcome: mneme_core::OracleVerdictOutcome::Inconclusive,
+                hypothesis: mneme_core::Reference::local(
+                    record_id(1),
+                    mneme_core::RecordKind::Entity,
+                ),
+                boundary_conditions: None,
+                artifact_sources: Vec::new(),
+                receipt: None,
+                status: mneme_core::OracleVerdictStatus::Proposed,
+            }),
+            mneme_memory::build_oracle_verdict(mneme_memory::OracleVerdictOptions {
+                record_id: record_id(0x93),
+                revision_id: revision_id(0xe000_0093),
+                scope: &scope,
+                oracle_kind: "counterexample-search",
+                artifact_digest: &d3,
+                outcome: mneme_core::OracleVerdictOutcome::Falsified,
+                hypothesis: mneme_core::Reference::local(
+                    record_id(1),
+                    mneme_core::RecordKind::Entity,
+                ),
+                boundary_conditions: None,
+                artifact_sources: Vec::new(),
+                receipt: None,
+                status: mneme_core::OracleVerdictStatus::Rejected,
+            }),
+        ],
+        source_blobs: Vec::new(),
+        publications: Vec::new(),
+        import_candidates: Vec::new(),
+        retention: None,
+    })?;
+    let before_retract = ws.current_revision()?.to_hex();
+    let snap = ws.snapshot()?;
+    let prev_v1 = snap
+        .records
+        .iter()
+        .find(|r| r.record_id == record_id(0x91))
+        .ok_or_else(|| invalid("missing v1"))?
+        .clone();
+    drop(ws);
+
+    // Before retraction: H1 is closed by accepted v1; rejected v3 is withheld.
+    assert!(query_rows(&root, &scope_text, "open_hypothesis")?.is_empty());
+    let (tuples_before, summary_before) = export(&root, &scope_text)?;
+    assert_eq!(summary_before["tuples"], 2);
+    assert_eq!(summary_before["withheldCount"], 1);
+    assert_eq!(
+        withheld(&summary_before, &id(0x93))?["reason"],
+        "verdict was rejected"
+    );
+    let obs_before = tuples_before
+        .iter()
+        .find(|t| t["verdict"]["id"] == id(0x92))
+        .ok_or_else(|| invalid("observer before"))?;
+    assert_eq!(obs_before["derived"]["open_hypothesis"], false);
+
+    // Retract v1 via replacement revision.
+    let mut ws = mneme_store::Workspace::open(&root, store_config())?;
+    let retracted = mneme_memory::build_oracle_verdict_revision(
+        &prev_v1,
+        revision_id(0xf000_0091),
+        mneme_core::OracleVerdictStatus::Retracted,
+    )?;
+    let base2 = ws.current_revision()?;
+    let _ = ws.commit(mneme_store::CommitCommand {
+        base: base2,
+        actor: "v7-author".to_owned(),
+        scope,
+        idempotency_key: "v7-retract-v1".to_owned(),
+        records: vec![retracted],
+        source_blobs: Vec::new(),
+        publications: Vec::new(),
+        import_candidates: Vec::new(),
+        retention: None,
+    })?;
+    drop(ws);
+
+    // After retraction: v1 disappears from verdict/6 and H1 re-opens.
+    let verdict_rows = query_rows(&root, &scope_text, "verdict")?;
+    assert_eq!(verdict_rows.len(), 1);
+    assert_eq!(verdict_rows[0][0], id(0x92));
+    assert_eq!(
+        query_rows(&root, &scope_text, "open_hypothesis")?,
+        vec![vec![id(1), "H1 retractable".to_owned()]]
+    );
+
+    // Both HEAD and historical `--revision` withhold the retracted verdict.
+    for extra in [vec![], vec!["--revision", before_retract.as_str()]] {
+        let mut cmd = vec![
+            "memory",
+            "export-oracle-verdicts",
+            text(&root)?,
+            "--scope",
+            scope_text.as_str(),
+        ];
+        cmd.extend(extra);
+        let output = succeed(&cmd)?;
+        let tuples = String::from_utf8(output.stdout)?
+            .lines()
+            .map(serde_json::from_str)
+            .collect::<Result<Vec<serde_json::Value>, _>>()?;
+        let summary: serde_json::Value = serde_json::from_slice(&output.stderr)?;
+        assert_eq!(
+            keys(&tuples)?,
+            vec![(id(1), id(0x92), id(0x92), "inconclusive".to_owned())]
+        );
+        assert_eq!(tuples[0]["derived"]["open_hypothesis"], true);
+        assert_eq!(summary["withheldCount"], 2);
+        assert_eq!(
+            withheld(&summary, &id(0x91))?["reason"],
+            "verdict was retracted"
+        );
+        assert_eq!(
+            withheld(&summary, &id(0x93))?["reason"],
+            "verdict was rejected"
+        );
+    }
+    Ok(())
+}
+
+/// Forgetting a `SourceRevision` cited in a schema v7 `oracle-verdict`'s
+/// `artifact-sources` propagates `Forget` to the dependent `OracleVerdict`,
+/// removing it from Datalog `verdict/6`, re-opening its hypothesis, and
+/// excluding/withholding it from both HEAD and historical `--revision`/`--as-of`
+/// exports.
+#[test]
+fn typed_v7_oracle_verdict_forget_propagation_erases_verdict_from_export_and_datalog() -> TestResult
+{
+    let temp = tempfile::tempdir()?;
+    let root = temp.path().join("workspace");
+    let scope = mneme_core::ScopeId::new(mneme_core::ScopeClass::Project, "v7-forget")?;
+    let scope_text = scope.to_string();
+    let mut ws = mneme_store::Workspace::create(&root, store_config())?;
+
+    let src_bytes = b"ephemeral proof log for forget propagation test\n";
+    let (src_draft, src_blob) = mneme_memory::build_source(
+        record_id(0x75),
+        revision_id(0xe000_0075),
+        &scope,
+        mneme_memory::SourceOptions {
+            media_type: "text/plain",
+            bytes: src_bytes,
+            entity: Some(record_id(1)),
+            path_hint: Some("artifacts/proof.log"),
+        },
+    )?;
+    let cited_digest =
+        mneme_core::format_artifact_digest(mneme_core::ContentDigest::of_source_bytes(src_bytes));
+    let obs_digest = digest("blake3", Unit("77"));
+
+    let base = ws.current_revision()?;
+    let _ = ws.commit(mneme_store::CommitCommand {
+        base,
+        actor: "v7-author".to_owned(),
+        scope: scope.clone(),
+        idempotency_key: "v7-forget-seed".to_owned(),
+        records: vec![
+            entity_draft(1, &scope, "hypothesis", Label("H1 forgettable")),
+            src_draft,
+            mneme_memory::build_oracle_verdict(mneme_memory::OracleVerdictOptions {
+                record_id: record_id(0xa1),
+                revision_id: revision_id(0xe000_00a1),
+                scope: &scope,
+                oracle_kind: "counterexample-search",
+                artifact_digest: &cited_digest,
+                outcome: mneme_core::OracleVerdictOutcome::Falsified,
+                hypothesis: mneme_core::Reference::local(
+                    record_id(1),
+                    mneme_core::RecordKind::Entity,
+                ),
+                boundary_conditions: Some("single gpu"),
+                artifact_sources: vec![mneme_core::Reference::pinned(
+                    record_id(0x75),
+                    revision_id(0xe000_0075),
+                    mneme_core::RecordKind::SourceRevision,
+                )],
+                receipt: None,
+                status: mneme_core::OracleVerdictStatus::Accepted,
+            }),
+            mneme_memory::build_oracle_verdict(mneme_memory::OracleVerdictOptions {
+                record_id: record_id(0xa2),
+                revision_id: revision_id(0xe000_00a2),
+                scope: &scope,
+                oracle_kind: "lockbox-metric",
+                artifact_digest: &obs_digest,
+                outcome: mneme_core::OracleVerdictOutcome::Inconclusive,
+                hypothesis: mneme_core::Reference::local(
+                    record_id(1),
+                    mneme_core::RecordKind::Entity,
+                ),
+                boundary_conditions: None,
+                artifact_sources: Vec::new(),
+                receipt: None,
+                status: mneme_core::OracleVerdictStatus::Proposed,
+            }),
+        ],
+        source_blobs: vec![src_blob],
+        publications: Vec::new(),
+        import_candidates: Vec::new(),
+        retention: None,
+    })?;
+    let pre_forget = ws.current_revision()?.to_hex();
+    drop(ws);
+    let as_of = latest_recorded_at(&root)?;
+
+    // Before forget: both verdicts project and export; H1 is closed by 0xa1.
+    assert_eq!(query_rows(&root, &scope_text, "verdict")?.len(), 2);
+    assert!(query_rows(&root, &scope_text, "open_hypothesis")?.is_empty());
+
+    // Forget the cited SourceRevision -> retention propagates Forget to 0xa1.
+    let forgotten = report(&[
+        "memory",
+        "retain",
+        text(&root)?,
+        "forget",
+        "--scope",
+        &scope_text,
+        "--actor",
+        "v7-author",
+        "--idempotency-key",
+        "forget-v7-source",
+        "--source",
+        &id(0x75),
+    ])?;
+    assert_eq!(forgotten["operationKind"], "forget");
+
+    // After forget: Datalog drops 0xa1 and H1 re-opens.
+    let verdict_rows = query_rows(&root, &scope_text, "verdict")?;
+    assert_eq!(verdict_rows.len(), 1);
+    assert_eq!(verdict_rows[0][0], id(0xa2));
+    assert_eq!(
+        query_rows(&root, &scope_text, "open_hypothesis")?,
+        vec![vec![id(1), "H1 forgettable".to_owned()]]
+    );
+
+    // HEAD export omits the forgotten verdict completely and marks H1 open.
+    let (head_tuples, head_summary) = export(&root, &scope_text)?;
+    assert_eq!(head_summary["eligibilityGeneration"], 2);
+    assert_eq!(
+        keys(&head_tuples)?,
+        vec![(id(1), id(0xa2), id(0xa2), "inconclusive".to_owned())]
+    );
+    assert_eq!(head_tuples[0]["derived"]["open_hypothesis"], true);
+
+    // Historical `--revision` and `--as-of` exports withhold 0xa1 as forgotten.
+    for extra in [
+        vec!["--revision", pre_forget.as_str()],
+        vec!["--as-of", as_of.as_str()],
+    ] {
+        let mut cmd = vec![
+            "memory",
+            "export-oracle-verdicts",
+            text(&root)?,
+            "--scope",
+            scope_text.as_str(),
+        ];
+        cmd.extend(extra);
+        let output = succeed(&cmd)?;
+        let tuples = String::from_utf8(output.stdout)?
+            .lines()
+            .map(serde_json::from_str)
+            .collect::<Result<Vec<serde_json::Value>, _>>()?;
+        let summary: serde_json::Value = serde_json::from_slice(&output.stderr)?;
+        assert_eq!(summary["eligibilityGeneration"], 2);
+        assert_eq!(
+            keys(&tuples)?,
+            vec![(id(1), id(0xa2), id(0xa2), "inconclusive".to_owned())]
+        );
+        assert_eq!(tuples[0]["derived"]["open_hypothesis"], true);
+        if summary["withheldCount"] != 0 {
+            assert_eq!(
+                withheld(&summary, &id(0xa1))?["reason"],
+                "verdict was forgotten by retention"
+            );
+        }
+    }
     Ok(())
 }
