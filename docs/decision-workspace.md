@@ -108,3 +108,86 @@ A citation request is refused while the selection holds unsaved text, and the
 refusal is shown on the note's research toolbar. No model or OCR runtime is
 involved. The original historical benchmark result behind the report pilot was
 not recovered, so the pilot stays an inconclusive measurement.
+
+## Provenance bindings to live code and receipts
+
+Tracks [issue #77](https://github.com/OnixResearch/mneme/issues/77), extending
+the engineering-decision workspace (`#20`) and versioned project direction
+context (`#21`).
+
+- **Related work (Aware):** Aware's local material-graph and live-artifact
+  binding pattern (Rima Cao, 2026-10-30,
+  [https://x.com/rrrima_/status/2116024387694702850](https://x.com/rrrima_/status/2116024387694702850))
+  links claims and figures in research notes directly to live analysis code and
+  outputs. External author claims are recorded as unverified related work;
+  Mneme implements its own read-only, content-addressed verification contract.
+
+### Binding manifest schema (`mneme.provenance-binding.v1`)
+
+Decision notes, figures, claims, and result tables bind to indexed repository
+code (`mneme code index`) and typed `ReproducibilityReceipt` episodes
+(`mneme code ingest-oracle`) via a bounded JSON manifest:
+
+```json
+{
+  "schema": "mneme.provenance-binding.v1",
+  "noteId": "<optional 32-hex RecordId of the decision note>",
+  "notePath": "docs/decision-workspace.md",
+  "bindings": [
+    {
+      "id": "fig-join-plan-speedup",
+      "kind": "figure",
+      "anchor": "mneme-passage:... or #section-anchor",
+      "code": {
+        "repo": "mneme-core",
+        "path": "crates/mneme-datalog/src/freejoin.rs",
+        "symbol": "WeightedJoinPlan",
+        "symbolKind": "struct",
+        "expectedGitRev": "<pinned commit SHA>",
+        "expectedContentDigest": "<pinned BLAKE3 source digest hex>"
+      },
+      "receipt": {
+        "episodeId": "<optional 32-hex Episode RecordId>",
+        "tool": "cargo-test",
+        "target": "crates/mneme-datalog/src/freejoin.rs",
+        "expectedReceiptDigest": "<pinned ReproducibilityReceipt::digest() hex>",
+        "expectedSubjectDigest": "<pinned subject digest>",
+        "expectedGitRev": "<pinned commit SHA>",
+        "expectedFlakeLockDigest": "<pinned flake.lock digest>",
+        "expectedOutcome": "passed"
+      }
+    }
+  ]
+}
+```
+
+### Read-only freshness verification
+
+```sh
+mneme code verify-bindings VAULT_ROOT BINDINGS.json \
+  --scope project:cedar \
+  --code-scope project:code \
+  --repo-root /path/to/live/checkout \
+  --strict
+```
+
+`mneme code verify-bindings` opens the workspace strictly read-only
+(`Workspace::open_read_only`) and emits a deterministic
+`mneme.provenance-binding-verification.v1` JSON report classifying every
+binding as `intact`, `stale`, or `missing`:
+
+- **Code checks:** verifies that the referenced repo/file/symbol entity exists
+  in `--code-scope` and matches `expectedGitRev` and `expectedContentDigest`.
+  When `--repo-root` is supplied, also compares live `git rev-parse HEAD` and
+  live file BLAKE3 bytes (`ContentDigest::of_source_bytes`) without writing to
+  either the repo or the vault.
+- **Receipt checks:** resolves the referenced `Episode`'s typed
+  `ReproducibilityReceipt` (`reproducibility-receipt` / `oracle-verdict`) and
+  verifies `receiptDigest`, `subjectDigest`, `gitRev`, `flakeLockDigest`, and
+  `outcome`.
+- **Cross-binding staleness:** if both `code` and `receipt` are bound and the
+  observed code `git-rev` advances past `receipt.git_rev`, the verifier emits
+  `receipt_code_rev_mismatch` (`stale`) even before the manifest pins are
+  manually updated.
+- With `--strict`, the command exits with status `1` if any binding is `stale`
+  or `missing`, making it safe to wire into CI or pre-review checks.

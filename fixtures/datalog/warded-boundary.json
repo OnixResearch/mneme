@@ -1,0 +1,104 @@
+{
+  "schema": "mneme.warded-boundary-fixture.v1",
+  "reference": "arXiv:1807.08709",
+  "description": "Executable boundary cases separating mneme-datalog safe ontology rules, Warded Datalog+- existential rules (PTIME data complexity), and non-warded existential joins.",
+  "cases": [
+    {
+      "id": "safe-subclass-subproperty-inverse-transitive",
+      "expectedClass": "mneme_datalog_safe",
+      "expectedMnemeValidateOk": true,
+      "rationale": "Positive recursion over finite base extents (subclass closure, subproperty closure, inverse relation, transitive closure) binds every head variable in the positive body.",
+      "basePredicates": {
+        "entity": 3,
+        "relation": 3
+      },
+      "rules": [
+        {
+          "id": "seed_class",
+          "head": { "predicate": "cls", "terms": [{ "var": "E" }, { "var": "C" }] },
+          "body": [{ "predicate": "entity", "terms": [{ "var": "E" }, { "var": "C" }, { "var": "L" }] }]
+        },
+        {
+          "id": "subclass_step",
+          "head": { "predicate": "cls", "terms": [{ "var": "E" }, { "sym": "continuant" }] },
+          "body": [{ "predicate": "cls", "terms": [{ "var": "E" }, { "sym": "artifact" }] }]
+        },
+        {
+          "id": "subproperty_step",
+          "head": { "predicate": "dep", "terms": [{ "var": "X" }, { "var": "Y" }] },
+          "body": [{ "predicate": "relation", "terms": [{ "sym": "direct_depends_on" }, { "var": "X" }, { "var": "Y" }] }]
+        },
+        {
+          "id": "transitive_dep",
+          "head": { "predicate": "dep", "terms": [{ "var": "X" }, { "var": "Z" }] },
+          "body": [
+            { "predicate": "dep", "terms": [{ "var": "X" }, { "var": "Y" }] },
+            { "predicate": "dep", "terms": [{ "var": "Y" }, { "var": "Z" }] }
+          ]
+        },
+        {
+          "id": "inverse_dep",
+          "head": { "predicate": "required_by", "terms": [{ "var": "Y" }, { "var": "X" }] },
+          "body": [{ "predicate": "dep", "terms": [{ "var": "X" }, { "var": "Y" }] }]
+        }
+      ]
+    },
+    {
+      "id": "warded-existential-witness",
+      "expectedClass": "warded_existential",
+      "expectedMnemeValidateOk": false,
+      "expectedDiagnosticCode": "unsafe-head-variable",
+      "rationale": "Existential witness Y in works_for(X, Y) makes works_for[1] affected; propagating Y through a single ward atom works_for(X, Y) joined with entity(X, ...) on harmless variable X stays Warded Datalog+- (PTIME), but mneme-datalog rejects unbound head variable Y.",
+      "basePredicates": {
+        "entity": 3,
+        "relation": 3
+      },
+      "rules": [
+        {
+          "id": "existential_department_witness",
+          "head": { "predicate": "works_for", "terms": [{ "var": "X" }, { "var": "Y" }] },
+          "body": [{ "predicate": "entity", "terms": [{ "var": "X" }, { "sym": "employee" }, { "var": "L" }] }]
+        },
+        {
+          "id": "warded_null_propagation",
+          "head": { "predicate": "department_member", "terms": [{ "var": "Y" }, { "var": "L" }] },
+          "body": [
+            { "predicate": "works_for", "terms": [{ "var": "X" }, { "var": "Y" }] },
+            { "predicate": "entity", "terms": [{ "var": "X" }, { "sym": "employee" }, { "var": "L" }] }
+          ]
+        }
+      ]
+    },
+    {
+      "id": "non-warded-dangerous-join",
+      "expectedClass": "non_warded",
+      "expectedMnemeValidateOk": false,
+      "expectedDiagnosticCode": "unsafe-head-variable",
+      "rationale": "Joining two atoms on affected variable Z (works_for(X, Z) and managed_by(Z, W) where Z and W are both affected and W is dangerous in the head) violates wardedness because the ward shares affected variable Z with another body atom.",
+      "basePredicates": {
+        "entity": 3,
+        "relation": 3
+      },
+      "rules": [
+        {
+          "id": "existential_works_for",
+          "head": { "predicate": "works_for", "terms": [{ "var": "X" }, { "var": "Z" }] },
+          "body": [{ "predicate": "entity", "terms": [{ "var": "X" }, { "sym": "employee" }, { "var": "L" }] }]
+        },
+        {
+          "id": "existential_managed_by",
+          "head": { "predicate": "managed_by", "terms": [{ "var": "Z" }, { "var": "W" }] },
+          "body": [{ "predicate": "works_for", "terms": [{ "var": "X" }, { "var": "Z" }] }]
+        },
+        {
+          "id": "non_warded_chain",
+          "head": { "predicate": "escalation_chain", "terms": [{ "var": "X" }, { "var": "W" }] },
+          "body": [
+            { "predicate": "works_for", "terms": [{ "var": "X" }, { "var": "Z" }] },
+            { "predicate": "managed_by", "terms": [{ "var": "Z" }, { "var": "W" }] }
+          ]
+        }
+      ]
+    }
+  ]
+}

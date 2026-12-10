@@ -30,6 +30,8 @@ pub(crate) enum Command {
     Coverage(CoverageArgs),
     /// Compute a deterministic, domain-separated BLAKE3 Asset Graph deduplication key.
     AssetKey(AssetKeyArgs),
+    /// Compile OWL-EL axioms into `mneme-datalog` SHACL validation shapes (`#79`), optionally checking one vault read-only.
+    CompileOntology(CompileOntologyArgs),
 }
 
 /// CLI arguments for `mneme datalog coverage`.
@@ -99,11 +101,43 @@ pub(crate) struct AssetKeyArgs {
     json: bool,
 }
 
+/// CLI arguments for `mneme datalog compile-ontology`.
+#[derive(clap::Args)]
+pub(crate) struct CompileOntologyArgs {
+    /// Path to an OWL-EL ontology axiom JSON document (`mneme.owl-el-ontology.v1`).
+    input: std::path::PathBuf,
+    /// Optional output path for the compiled tagged-JSON `RuleBundle` (omitted prints to stdout).
+    #[arg(long)]
+    out: Option<std::path::PathBuf>,
+    /// Optional workspace root to validate read-only using the compiled shapes.
+    #[arg(long, requires = "scope")]
+    vault: Option<std::path::PathBuf>,
+    /// Target workspace scope (`<class>:<local>`) when `--vault` is supplied.
+    #[arg(long, requires = "vault")]
+    scope: Option<String>,
+    /// Optional pinned workspace revision hex when `--vault` is supplied.
+    #[arg(long = "at-revision", requires = "vault")]
+    at_revision: Option<String>,
+    /// Maximum Datalog evaluation work units when `--vault` is supplied (`1..=10_000_000`).
+    #[arg(long, requires = "vault")]
+    max_work: Option<u64>,
+    /// Maximum Datalog evaluation wall-clock time in milliseconds when `--vault` is supplied (`1..=600_000`).
+    #[arg(long, requires = "vault")]
+    max_time_ms: Option<u128>,
+    /// Maximum result rows per relation when `--vault` is supplied (`1..=1_000_000`).
+    #[arg(long, requires = "vault")]
+    max_rows: Option<usize>,
+    /// Exit non-zero if any ontology shape violation is detected (`--vault` mode).
+    #[arg(long, requires = "vault")]
+    strict: bool,
+}
+
 /// Dispatch `mneme datalog` subcommands.
 pub(crate) fn run_command(command: Command) -> Result<std::process::ExitCode, crate::CliError> {
     match command {
         Command::Coverage(args) => run_coverage(args),
         Command::AssetKey(args) => run_asset_key(args),
+        Command::CompileOntology(args) => run_compile_ontology(args),
     }
 }
 
@@ -155,20 +189,71 @@ fn run_asset_key(args: AssetKeyArgs) -> Result<std::process::ExitCode, crate::Cl
     Ok(std::process::ExitCode::SUCCESS)
 }
 
-fn coverage_limits(args: &CoverageArgs) -> Result<mneme_datalog::Limits, crate::CliError> {
-    let max_work = args.max_work.unwrap_or(DEFAULT_COVERAGE_MAX_WORK);
+fn run_compile_ontology(
+    args: CompileOntologyArgs,
+) -> Result<std::process::ExitCode, crate::CliError> {
+    let text = std::fs::read_to_string(&args.input).map_err(|err| {
+        crate::CliError::Message(format!("cannot read {}: {err}", args.input.display()))
+    })?;
+    let spec = mneme_cli::ontology::parse_ontology_spec(&text)
+        .map_err(|err| crate::CliError::Message(err.to_string()))?;
+    let compiled = mneme_cli::ontology::compile_owl_el_to_shapes(&spec)
+        .map_err(|err| crate::CliError::Message(err.to_string()))?;
+    let encoded = mneme_cli::ontology::encode_rule_bundle_tagged_json(&compiled.bundle)
+        .map_err(|err| crate::CliError::Message(err.to_string()))?;
+
+    if let Some(out_path) = &args.out {
+        std::fs::write(out_path, format!("{encoded}\n")).map_err(|err| {
+            crate::CliError::Message(format!("cannot write {}: {err}", out_path.display()))
+        })?;
+    }
+
+    if let (Some(vault_root), Some(raw_scope)) = (&args.vault, &args.scope) {
+        let scope = crate::parse_scope_id(raw_scope)?;
+        let pinned = super::parse_optional_revision(args.at_revision.as_deref())?;
+        let limits = bounded_limits(args.max_work, args.max_time_ms, args.max_rows)?;
+        let mut workspace = super::open_read_only_workspace(vault_root)?;
+        let report = mneme_cli::ontology::validate_vault_with_ontology(
+            &mut workspace,
+            &scope,
+            pinned,
+            &spec,
+            limits,
+        )
+        .map_err(|err| crate::CliError::Message(err.to_string()))?;
+        let json = serde_json::to_value(&report)
+            .map_err(|err| crate::CliError::Message(err.to_string()))?;
+        crate::print_json(&json)?;
+        if args.strict && !report.valid {
+            return Ok(std::process::ExitCode::from(1));
+        }
+        return Ok(std::process::ExitCode::SUCCESS);
+    }
+
+    if args.out.is_none() {
+        crate::write_stdout(&format!("{encoded}\n"))?;
+    }
+    Ok(std::process::ExitCode::SUCCESS)
+}
+
+fn bounded_limits(
+    max_work: Option<u64>,
+    max_time_ms: Option<u128>,
+    max_rows: Option<usize>,
+) -> Result<mneme_datalog::Limits, crate::CliError> {
+    let max_work = max_work.unwrap_or(DEFAULT_COVERAGE_MAX_WORK);
     if !(MIN_COVERAGE_MAX_WORK..=MAX_COVERAGE_MAX_WORK).contains(&max_work) {
         return Err(crate::CliError::Message(format!(
             "--max-work must be within {MIN_COVERAGE_MAX_WORK}..={MAX_COVERAGE_MAX_WORK} (got {max_work})"
         )));
     }
-    let max_time_ms = args.max_time_ms.unwrap_or(DEFAULT_COVERAGE_MAX_TIME_MS);
+    let max_time_ms = max_time_ms.unwrap_or(DEFAULT_COVERAGE_MAX_TIME_MS);
     if !(MIN_COVERAGE_MAX_TIME_MS..=MAX_COVERAGE_MAX_TIME_MS).contains(&max_time_ms) {
         return Err(crate::CliError::Message(format!(
             "--max-time-ms must be within {MIN_COVERAGE_MAX_TIME_MS}..={MAX_COVERAGE_MAX_TIME_MS} (got {max_time_ms})"
         )));
     }
-    let max_result_rows = args.max_rows.unwrap_or(DEFAULT_COVERAGE_MAX_ROWS);
+    let max_result_rows = max_rows.unwrap_or(DEFAULT_COVERAGE_MAX_ROWS);
     if !(MIN_COVERAGE_MAX_ROWS..=MAX_COVERAGE_MAX_ROWS).contains(&max_result_rows) {
         return Err(crate::CliError::Message(format!(
             "--max-rows must be within {MIN_COVERAGE_MAX_ROWS}..={MAX_COVERAGE_MAX_ROWS} (got {max_result_rows})"
@@ -181,6 +266,10 @@ fn coverage_limits(args: &CoverageArgs) -> Result<mneme_datalog::Limits, crate::
         max_supports_per_fact: DEFAULT_COVERAGE_MAX_SUPPORTS_PER_FACT,
         max_recursion_depth: DEFAULT_COVERAGE_MAX_RECURSION_DEPTH,
     })
+}
+
+fn coverage_limits(args: &CoverageArgs) -> Result<mneme_datalog::Limits, crate::CliError> {
+    bounded_limits(args.max_work, args.max_time_ms, args.max_rows)
 }
 
 fn coverage_report_json(
