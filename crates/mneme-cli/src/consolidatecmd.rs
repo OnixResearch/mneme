@@ -4,6 +4,29 @@
 //! pinned evidence. Nothing here accepts an assertion: acceptance stays with
 //! the separate acceptance path, and this command only reports the receipt.
 
+/// Build an operator-owned [`mneme_consolidation::model_extractor::ModelExtractor`]
+/// together with its interruptible [`mneme_recall::inference::InvocationControl`].
+///
+/// Shared between `memory consolidate --model-config` and Tier 3 neighborhood-pair
+/// relation consolidation so both paths enforce the exact same extraction contract.
+pub(crate) fn load_model_extractor(
+    config: &std::path::Path,
+) -> Result<
+    (
+        mneme_consolidation::model_extractor::ModelExtractor,
+        mneme_recall::inference::InvocationControl,
+    ),
+    crate::CliError,
+> {
+    let control = crate::modelconfig::interruptible_control()?;
+    let (invocation, invocation_limits) =
+        crate::modelconfig::generative(config, crate::modelconfig::GenerativeRole::Extractor)?;
+    let extractor =
+        mneme_consolidation::model_extractor::ModelExtractor::new(invocation, invocation_limits)
+            .map_err(crate::CliError::Message)?;
+    Ok((extractor, control))
+}
+
 /// Execute one `memory consolidate` command.
 pub(crate) fn run(
     root: std::path::PathBuf,
@@ -36,16 +59,7 @@ pub(crate) fn run(
     request.limits = limits.limits();
     let receipt = match (model_config, model_progress) {
         (Some(config), Some(progress)) => {
-            let control = crate::modelconfig::interruptible_control()?;
-            let (invocation, invocation_limits) = crate::modelconfig::generative(
-                &config,
-                crate::modelconfig::GenerativeRole::Extractor,
-            )?;
-            let extractor = mneme_consolidation::model_extractor::ModelExtractor::new(
-                invocation,
-                invocation_limits,
-            )
-            .map_err(crate::CliError::Message)?;
+            let (extractor, control) = load_model_extractor(&config)?;
             request.extractor = Some(extractor.extractor_descriptor().clone());
             mneme_consolidation::adapter::consolidate_workspace_with_model(
                 &mut workspace,
