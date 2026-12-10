@@ -61,22 +61,7 @@ pub struct WorkspaceProjection {
     pub entities: Vec<ProjectedEntity>,
 }
 
-pub(crate) fn project_snapshot(
-    snapshot: &mneme_store::Snapshot,
-    scope: &mneme_core::ScopeId,
-) -> Vec<ProjectedEntity> {
-    let mut entities = Vec::with_capacity(snapshot.records.len());
-    for record in snapshot
-        .records
-        .iter()
-        .filter(|record| record.scope == *scope && record.kind == mneme_core::RecordKind::Entity)
-    {
-        entities.push(project_record(record));
-    }
-    entities
-}
-
-fn project_record(record: &mneme_core::RecordEnvelope) -> ProjectedEntity {
+pub(crate) fn project_record(record: &mneme_core::RecordEnvelope) -> ProjectedEntity {
     ProjectedEntity {
         projection: ProjectionId(format!("component.{}", record.record_id)),
         canonical: record.record_id,
