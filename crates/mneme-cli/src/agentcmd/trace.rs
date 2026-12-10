@@ -492,11 +492,22 @@ fn extract_request_metadata(
         };
     }
     let params = object.get("params").and_then(serde_json::Value::as_object);
-    let tool_name = params
+    let mut tool_name = params
         .and_then(|p| p.get("name"))
         .and_then(serde_json::Value::as_str)
         .unwrap_or("tools/call");
-    let arguments = params.and_then(|p| p.get("arguments"));
+    let mut arguments = params.and_then(|p| p.get("arguments"));
+
+    // Unwrap Code Mode `mneme_execute_tool` envelopes so traces capture the real
+    // target tool name, scope, record count, and cited record IDs without leaking content.
+    if tool_name == "mneme_execute_tool"
+        && let Some(wrapper) = arguments.and_then(serde_json::Value::as_object)
+        && let Some(inner_tool) = wrapper.get("tool").and_then(serde_json::Value::as_str)
+        && inner_tool.starts_with("mneme_")
+    {
+        tool_name = inner_tool;
+        arguments = wrapper.get("arguments");
+    }
 
     if tool_name == "mneme_command" {
         return extract_command_tool_request(arguments, fallback_scope);
