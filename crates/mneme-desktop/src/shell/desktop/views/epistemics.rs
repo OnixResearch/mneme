@@ -1089,10 +1089,60 @@ fn explorer<'a>(
         .graph
         .nodes()
         .map(|node| node_row(panel, exploration, node, preview.as_ref()));
-    let mut column = iced::widget::column(std::iter::once(summary.into()).chain(rows))
+    let mut header_items: Vec<iced::Element<'a, Message>> = vec![summary.into()];
+    if !exploration.signals.is_empty() {
+        header_items.push(signals_summary(&exploration.signals));
+    }
+    let mut column = iced::widget::column(header_items.into_iter().chain(rows))
         .spacing(mneme_desktop::design::SPACE_XS);
     if let Some(id) = panel.selected.as_deref() {
         column = column.push(details(panel, exploration, id, preview.as_ref()));
+    }
+    column.into()
+}
+
+fn signal_role(
+    severity: mneme_desktop::model::views::epistemics::v2::SignalSeverity,
+) -> mneme_desktop::design::Role {
+    match severity {
+        mneme_desktop::model::views::epistemics::v2::SignalSeverity::Info => {
+            mneme_desktop::design::Role::Accent
+        }
+        mneme_desktop::model::views::epistemics::v2::SignalSeverity::Warning => {
+            mneme_desktop::design::Role::Warning
+        }
+        mneme_desktop::model::views::epistemics::v2::SignalSeverity::Danger => {
+            mneme_desktop::design::Role::Danger
+        }
+    }
+}
+
+fn signals_summary<'a>(
+    signals: &'a mneme_desktop::model::views::epistemics::v2::EpistemicSignals,
+) -> iced::Element<'a, Message> {
+    let mut column = iced::widget::column![].spacing(mneme_desktop::design::SPACE_XS);
+    let summary_badges = signals.summary_badges();
+    if !summary_badges.is_empty() {
+        let pills = summary_badges
+            .into_iter()
+            .map(|badge| mneme_desktop::design::badge(badge.label, signal_role(badge.severity)));
+        column = column.push(
+            iced::widget::row(pills)
+                .spacing(mneme_desktop::design::SPACE_XS)
+                .wrap(),
+        );
+    }
+    for producer in &signals.producer_trust {
+        let line = format!(
+            "producer {} · trust b={}‰ d={}‰ u={}‰ · Brier {} ppm (n={})",
+            producer.producer_id,
+            producer.trust_belief_milli,
+            producer.trust_disbelief_milli,
+            producer.trust_uncertainty_milli,
+            producer.brier_ppm,
+            producer.sample_count
+        );
+        column = column.push(small(line).style(mneme_desktop::design::muted_text));
     }
     column.into()
 }
@@ -1111,7 +1161,20 @@ fn node_row<'a>(
         node.label
     );
     let is_selected = panel.selected.as_deref() == Some(node.id.as_str());
-    iced::widget::button(small(label))
+    let badges = exploration.signals.node_badges(&node.id);
+    let content: iced::Element<'a, Message> = if badges.is_empty() {
+        small(label).into()
+    } else {
+        let pills = badges
+            .into_iter()
+            .map(|badge| mneme_desktop::design::badge(badge.label, signal_role(badge.severity)));
+        iced::widget::row(std::iter::once(small(label).into()).chain(pills))
+            .spacing(mneme_desktop::design::SPACE_XS)
+            .align_y(iced::Alignment::Center)
+            .wrap()
+            .into()
+    };
+    iced::widget::button(content)
         .padding([3, 8])
         .width(iced::Length::Fill)
         .style(mneme_desktop::design::selectable(marker(is_selected)))
@@ -1156,6 +1219,9 @@ fn details<'a>(
     if let Some(upstream) = exploration.graph.upstream(id) {
         column = column.push(upstream_view(exploration, &upstream));
     }
+    if let Some(signals_block) = node_signals_details(&exploration.signals, id) {
+        column = column.push(signals_block);
+    }
     let toggle = if panel.is_previewing {
         "What if retracted? · on"
     } else {
@@ -1166,6 +1232,66 @@ fn details<'a>(
         column = column.push(retraction(exploration, preview));
     }
     column.into()
+}
+
+fn node_signals_details<'a>(
+    signals: &'a mneme_desktop::model::views::epistemics::v2::EpistemicSignals,
+    id: &str,
+) -> Option<iced::Element<'a, Message>> {
+    let regime = signals.regime_for(id);
+    let debt = signals.debt_for(id);
+    let attacks = signals.attacks_targeting(id);
+    if regime.is_none() && debt.is_none() && attacks.is_empty() {
+        return None;
+    }
+    let mut column = iced::widget::column![
+        iced::widget::text("Epistemic signals")
+            .size(mneme_desktop::design::TEXT_MD)
+            .font(bold_font())
+    ]
+    .spacing(mneme_desktop::design::SPACE_XS);
+    if let Some(regime) = regime {
+        let line = match &regime.state {
+            mneme_desktop::model::views::epistemics::v2::RegimeState::Current => {
+                "Regime: current".to_owned()
+            }
+            mneme_desktop::model::views::epistemics::v2::RegimeState::Drifted { violated_keys } => {
+                format!("RegimeDrifted · violated: {}", violated_keys.join(", "))
+            }
+            mneme_desktop::model::views::epistemics::v2::RegimeState::Unverifiable {
+                missing_keys,
+            } => format!("RegimeUnverifiable · missing: {}", missing_keys.join(", ")),
+        };
+        let style = if regime.is_drifted() {
+            mneme_desktop::design::danger_text
+        } else {
+            mneme_desktop::design::muted_text
+        };
+        column = column.push(small(line).style(style));
+    }
+    if let Some(debt) = debt {
+        let spof = if debt.is_spof { " · SPOF" } else { "" };
+        let line = format!(
+            "Epistemic debt rank #{} · {}{spof} · score {} · blast {} · independent roots {}",
+            debt.fragility_rank,
+            debt.role.label(),
+            debt.fragility_score,
+            debt.downstream_blast_radius,
+            debt.independent_support_roots
+        );
+        column = column.push(small(line));
+    }
+    for attack in attacks {
+        let line = format!(
+            "Bound attack ({}) on ({}, {}): {}",
+            attack.kind.label(),
+            attack.entity,
+            attack.metric,
+            attack.explanation
+        );
+        column = column.push(small(line).style(mneme_desktop::design::danger_text));
+    }
+    Some(column.into())
 }
 
 /// The credited corroboration first, then the structural ancestry.

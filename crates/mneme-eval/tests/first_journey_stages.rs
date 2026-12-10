@@ -270,7 +270,41 @@ fn measure_times_real_calls_and_refuses_a_measured_vault() -> Result {
         "startup recovery of a nonempty vault reads a full snapshot",
     )?;
     for name in ["open_note", "refresh", "history_page"] {
-        require(reads(name) == Some(Some(1)), name)?;
+        require(reads(name) == Some(Some(0)), name)?;
+        let diagnostic = report
+            .operation(name)
+            .and_then(|operation| operation.diagnostic.as_ref())
+            .ok_or("replayed operation diagnostic")?;
+        require(
+            !diagnostic
+                .stages
+                .iter()
+                .any(|stage| stage.stage == "snapshot"),
+            "Wave 15 point-read replay never runs a full-vault snapshot stage",
+        )?;
+    }
+    for name in ["open_note", "refresh"] {
+        let diagnostic = report
+            .operation(name)
+            .and_then(|operation| operation.diagnostic.as_ref())
+            .ok_or("document replay diagnostic")?;
+        require(
+            diagnostic
+                .stages
+                .iter()
+                .any(|stage| stage.stage == "document_handle"),
+            "document replay pins a targeted DocumentHandle",
+        )?;
+    }
+    let history = report
+        .operation("history_page")
+        .and_then(|operation| operation.diagnostic.as_ref())
+        .ok_or("history replay diagnostic")?;
+    for expected in ["head_pin", "current_record", "history_lookup", "recheck"] {
+        require(
+            history.stages.iter().any(|stage| stage.stage == expected),
+            expected,
+        )?;
     }
     require(
         reads("save") == Some(None),

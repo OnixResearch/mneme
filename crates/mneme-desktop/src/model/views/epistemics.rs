@@ -54,6 +54,7 @@
 
 mod collect;
 mod keys;
+pub mod v2;
 
 /// Default bound on the scope's records one view admits, and so on the
 /// record histories it reads.
@@ -134,6 +135,10 @@ pub struct Exploration {
     /// A record, node, justification, width or ancestry-depth bound cut the
     /// collection short.
     pub truncated: bool,
+    /// Wave 16 Epistemic Engine 2.0 read-only indicators (regime drift,
+    /// epistemic debt / SPOF `HardCore`, calibrated producer trust, and
+    /// quantitative bound attacks).
+    pub signals: v2::EpistemicSignals,
     custody: Custody,
 }
 

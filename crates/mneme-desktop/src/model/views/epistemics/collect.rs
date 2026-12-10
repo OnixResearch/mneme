@@ -296,7 +296,8 @@ fn read_view(
     )
     .with_access(mneme_memory::Access::scopes([window.scope.clone()]));
     let reading = Reading::new(&view, window, &sequences, admission.valid_at, &admitted.cut);
-    let collected = reading.collect(budget.limits);
+    let mut collected = reading.collect(budget.limits);
+    collected.signals = super::v2::project(&view);
     debug_assert!(collected.node_count <= budget.limits.nodes);
     Ok(collected.cut_if(admitted.is_cut).finish())
 }
@@ -363,6 +364,7 @@ struct Collector {
     undisclosed: u32,
     disputed: u32,
     truncated: bool,
+    signals: super::v2::EpistemicSignals,
 }
 
 impl Collector {
@@ -388,6 +390,7 @@ impl Collector {
             undisclosed: 0,
             disputed: 0,
             truncated: false,
+            signals: super::v2::EpistemicSignals::default(),
         }
     }
 
@@ -556,6 +559,7 @@ impl Collector {
             undisclosed: self.undisclosed,
             disputed: self.disputed,
             truncated: self.truncated,
+            signals: self.signals,
             custody,
         }
     }

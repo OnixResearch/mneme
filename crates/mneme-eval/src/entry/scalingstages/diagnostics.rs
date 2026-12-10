@@ -199,17 +199,23 @@ fn replay_document(
             Ok(workspace.publish_pending()?)
         })?;
     }
-    let reads = replay.stage("snapshot", true, || {
-        Ok(mneme_doc::Documents::new(&mut workspace).current_reads()?)
-    })?;
-    replay.stage("read", false, || {
-        let view = reads.document(document)?;
-        let bytes = reads.source_bytes(document)?;
-        Ok((view, bytes))
-    })?;
+    {
+        let documents = mneme_doc::Documents::new(&mut workspace);
+        let handle = replay.stage("document_handle", false, || Ok(documents.current_handle()?))?;
+        replay.stage("read", false, || {
+            let view = handle.document(document)?;
+            let bytes = handle.source_bytes(document)?;
+            Ok((view, bytes))
+        })?;
+    }
     debug_assert_eq!(
-        replay.snapshot_reads, 1,
-        "only the snapshot stage reads one"
+        replay.snapshot_reads, 0,
+        "targeted document handle replay reads no full snapshot"
+    );
+    debug_assert_eq!(
+        workspace.read_trace().snapshot_builds,
+        0,
+        "targeted document handle replay builds no full snapshot"
     );
     debug_assert!(
         replay.stages.iter().any(|stage| stage.stage == "read"),
@@ -226,14 +232,40 @@ fn replay_history(
     let workspace = replay.stage("workspace_open", false, || {
         Ok(vault.open_workspace_handle()?)
     })?;
-    let snapshot = replay.stage("snapshot", true, || Ok(workspace.snapshot()?))?;
+    let (sequence, revision, generation) = replay.stage("head_pin", false, || {
+        let sequence = workspace.current_sequence()?;
+        let revision = workspace
+            .revision_at_sequence(sequence)?
+            .ok_or("the head revision is missing from the ledger")?;
+        let generation = workspace.eligibility_generation()?;
+        let _manifest_digest = workspace.head_revision_digest()?;
+        Ok((sequence, revision, generation))
+    })?;
     replay.stage("suppressions", false, || {
         Ok(workspace.active_suppressions()?)
     })?;
-    replay.stage("history_lookup", false, || {
-        Ok(workspace.record_revision_commits(document, snapshot.sequence.checked_add(1))?)
+    replay.stage("current_record", false, || {
+        Ok(workspace.current_record(document)?)
     })?;
-    replay.stage("recheck", false, || Ok(workspace.recheck(&snapshot)?))?;
+    replay.stage("history_lookup", false, || {
+        Ok(workspace.record_revision_commits(document, sequence.checked_add(1))?)
+    })?;
+    replay.stage("recheck", false, || {
+        workspace.recheck_generation(generation)?;
+        if workspace.current_revision()? != revision {
+            return Err("workspace head changed during history replay".into());
+        }
+        Ok(())
+    })?;
+    debug_assert_eq!(
+        replay.snapshot_reads, 0,
+        "point-read history replay reads no full snapshot"
+    );
+    debug_assert_eq!(
+        workspace.read_trace().snapshot_builds,
+        0,
+        "point-read history replay builds no full snapshot"
+    );
     Ok(replay)
 }
 
