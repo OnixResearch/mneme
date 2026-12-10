@@ -1,0 +1,289 @@
+{
+  "schema_version": "mneme.kernel-traceability-pilot-manifest.v1",
+  "pilot_id": "mneme-issue-18-verified-decision-kernel",
+  "issue": "OnixResearch/mneme#18",
+  "spec_path": "openspec/specs/verified-decision-kernel/spec.md",
+  "spec_name": "verified-decision-kernel",
+  "rust_configuration_path": ".cairn/traceability/rust-config.json",
+  "cairn_profile": {
+    "expected_report_schema": "cairn.content-bound-trace-index.v2",
+    "anchor_kind": "rust_item_v1",
+    "adapter": "cairn.saved-rust-bytes.v1",
+    "parser": "syn-2.0.117",
+    "structural_schema": "cairn.rust-item-binding.v1"
+  },
+  "octet_profile": {
+    "profiles_schema": "octet-structural-linkage-profiles/v1",
+    "profile_id": "cairn-structural-trace-v2",
+    "projection_schema": "octet-structural-linkage-projection/v1",
+    "receipt_schema": "octet-structural-linkage-receipt/v1",
+    "mapping_id": "octet-cairn-structural-linkage-v1",
+    "mapping_version": "1",
+    "disposition": "structural_linkage",
+    "evidence_class": "structural_linkage",
+    "evidence_tier": "structural_linkage",
+    "command_execution_allowed": false
+  },
+  "proof_gate_profile": {
+    "receipt_format": "mneme-kernel-proof-receipt/v2",
+    "receipt_version": 2,
+    "expected_lean": "4.35.0",
+    "supported_platform": "x86_64-linux",
+    "allowed_axioms": [
+      "Classical.choice",
+      "Quot.sound",
+      "propext"
+    ],
+    "inventory_path": "proofs/kernel/inventory.json",
+    "translation_path": "proofs/kernel/MnemeKernel.lean",
+    "verifier_path": "scripts/verify-kernel-proofs.mjs"
+  },
+  "non_claims": [
+    "structural linkage records content-bound requirement-to-item-to-theorem references only",
+    "structural linkage never satisfies formal_proof clauses or substitutes for executing just proofs",
+    "passing nix flake check alone is not reported as kernel-proof success",
+    "a scenario link never implies coverage of its entire parent requirement",
+    "does not establish natural-language prose-to-code correspondence",
+    "does not establish Charon/Aeneas extraction soundness, Lean kernel soundness, shell I/O correctness, or whole-program correctness"
+  ],
+  "obligations": [
+    {
+      "pilot_id": "mneme.kernel.admission.idempotent_replay",
+      "chain_kind": "complete",
+      "native_obligation_id": "baseline:verified-decision-kernel#requirement:Every kernel decision has proved properties/scenario:A retry is answered from the stored command",
+      "parent_requirement_id": "baseline:verified-decision-kernel#requirement:Every kernel decision has proved properties",
+      "implies_parent_coverage": false,
+      "kernel_subject": "admission::decide_commit",
+      "rust_item": {
+        "source_path": "crates/mneme-kernel/src/admission.rs",
+        "item_kind": "fn",
+        "item_name": "decide_commit",
+        "scoped_locator": "admission/fn:decide_commit#0"
+      },
+      "declared_dependencies": [
+        {
+          "source_path": "crates/mneme-kernel/src/admission.rs",
+          "item_kind": "fn",
+          "item_name": "same_request",
+          "scoped_locator": "admission/fn:same_request#0",
+          "kernel_subject": "admission::same_request"
+        },
+        {
+          "source_path": "crates/mneme-kernel/src/hashing.rs",
+          "item_kind": "fn",
+          "item_name": "digest_eq",
+          "scoped_locator": "hashing/fn:digest_eq#0",
+          "kernel_subject": "hashing::digest_eq"
+        }
+      ],
+      "theorems": [
+        "mneme_kernel.admission.decide_commit_stored",
+        "mneme_kernel.admission.decide_commit_replay",
+        "mneme_kernel.admission.decide_commit_conflict_of_distinct_fingerprints",
+        "mneme_kernel.admission.decide_commit_total"
+      ],
+      "scope_note": "Binds the pure commit-admission replay/conflict decision and its helper digest equality to inventoried Lean theorems; excludes coordinator SQLite transaction framing."
+    },
+    {
+      "pilot_id": "mneme.kernel.publish.preserve_changed_content",
+      "chain_kind": "complete",
+      "native_obligation_id": "baseline:verified-decision-kernel#requirement:Every kernel decision has proved properties/scenario:Changed content is never replaced",
+      "parent_requirement_id": "baseline:verified-decision-kernel#requirement:Every kernel decision has proved properties",
+      "implies_parent_coverage": false,
+      "kernel_subject": "publish::decide_publication",
+      "rust_item": {
+        "source_path": "crates/mneme-kernel/src/publish.rs",
+        "item_kind": "fn",
+        "item_name": "decide_publication",
+        "scoped_locator": "publish/fn:decide_publication#0"
+      },
+      "declared_dependencies": [
+        {
+          "source_path": "crates/mneme-kernel/src/hashing.rs",
+          "item_kind": "fn",
+          "item_name": "digest_eq",
+          "scoped_locator": "hashing/fn:digest_eq#0",
+          "kernel_subject": "hashing::digest_eq"
+        },
+        {
+          "source_path": "crates/mneme-kernel/src/hashing.rs",
+          "item_kind": "fn",
+          "item_name": "optional_digest_eq",
+          "scoped_locator": "hashing/fn:optional_digest_eq#0",
+          "kernel_subject": "hashing::optional_digest_eq"
+        }
+      ],
+      "theorems": [
+        "mneme_kernel.publish.decide_publication_replace_iff",
+        "mneme_kernel.publish.decide_publication_diverged_iff",
+        "mneme_kernel.publish.decide_publication_total"
+      ],
+      "scope_note": "Binds the pure publication decision and its digest-comparison helpers to inventoried Lean theorems; excludes filesystem quarantine/rename shell I/O."
+    },
+    {
+      "pilot_id": "mneme.kernel.verdict.refuse_empty_evidence",
+      "chain_kind": "complete",
+      "native_obligation_id": "baseline:verified-decision-kernel#requirement:Every kernel decision has proved properties/scenario:Nothing passes from no evidence",
+      "parent_requirement_id": "baseline:verified-decision-kernel#requirement:Every kernel decision has proved properties",
+      "implies_parent_coverage": false,
+      "kernel_subject": "verdict::acceptance_satisfied",
+      "rust_item": {
+        "source_path": "crates/mneme-kernel/src/verdict.rs",
+        "item_kind": "fn",
+        "item_name": "acceptance_satisfied",
+        "scoped_locator": "verdict/fn:acceptance_satisfied#0"
+      },
+      "declared_dependencies": [
+        {
+          "source_path": "crates/mneme-kernel/src/verdict.rs",
+          "item_kind": "fn",
+          "item_name": "aggregate",
+          "scoped_locator": "verdict/fn:aggregate#0",
+          "kernel_subject": "verdict::aggregate"
+        },
+        {
+          "source_path": "crates/mneme-kernel/src/verdict.rs",
+          "item_kind": "fn",
+          "item_name": "merge",
+          "scoped_locator": "verdict/fn:merge#0",
+          "kernel_subject": "verdict::merge"
+        },
+        {
+          "source_path": "crates/mneme-kernel/src/verdict.rs",
+          "item_kind": "fn",
+          "item_name": "severity",
+          "scoped_locator": "verdict/fn:severity#0",
+          "kernel_subject": "verdict::severity"
+        }
+      ],
+      "theorems": [
+        "mneme_kernel.verdict.acceptance_not_satisfied_when_empty",
+        "mneme_kernel.verdict.acceptance_satisfied_iff",
+        "mneme_kernel.verdict.aggregate_empty",
+        "mneme_kernel.verdict.aggregate_total"
+      ],
+      "scope_note": "Binds the acceptance-satisfaction decision and its aggregation/severity helpers to inventoried Lean theorems; excludes evaluation harness fixture execution."
+    },
+    {
+      "pilot_id": "mneme.kernel.completeness.absence_requires_complete",
+      "chain_kind": "complete",
+      "native_obligation_id": "baseline:verified-decision-kernel#requirement:Every kernel decision has proved properties/scenario:Absence needs a complete answer",
+      "parent_requirement_id": "baseline:verified-decision-kernel#requirement:Every kernel decision has proved properties",
+      "implies_parent_coverage": false,
+      "kernel_subject": "completeness::absence_established",
+      "rust_item": {
+        "source_path": "crates/mneme-kernel/src/completeness.rs",
+        "item_kind": "fn",
+        "item_name": "absence_established",
+        "scoped_locator": "completeness/fn:absence_established#0"
+      },
+      "declared_dependencies": [
+        {
+          "source_path": "crates/mneme-kernel/src/completeness.rs",
+          "item_kind": "fn",
+          "item_name": "answer_complete",
+          "scoped_locator": "completeness/fn:answer_complete#0",
+          "kernel_subject": "completeness::answer_complete"
+        }
+      ],
+      "theorems": [
+        "mneme_kernel.completeness.absence_established_iff",
+        "mneme_kernel.completeness.absence_implies_complete",
+        "mneme_kernel.completeness.absence_established_total"
+      ],
+      "scope_note": "Binds absence establishment and completeness checking to inventoried Lean theorems; excludes query-engine fact collection."
+    },
+    {
+      "pilot_id": "mneme.kernel.claim.retraction_terminal",
+      "chain_kind": "complete",
+      "native_obligation_id": "baseline:verified-decision-kernel#requirement:Every kernel decision has proved properties/scenario:Retraction is final",
+      "parent_requirement_id": "baseline:verified-decision-kernel#requirement:Every kernel decision has proved properties",
+      "implies_parent_coverage": false,
+      "kernel_subject": "claim::transition_allowed",
+      "rust_item": {
+        "source_path": "crates/mneme-kernel/src/claim.rs",
+        "item_kind": "fn",
+        "item_name": "transition_allowed",
+        "scoped_locator": "claim/fn:transition_allowed#0"
+      },
+      "declared_dependencies": [
+        {
+          "source_path": "crates/mneme-kernel/src/claim.rs",
+          "item_kind": "fn",
+          "item_name": "revision_admissible",
+          "scoped_locator": "claim/fn:revision_admissible#0",
+          "kernel_subject": "claim::revision_admissible"
+        }
+      ],
+      "theorems": [
+        "mneme_kernel.claim.retracted_is_terminal",
+        "mneme_kernel.claim.transition_allowed_total"
+      ],
+      "scope_note": "Binds assertion lifecycle transition admissibility to inventoried Lean theorems; excludes storage/ledger commit enforcement."
+    },
+    {
+      "pilot_id": "mneme.kernel.admission.shell_needs_decision",
+      "chain_kind": "complete",
+      "native_obligation_id": "baseline:verified-decision-kernel#requirement:Decisions live in a pure kernel/scenario:A shell needs a decision",
+      "parent_requirement_id": "baseline:verified-decision-kernel#requirement:Decisions live in a pure kernel",
+      "implies_parent_coverage": false,
+      "kernel_subject": "admission::decide_commit",
+      "rust_item": {
+        "source_path": "crates/mneme-kernel/src/admission.rs",
+        "item_kind": "fn",
+        "item_name": "decide_commit",
+        "scoped_locator": "admission/fn:decide_commit#0"
+      },
+      "declared_dependencies": [
+        {
+          "source_path": "crates/mneme-kernel/src/admission.rs",
+          "item_kind": "fn",
+          "item_name": "same_request",
+          "scoped_locator": "admission/fn:same_request#0",
+          "kernel_subject": "admission::same_request"
+        },
+        {
+          "source_path": "crates/mneme-kernel/src/hashing.rs",
+          "item_kind": "fn",
+          "item_name": "digest_eq",
+          "scoped_locator": "hashing/fn:digest_eq#0",
+          "kernel_subject": "hashing::digest_eq"
+        }
+      ],
+      "theorems": [
+        "mneme_kernel.admission.decide_commit_fresh",
+        "mneme_kernel.admission.decide_commit_proceed",
+        "mneme_kernel.admission.decide_commit_total"
+      ],
+      "scope_note": "Binds the pure commit-decision side of this scenario only; shell fact gathering and effect execution remain outside kernel proof scope."
+    },
+    {
+      "pilot_id": "mneme.kernel.inventory.unlisted_theorem_rejected",
+      "chain_kind": "partial",
+      "native_obligation_id": "baseline:verified-decision-kernel#requirement:Every kernel decision has proved properties/scenario:A theorem is added without an inventory row",
+      "parent_requirement_id": "baseline:verified-decision-kernel#requirement:Every kernel decision has proved properties",
+      "implies_parent_coverage": false,
+      "kernel_subject": null,
+      "rust_item": null,
+      "declared_dependencies": [],
+      "theorems": [],
+      "gate_enforcer": "scripts/verify-kernel-proofs.mjs",
+      "partial_reason": "Enforced by the engine proof-gate script over proofs/kernel/inventory.json rather than a single mneme-kernel Rust function; intentionally retained as an explicitly bounded partial chain.",
+      "scope_note": "Bounded partial chain: verifies that inventory.json and verify-kernel-proofs.mjs exist and remain bound, but cannot claim a Rust item anchor."
+    },
+    {
+      "pilot_id": "mneme.kernel.gate.reproducible_pass",
+      "chain_kind": "partial",
+      "native_obligation_id": "baseline:verified-decision-kernel#requirement:The gate is reproducible and states its limits/scenario:The gate passes",
+      "parent_requirement_id": "baseline:verified-decision-kernel#requirement:The gate is reproducible and states its limits",
+      "implies_parent_coverage": false,
+      "kernel_subject": null,
+      "rust_item": null,
+      "declared_dependencies": [],
+      "theorems": [],
+      "gate_enforcer": "scripts/verify-core-dependency.mjs",
+      "partial_reason": "Gate-level workflow obligation requiring live x86_64-linux execution of just proofs with Charon, Aeneas, and Lean 4.35.0; cannot be satisfied by structural linkage or nix flake check alone.",
+      "scope_note": "Bounded partial chain: binds the pinned core revision, translation, and proof-gate receipt envelope when supplied; remains incomplete without a live retained proof receipt."
+    }
+  ]
+}
