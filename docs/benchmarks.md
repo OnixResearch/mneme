@@ -1027,6 +1027,172 @@ Local receipts retained under `~/.cache/mneme-bench/w15-96f0815` (and
 tmpfs `measure.json` (`576ba70cb9042452fc8e3d695ef7dc320a9ea921f74a69ebf160ddc0adf4a410`),
 and tmpfs `mixed.json` (`ac1027ed605b3123833c40ca8731174a24c7edca74d8f94c12dde34d25b95816`).
 
+### Wave 17 Full Three-Tier 100k Scaling Verification (`mneme@d440b164`, `mneme-core@2033ef0c`, 2026-12-10)
+
+Measured 2026-12-10 on `aspen3` (`x86_64-linux`, 32 vCPUs, ZFS dataset
+`zroot/cache` single-mount `storage_split: false`, plus `tmpfs` under `/tmp`)
+using `--release` binaries compiled from clean
+`OnixResearch/mneme@d440b1649c461586763ecd6825797342ef15315d`, pinned
+`OnixResearch/mneme-core@2033ef0c08315071da5459bb4b64a5d715dec0e2`
+(`Cargo.lock` BLAKE3 `fc328f996412f7fb009f289e92bfa400d3f548d01a78bcb13577dbf9fd964d6f`),
+and clean flake-pinned `vendor/rats@6be26efd727611b10232fb6657653ea2b15ff651`
+(`provenance: pass`, `report_valid: pass`, and `comparable: pass` across all
+three `#169` tiers). Host one-minute load remained above the `< 4.00` quiet-host
+admission limit (`8.69–15.61` across timed `#169` calls; `8.22–10.06` during
+`#17`), so admission fails on all three `#169` tiers and the `#17` numbers are
+single-arm observations rather than a paired quiet-host A/B qualification.
+
+This run completes the **first full 1,000 / 10,000 / 100,000-note three-tier
+measurement and combined `gate` evaluation** on ZFS.
+
+#### Wave 17 first-journey stage profiler (`#169`, ZFS, `warmup=2`, `samples=10`)
+
+Commands:
+
+```bash
+CARGO_TARGET_DIR="$PWD/target" cargo build --locked --release -p mneme-eval \
+  --example first-journey-stages --example sustained
+RUN="$HOME/.cache/mneme-bench/w17-2033ef0c"
+mkdir -p "$RUN/bin"
+cp "$PWD/target/release/examples/first-journey-stages" "$RUN/bin/first-journey-stages"
+cp "$PWD/target/release/examples/sustained" "$RUN/bin/sustained"
+driver="$RUN/bin/first-journey-stages"
+for N in 1000 10000 100000; do
+  "$driver" seed --vault "$RUN/vault-$N" --notes "$N" --seed 169 --json "$RUN/seed-$N.json"
+  "$driver" measure --vault "$RUN/vault-$N" --warmup 2 --samples 10 --json "$RUN/measure-$N.json"
+done
+"$driver" gate \
+  --tier-1k "$RUN/measure-1000.json" \
+  --tier-10k "$RUN/measure-10000.json" \
+  --tier-100k "$RUN/measure-100000.json" \
+  --json "$RUN/gate.json"
+```
+
+Binary SHA-256: `c5cd32f301fa1b5c24cbe1885475f56f59cecf7dc510da67617138f583ca0c1d`.
+Wall-clock seeding durations and ledger footprints on ZFS:
+
+| Tier | Wall-clock `seed` | `write_ns` | `import_ns` | `history_ns` | Final `ledger.sqlite3` |
+| ---: | ---: | ---: | ---: | ---: | ---: |
+| 1,000 | `12.13 s` | `0.02 s` | `1.78 s` | `10.31 s` | `15.27 MiB` |
+| 10,000 | `64.14 s` | `0.18 s` | `38.40 s` | `25.51 s` | `155.36 MiB` |
+| 100,000 | **`1,580.51 s`** (`26m 20.5s`) | `2.04 s` | `1,411.56 s` | `166.67 s` | `2.96 GiB` (`583,369` `merkle_map_nodes`, `2.36 GiB`) |
+
+Three-tier latency and gate results on ZFS (`1k` load `15.61`, `10k` load
+`10.63–10.78`, `100k` load `8.69–8.93`):
+
+| Operation | 1,000 p50 / p95 (ms) | 10,000 p50 / p95 (ms) | 100,000 p50 / p95 (ms) | 10k/1k p50 | 100k/1k p50 | `replayed_snapshot_reads` (1k/10k/100k) | `#169` gate result |
+| --- | ---: | ---: | ---: | ---: | ---: | :---: | --- |
+| `startup_recovery` | 0.962 / 1.712 | 2.052 / 4.757 | **1.302 / 1.938** | 2.13× | **1.35×** | `1 / 1 / 1`\* | **PASS** `p50_ratio` (`<= 2×`) |
+| `open_note` | 0.866 / 1.114 | 1.518 / 2.591 | **1.690 / 2.310** | 1.75× | **1.95×** | **`0 / 0 / 0`** | **PASS** `p50_ratio` (`<= 2×`) |
+| `save` | 9.648 / 24.683 | 23.709 / **37.044** | **47.591 / 56.927** | 2.46× | **4.93×** | `null` (`HookedSave`) | 10k `save_p95` **PASS**; 100k `p50_ratio` **FAIL** & 100k `save_p95` **FAIL** (`56.927 > 50 ms`) |
+| `refresh` | 0.894 / 1.067 | 1.411 / 1.844 | **1.635 / 2.399** | 1.58× | **1.83×** | **`0 / 0 / 0`** | **PASS** `p50_ratio` (`<= 2×`) |
+| `history_page` | 1.352 / 1.809 | 2.532 / 3.410 | **2.888 / 4.163** | 1.87× | **2.14×** | **`0 / 0 / 0`** | **FAIL** `p50_ratio` (`2.888 ms > 2.704 ms`, `+6.8%` over `2×`) |
+
+\* **Replay diagnostic confirmation:** `open_note`, `refresh`, and
+`history_page` all confirmed **`replayed_snapshot_reads = 0`** across 1k, 10k,
+and 100k notes after the Wave 17 `diagnostics.rs` update (`0a498270`), with
+replayed stages completing in `0.6–1.6 ms` even at 100,000 notes.
+`startup_recovery` still reports `replayed_snapshot_reads = 1` solely because
+`crates/mneme-eval/src/entry/scalingstages/diagnostics.rs:184` (`replay_startup`)
+hardcodes `reads_snapshot: true` on `recovery` with a pre-Wave-15 comment, even
+though `Workspace::recover` is now O(1) (`1.291 -> 1.283 -> 1.194 ms` across
+1k/10k/100k).
+
+**Combined `gate` JSON verdict:** `passed: false` (**11/17 Pass, 6/17 Fail**):
+
+- **Pass (11):** `report_valid` (1k, 10k, 100k), `comparable`, `provenance`
+  (1k, 10k, 100k), `p50_ratio` for `startup_recovery` (`1,301,612 <= 1,923,016 ns`),
+  `open_note` (`1,690,328 <= 1,731,858 ns`), and `refresh`
+  (`1,635,346 <= 1,787,402 ns`), and `save_p95` at 10k
+  (`37,044,254 <= 50,000,000 ns`).
+- **Fail (6):** `p50_ratio` for `save` (`47,591,384 > 19,295,860 ns`, `4.93×`),
+  `p50_ratio` for `history_page` (`2,888,216 > 2,703,636 ns`, `2.14×`),
+  `save_p95` at 100k (`56,927,157 > 50,000,000 ns`), and `admission` on all
+  three tiers (`1561`, `1078`, `893` centis vs `< 400` limit).
+
+Median-call `HookedSave` stage diagnostics across `1k -> 10k -> 100k`:
+
+| `save` stage (`HookedSave`) | 1k (ms) | 10k (ms) | 100k (ms) | 10k/1k | 100k/1k |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| `save.document` | 1.957 | 4.408 | 7.701 | 2.25× | **3.93×** |
+| `commit.prepare` | 2.434 | 4.175 | **24.090** | 1.72× | **9.90×** |
+| `commit.manifest` | 2.324 | 6.648 | 8.881 | 2.86× | **3.82×** |
+| `commit.transaction` | 2.061 | 2.578 | 3.568 | 1.25× | 1.73× |
+| `publication.prepare` | 0.290 | 0.319 | 0.318 | 1.10× | 1.10× |
+| `publication.replace` | 0.541 | 0.706 | 0.610 | 1.30× | 1.13× |
+| `save.finish` | 2.032 | 2.495 | 3.292 | 1.23× | 1.62× |
+
+At 100,000 notes, `publication.prepare`, `publication.replace`,
+`commit.transaction`, and `save.finish` remain flat (`1.10×–1.73×`). The
+remaining `save` tail and 100k seeding cost (`26m 20s`, `2.96 GiB` ledger) are
+dominated by `commit.prepare` (`24.09 ms`, `9.90×`), `commit.manifest`
+(`8.88 ms`, `3.82×`), and `save.document` (`7.70 ms`, `3.93×`) walking uncached
+`merkle_map_nodes` (`583,369` rows / `2.36 GiB`) in SQLite.
+
+#### Wave 17 sustained workload (`#17`, 4,000 live records, `fixtures/evaluation/workloads/sustained.json`)
+
+Commands:
+
+```bash
+SUST="$HOME/.cache/mneme-bench/w17-2033ef0c/bin/sustained"
+CFG="fixtures/evaluation/workloads/sustained.json"
+for DIR in /tmp/mneme-sustained-w17-2033ef0c "$HOME/.cache/mneme-bench/w17-2033ef0c/sustained-zfs"; do
+  "$SUST" seed "$CFG" "$DIR/ws-seed" "$DIR/seed.json"
+  cp -a "$DIR/ws-seed" "$DIR/ws-measure" && "$SUST" measure "$CFG" "$DIR/ws-measure" "$DIR/measure.json"
+  cp -a "$DIR/ws-seed" "$DIR/ws-mixed"   && "$SUST" mixed   "$CFG" "$DIR/ws-mixed"   "$DIR/mixed.json"
+done
+```
+
+Binary SHA-256: `79f270322437162f648828a1f2395b635b6e87138975f7a980f8acd8dff15852`.
+Single-arm host measurement (not the paired 66-phase quiet-host A/B harness) at
+one-minute host load `10.06 -> 8.43 -> 8.22`. All `23/23` `seed`, `321/321`
+`measure`, and `36/36` `mixed` samples succeeded with `0` failures on both
+media:
+
+| Operation (`measure`, 40 reps) | tmpfs p50 / p95 (ms) | ZFS p50 / p95 (ms) | vs historical baseline (`113.017 / 129.086 ms` p50; `139.141 / 152.351 ms` p95) | vs quiet baseline `9e412dab` (`65.444 / 78.328 ms` p50) |
+| --- | ---: | ---: | ---: | ---: |
+| `single-record-commit (warm-private)` | **1.463 / 1.880** | **4.661 / 5.530** | **-98.7% / -96.4%** p50 (**-98.6% / -96.4%** p95) | **-97.8% / -94.0%** p50 |
+| `identical-replay (warm-private)` | 0.050 / 0.064 | 0.061 / 0.089 | — | — |
+| `snapshot (shared-cache-new-handle)` | 12.521 / 14.835 | 17.702 / 20.568 | — | — |
+| `snapshot (warm-private)` | 76.728 / 102.372 | 94.107 / 111.459 | — | — |
+| `histories (warm-private)` | 23.624 / 29.059 | 30.135 / 36.657 | — | — |
+
+Memory and storage footprints: `seed` ledger `5.59 MiB` (`5,865,472` B), WAL
+`0` B, peak RSS `35.2 MiB` (tmpfs) / `35.9 MiB` (ZFS); `measure` ledger
+`6.87 MiB` (`7,204,864` B), WAL `0` B, peak RSS `76.3 MiB` (`78,088` KiB,
+tmpfs) / `72.9 MiB` (`74,660` KiB, ZFS); `mixed` ledger `6.80 MiB`
+(`7,131,136` B), WAL `0` B, peak RSS `111.1 MiB` (`113,728` KiB tmpfs /
+`113,756` KiB ZFS). On `mixed` (`36/36` pass, `0` failures):
+`record-source-episode-claim` `6.928` / `11.169 ms`, `acceptance` `2.770` /
+`6.695 ms`, `correction` `2.354` / `6.029 ms`, `checkpoint` `1.138` /
+`2.597 ms`, `explain` `97.770` / `124.939 ms`, `recall` `68.632` / `85.340 ms`,
+`consolidation` `97.523` / `130.330 ms`, `forget` `86.575` / `120.249 ms`,
+`cleanup-resume` `0.030` / `0.049 ms` (tmpfs / ZFS p50).
+
+#### Wave 17 closeout verdict matrix (`#169`, `#17`, `#173`, `#172`, `#182`)
+
+| Issue | Gate / Criterion | Measured verdict at `mneme@d440b164`, `mneme-core@2033ef0c` | Decision |
+| --- | --- | --- | --- |
+| `#169` | Flat-curve gate (`1k/10k/100k`, `<= 2×` p50, save p95 `<= 50 ms`, `load < 4`, clean provenance) | **FAIL** (`passed: false`, `11/17` checks pass: `report_valid`, `comparable`, `provenance`, 10k `save_p95` `37.044 ms`, and 100k/1k `p50_ratio` on `startup_recovery` `1.35×`, `open_note` `1.95×`, `refresh` `1.83×` all **PASS**; fails on `save` 100k/1k `4.93×`, `save_p95` 100k `56.927 > 50 ms`, `history_page` 100k/1k `2.14×`, and `admission` load `8.69–15.61 >= 4.00`) | **Keep open**; eliminate `merkle_map_nodes` cache spill in `commit.prepare` / `commit.manifest` / `save.document` (and batch upsert for 100k seeding), fix `diagnostics.rs:184` `replay_startup` `reads_snapshot`, then run admitted 3-tier gate at `load < 4.00` |
+| `#17` | Sustained 4k warm-private commit (`>= 10%` median gain, `<= +10%` p95 on tmpfs & ZFS) | **DIAGNOSTIC PASS** (`1.463 / 1.880 ms` tmpfs, `4.661 / 5.530 ms` ZFS: `-98.7% / -96.4%` vs historical `113.0 / 129.1 ms`, `-97.8% / -94.0%` vs quiet `9e412dab`; `321/321` measure & `36/36` mixed pass) | Needs quiet-host (`load < 4.00`) 66-phase paired A/B run to formally close |
+| `#173` | Operations cost what they change, not vault size | **PARTIAL / OPEN** (`startup_recovery`, `open_note`, `refresh` confirmed `<= 2×` up to `100,000` notes with `0` replayed snapshots; `history_page` `2.14×` at `2.89 ms`; `save` still `4.93×` (`47.6 ms` p50, `commit.prepare` `9.90×`) and 100k seeding takes `1,580.5 s` with `2.36 GiB` `merkle_map_nodes`) | **Keep open** until `save` and `history_page` pass `<= 2×` at 100k and `save_p95 <= 50 ms` at 100k |
+| `#172` | Hold new capabilities until `#169` passes | **HOLD REMAINS ACTIVE** (`scaling gate passed: false`) | Recommend owner **keep hold** until `#169` emits `passed: true` |
+| `#182` | Roadmap tracker | First complete 3-tier 100k ZFS benchmark landed (`3/5` ops flat at 100k, `#17` `28×–77×` faster than historical baseline); `#169`, `#17`, `#173`, `#172` remain open for final `commit.prepare` / Merkle-cache cut and quiet-host admission | **Keep open** pending `#169` / `#17` / `#173` / `#172` |
+
+Local receipts retained under `~/.cache/mneme-bench/w17-2033ef0c` (and
+`/tmp/mneme-sustained-w17-2033ef0c` for `tmpfs`): `seed-1000.json`
+(`147a714e498fffec183f4d292d692bd1539d14913be55697bfe2aee38cd53d47`),
+`measure-1000.json` (`8c63bf8a6cbebef959d7d288e9283efb17217ce16040b3e913c842e9a18ce9ab`),
+`seed-10000.json` (`b4411920331d6b5df8cbf3f6d89d48468042ec37f1a517a70ca036359bff1073`),
+`measure-10000.json` (`c57de0f44896ba12ed48ad5a572716e8a8943a04e13147e47b6f18e92d0be724`),
+`seed-100000.json` (`b55c36bff86463af752cc73189e62a2702d1d38023212a6fee56e03a5e9c7053`),
+`measure-100000.json` (`e69ac59ac34477efbe12c010cdc4db44b7660eba30b40d626d58cbc6c88b0f01`),
+`gate.json` (`48291887a86669b362c8e34cf3e0bf61cf95353a285e87c22368c378bf2853da`),
+`sustained-zfs/measure.json` (`c2b3fa35f58e23b2db9f4de77d380e70feeebeabb4aeb14da2f858712154c794`),
+`sustained-zfs/mixed.json` (`b3c1b3c0bce6129abf3c0d5f461e36fccd31d4c4524ee9234a1d24dd16e23cd2`),
+tmpfs `measure.json` (`a4f4895e82675df62b7ad58e2f79d3398a3d123b269c9871dfabc931f06efce2`),
+and tmpfs `mixed.json` (`0b67ab481c5c07ba02788c5fa28bf3761dbdc3b26e73a51996c10df60c95df80`).
+
 ## What is measured
 
 Every LongMemEval question and every LMEB scene gets a fresh scratch workspace.
