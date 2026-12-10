@@ -14,6 +14,24 @@
 //! own digest, and an executed comparator the report still lists among its
 //! unexecuted axes.
 
+mod memo;
+mod memphis;
+mod memt;
+
+pub use memo::{
+    INTERROGATION_STAGE_COUNT, InterrogationStage, MEMO_ADAPTER_ID, MEMO_DESCRIPTOR_INDEX,
+    MEMO_RUNTIME_ID, MeMoConfig, MeMoInterrogationProbe, MeMoMemoryRecord, MeMoProtocolTrace,
+    MeMoReflectionAdapter, MeMoReflectionNote, REFLECTION_STEP_COUNT, ReflectionStep,
+};
+pub use memphis::{
+    MEMPHIS_ADAPTER_ID, MEMPHIS_DESCRIPTOR_INDEX, MEMPHIS_RUNTIME_ID, MemphisConfig,
+    MemphisMemoryItem, MemphisSeedPack, MemphisSeedingAdapter, MemphisTaskProbe,
+};
+pub use memt::{
+    MEMT_ADAPTER_ID, MEMT_DESCRIPTOR_INDEX, MEMT_RUNTIME_ID, MemTAssertionRevision,
+    MemTComparatorAdapter, MemTConfig, MemTEvolutionProbe, MemTOperation,
+};
+
 /// One metric an executed comparator produced.
 #[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -77,7 +95,7 @@ const NO_VECTOR_RUNNER: &str = "no dense-embedding vector runner is configured f
      BM25+dense-vector baseline, so no score is reported";
 
 /// The comparators the suite names, in report order.
-pub const DESCRIPTORS: [Descriptor; 6] = [
+pub const DESCRIPTORS: [Descriptor; 9] = [
     Descriptor {
         name: "Mem0",
         upstream: "https://github.com/mem0ai/mem0",
@@ -113,6 +131,24 @@ pub const DESCRIPTORS: [Descriptor; 6] = [
         upstream: "local baseline: BM25 lexical ranking fused with a dense embedding index",
         runtime: "a dense embedding model and a vector index runner",
         reason: NO_VECTOR_RUNNER,
+    },
+    Descriptor {
+        name: "MemT-1.0",
+        upstream: "local comparator: MemT-1.0 memory-native evolution over retained assertions and revisions",
+        runtime: "external memory-native evolution harness or in-crate MemT-1.0 comparator adapter",
+        reason: NO_ADAPTER,
+    },
+    Descriptor {
+        name: "Memphis",
+        upstream: "local comparator: Memphis compact provenance-bounded task-seeding handoff",
+        runtime: "external task-seeding harness or in-crate Memphis comparator adapter",
+        reason: NO_ADAPTER,
+    },
+    Descriptor {
+        name: "MIT MeMo",
+        upstream: "local comparator: MIT MeMo 5-step reflection synthesis and 3-stage multi-turn interrogation",
+        runtime: "external reflection-interrogation harness or in-crate MIT MeMo comparator adapter",
+        reason: NO_ADAPTER,
     },
 ];
 
@@ -560,6 +596,126 @@ fn usize_to_u64(value: usize) -> Result<u64, mneme_recall::treenav::TreeNavError
         mneme_recall::treenav::TreeNavError::InvalidConfig(
             "dataset length exceeds u64 range".to_owned(),
         )
+    })
+}
+
+/// Failure returned when a deterministic comparator adapter refuses invalid
+/// configuration, over-budget input, or cross-scope leakage.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum ComparatorAdapterError {
+    InvalidConfig(String),
+    BudgetExceeded(String),
+    ScopeViolation(String),
+}
+
+impl std::fmt::Display for ComparatorAdapterError {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::InvalidConfig(message) => {
+                write!(formatter, "invalid comparator config: {message}")
+            }
+            Self::BudgetExceeded(message) => {
+                write!(formatter, "comparator budget exceeded: {message}")
+            }
+            Self::ScopeViolation(message) => {
+                write!(formatter, "comparator scope violation: {message}")
+            }
+        }
+    }
+}
+
+impl std::error::Error for ComparatorAdapterError {}
+
+pub(super) struct ExecutedBinding {
+    pub descriptor: Descriptor,
+    pub adapter_version: String,
+    pub runtime_version: String,
+    pub dataset_digest: String,
+    pub metrics: Vec<ComparatorMetric>,
+}
+
+pub(super) struct Ratio {
+    pub numerator: u64,
+    pub denominator: u64,
+}
+
+pub(super) fn per_mille(ratio: Ratio) -> u64 {
+    ratio
+        .numerator
+        .saturating_mul(1_000)
+        .checked_div(ratio.denominator)
+        .unwrap_or(0)
+}
+
+pub(super) fn validate_scope_label(scope: &str) -> Result<(), ComparatorAdapterError> {
+    if scope.trim().is_empty() {
+        return Err(ComparatorAdapterError::ScopeViolation(
+            "allowed scope must not be empty".to_owned(),
+        ));
+    }
+    Ok(())
+}
+
+pub(super) fn usize_to_adapter_u64(value: usize) -> Result<u64, ComparatorAdapterError> {
+    u64::try_from(value).map_err(|_| {
+        ComparatorAdapterError::InvalidConfig("dataset length exceeds u64 range".to_owned())
+    })
+}
+
+pub(super) fn hash_adapter_field(
+    hasher: &mut blake3::Hasher,
+    text: &str,
+) -> Result<(), ComparatorAdapterError> {
+    let len = usize_to_adapter_u64(text.len())?;
+    hasher.update(&len.to_le_bytes());
+    hasher.update(text.as_bytes());
+    Ok(())
+}
+
+pub(super) fn tokenize_terms(text: &str) -> std::collections::BTreeSet<String> {
+    text.split(|ch: char| !ch.is_ascii_alphanumeric())
+        .filter(|tok| tok.len() >= 2 || tok.bytes().all(|b| b.is_ascii_digit()))
+        .filter(|tok| !tok.is_empty())
+        .map(str::to_ascii_lowercase)
+        .collect()
+}
+
+pub(super) fn overlap_with_text(
+    query_terms: &std::collections::BTreeSet<String>,
+    candidate_text: &str,
+) -> u64 {
+    let doc_terms = tokenize_terms(candidate_text);
+    query_terms
+        .iter()
+        .filter(|term| doc_terms.contains(*term))
+        .fold(0_u64, |acc, _| acc.saturating_add(1))
+}
+
+pub(super) fn build_executed_comparator(
+    binding: ExecutedBinding,
+) -> Result<Comparator, ComparatorAdapterError> {
+    let mut status = ComparatorStatus::Executed {
+        adapter_version: binding.adapter_version,
+        runtime_version: binding.runtime_version,
+        dataset_digest: binding.dataset_digest,
+        metrics: binding.metrics,
+        receipt_digest: String::new(),
+    };
+    let Some(bound) = receipt_digest(binding.descriptor.name, &status) else {
+        return Err(ComparatorAdapterError::InvalidConfig(
+            "failed to compute comparator execution receipt".to_owned(),
+        ));
+    };
+    if let ComparatorStatus::Executed { receipt_digest, .. } = &mut status {
+        *receipt_digest = bound;
+    }
+    debug_assert!(!binding.descriptor.name.is_empty());
+    debug_assert!(matches!(status, ComparatorStatus::Executed { .. }));
+    Ok(Comparator {
+        name: binding.descriptor.name.to_owned(),
+        upstream: binding.descriptor.upstream.to_owned(),
+        runtime: binding.descriptor.runtime.to_owned(),
+        status,
     })
 }
 
