@@ -161,17 +161,39 @@ impl Store {
         &mut self,
         journal: &mut super::Journal,
     ) -> Result<(crate::model::audio::Recording, crate::model::audio::Stream), String> {
-        self.start_with(journal, crate::model::audio::Recording::start_streaming)
+        self.start_with_cancel(
+            journal,
+            None,
+            crate::model::audio::Recording::start_streaming,
+        )
     }
 
-    fn start_with<T>(
+    /// Hold the barrier guard until the recording file has opened, observing
+    /// `cancel` before and during microphone opening. A cancelled open records
+    /// `Cancelled` (not `Failed`) and leaves no temporary audio behind.
+    pub fn start_recording_cancellable(
         &mut self,
         journal: &mut super::Journal,
+        cancel: std::sync::Arc<std::sync::atomic::AtomicBool>,
+    ) -> Result<(crate::model::audio::Recording, crate::model::audio::Stream), String> {
+        let opener_cancel = cancel.clone();
+        self.start_with_cancel(journal, Some(cancel.as_ref()), move |path| {
+            crate::model::audio::Recording::start_streaming_cancellable(path, opener_cancel)
+        })
+    }
+
+    fn start_with_cancel<T>(
+        &mut self,
+        journal: &mut super::Journal,
+        cancel: Option<&std::sync::atomic::AtomicBool>,
         open: impl FnOnce(std::path::PathBuf) -> Result<T, String>,
     ) -> Result<T, String> {
         self.check_journal(journal)?;
         if journal.lifecycle != super::Lifecycle::Starting {
             return Err("dictation is not awaiting a new microphone".to_owned());
+        }
+        if cancel.is_some_and(|flag| flag.load(std::sync::atomic::Ordering::Acquire)) {
+            return self.record_cancelled_open(journal);
         }
         self.check()?;
         let workspace = self.vault.open_workspace_handle().map_err(error)?;
@@ -186,6 +208,11 @@ impl Store {
         drop(guard);
         match result {
             Ok(input) => Ok(input),
+            Err(_)
+                if cancel.is_some_and(|flag| flag.load(std::sync::atomic::Ordering::Acquire)) =>
+            {
+                self.record_cancelled_open(journal)
+            }
             Err(reason) => {
                 journal.fence(super::Lifecycle::Failed, reason.as_str());
                 journal.original_unavailable_reason = Some("microphone did not open".to_owned());
@@ -198,6 +225,18 @@ impl Store {
                 Err(reason)
             }
         }
+    }
+
+    fn record_cancelled_open<T>(&mut self, journal: &mut super::Journal) -> Result<T, String> {
+        let reason = crate::model::audio::CANCELLED_OPEN_ERROR;
+        journal.fence(super::Lifecycle::Cancelled, reason);
+        journal.original_unavailable_reason =
+            Some("dictation cancelled: temporary audio discarded".to_owned());
+        self.save(journal)
+            .map_err(|error| format!("{reason}; could not record cancellation: {error}"))?;
+        self.discard_audio()
+            .map_err(|error| format!("{reason}; incomplete capture cleanup failed: {error}"))?;
+        Err(reason.to_owned())
     }
 
     fn check_journal(&self, journal: &super::Journal) -> Result<(), String> {
@@ -626,7 +665,7 @@ mod tests {
             String::new(),
         )?;
         let reason = "the input stopped before opening its capture";
-        let refused = store.start_with(&mut journal, |path| {
+        let refused = store.start_with_cancel(&mut journal, None, |path| {
             std::fs::write(path, b"incomplete header").map_err(super::error)?;
             Err::<(), String>(reason.to_owned())
         });
@@ -641,6 +680,80 @@ mod tests {
         assert_eq!(session.journal.last_error.as_deref(), Some(reason));
         assert!(!session.journal.original_available);
         assert!(!audio.try_exists().map_err(super::error)?);
+        Ok(())
+    }
+
+    #[test]
+    fn cancelled_open_records_cancelled_and_discards_temporary_audio() -> Result<(), String> {
+        let temp = tempfile::tempdir().map_err(super::error)?;
+        let _workspace = mneme_store::Workspace::create(
+            temp.path(),
+            mneme_store::WorkspaceConfig::new(
+                Box::new(mneme_store::SystemClock),
+                Box::new(mneme_store::NoFaults),
+            ),
+        )
+        .map_err(super::error)?;
+        let scope = mneme_core::ScopeId::new(mneme_core::ScopeClass::Project, "input")
+            .map_err(super::error)?;
+        let vault = crate::notes::Vault::open(temp.path(), "open-cancel", scope);
+        let document = vault
+            .create_note("Input cancel", mneme_notes::Format::Markdown)
+            .map_err(super::error)?;
+        let controller = vault.open_note(document).map_err(super::error)?;
+
+        // Case 1: cancelled before open even starts -> opener is never called.
+        let (mut store, mut journal) = super::Store::create(
+            &vault,
+            &controller,
+            super::super::Retention::Retained,
+            String::new(),
+        )?;
+        let cancel = std::sync::atomic::AtomicBool::new(true);
+        let mut called = false;
+        let pre_cancelled = store.start_with_cancel(&mut journal, Some(&cancel), |_path| {
+            called = true;
+            Ok::<(), String>(())
+        });
+        assert_eq!(
+            pre_cancelled,
+            Err(crate::model::audio::CANCELLED_OPEN_ERROR.to_owned())
+        );
+        assert!(!called, "opener ran despite pre-cancelled flag");
+        let audio_one = store.audio_path();
+        drop(store);
+        assert!(!audio_one.try_exists().map_err(super::error)?);
+
+        // Case 2: cancelled while open is in flight -> records Cancelled and cleans partial audio.
+        let (mut store, mut journal) = super::Store::create(
+            &vault,
+            &controller,
+            super::super::Retention::Retained,
+            String::new(),
+        )?;
+        let cancel = std::sync::atomic::AtomicBool::new(false);
+        let mid_cancelled = store.start_with_cancel(&mut journal, Some(&cancel), |path| {
+            std::fs::write(path, b"partial header").map_err(super::error)?;
+            cancel.store(true, std::sync::atomic::Ordering::Release);
+            Err::<(), String>(crate::model::audio::CANCELLED_OPEN_ERROR.to_owned())
+        });
+        assert_eq!(
+            mid_cancelled,
+            Err(crate::model::audio::CANCELLED_OPEN_ERROR.to_owned())
+        );
+        let audio_two = store.audio_path();
+        drop(store);
+        assert!(!audio_two.try_exists().map_err(super::error)?);
+
+        let sessions = super::discover(&vault, document)?;
+        assert_eq!(sessions.len(), 2);
+        for session in sessions {
+            assert_eq!(
+                session.journal.lifecycle,
+                super::super::Lifecycle::Cancelled
+            );
+            assert!(!session.journal.original_available);
+        }
         Ok(())
     }
 }

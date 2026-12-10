@@ -269,6 +269,21 @@ counted as missed. Scorer 2 locates words inside recognized paragraphs (see
 Natural cursive, code, formulas, strikeouts and margins still have no
 independently labelled pages here.
 
+**Qualification audit on `aspen3` (2026-12-10, engine `921ec40`).** The
+`PaddleOCR-VL-1.6-GGUF`, `mmproj`, `PP-DocLayoutV3`, `PaddleOCR-VL-1.6`, and
+`PP-LCNet_x1_0_doc_ori` weights remain cached under
+`~/.cache/mneme-media-runtimes/ocr/` and `~/.cache/huggingface/hub/`, and
+`llama-server` is present in `/nix/store`. However, held-out natural
+handwriting qualification (task 3.4) remains blocked on this host because:
+(1) the cached `paddleocr` venv Python symlink target
+(`/nix/store/cny6mhn7k1jaj10nj9ix86mzkh6wai1g-python3-3.12.15/bin/python3.12`)
+was garbage-collected from `/nix/store`, (2) `/tmp/mneme-bench/qual` and
+`/tmp/mneme-ocr` were cleared, and (3) no independently authored held-out
+natural handwriting corpus covering cursive, technical names, code, numbers,
+strikeouts, margins, formulas, tables, diagrams, and poor photos is present
+locally (only synthetic Caveat-rendered controls remain cached). The change
+therefore remains unarchived with no handwriting accuracy claim.
+
 ### Recovered CPU runtime control
 
 On app `c49cb3c`, engine `753edaab21e30923a9eb69488075ac51a55a2b91`, a

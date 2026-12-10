@@ -11,9 +11,17 @@ pub(in crate::shell::desktop) const TICK: std::time::Duration =
 const MAX_SHOWN_UTTERANCES: usize = 64;
 
 #[derive(Debug)]
+struct Opening {
+    token: u64,
+    target: Target,
+    cancel: std::sync::Arc<std::sync::atomic::AtomicBool>,
+    is_cancelled: bool,
+}
+
+#[derive(Debug)]
 pub(in crate::shell::desktop) struct Panel {
     pub(in crate::shell::desktop) active: Option<Active>,
-    starting: Option<(u64, Target)>,
+    starting: Option<Opening>,
     next: u64,
     finishing: bool,
     pub(in crate::shell::desktop) keep_audio: bool,
@@ -119,16 +127,16 @@ pub(in crate::shell::desktop) fn is_active(state: &State) -> bool {
     state.dictating.active.is_some() || state.dictating.starting.is_some()
 }
 
+/// True while live dictation owns or is still tearing down an input session.
+pub(in crate::shell::desktop) fn is_busy(state: &State) -> bool {
+    is_active(state) || state.dictating.finishing
+}
+
 pub(in crate::shell::desktop) fn update(state: &mut State, event: Event) -> iced::Task<Message> {
     match event {
         Event::Start => start(state, None),
         Event::Recover(session) => start(state, Some(session)),
-        Event::Stop => stop(
-            state,
-            mneme_desktop::model::dictation::Lifecycle::Complete,
-            "stopped; provisional text was not committed",
-            false,
-        ),
+        Event::Stop => update_stop(state),
         Event::Cancel => update_cancel(state),
         Event::KeepAudio(keep) => {
             if !is_active(state) {
@@ -174,13 +182,32 @@ pub(in crate::shell::desktop) fn update(state: &mut State, event: Event) -> iced
     }
 }
 
-fn update_cancel(state: &mut State) -> iced::Task<Message> {
-    if state.dictating.starting.is_some() {
-        // Keep the opening lease until its result arrives, but revoke
-        // its token. A second microphone must not race this one.
+fn cancel_pending_open(state: &mut State, message: &str) {
+    if let Some(opening) = state.dictating.starting.as_mut() {
+        // Keep the opening lease until its result arrives, but revoke its
+        // token and signal the opener immediately so a late microphone never
+        // starts capturing or races a second open.
+        opening
+            .cancel
+            .store(true, std::sync::atomic::Ordering::Release);
+        opening.is_cancelled = true;
         state.dictating.next = state.dictating.next.saturating_add(1);
-        state.dictating.message = "cancelling the pending dictation input".to_owned();
+        state.dictating.message = message.to_owned();
     }
+}
+
+fn update_stop(state: &mut State) -> iced::Task<Message> {
+    cancel_pending_open(state, "stopping the pending dictation input");
+    stop(
+        state,
+        mneme_desktop::model::dictation::Lifecycle::Complete,
+        "stopped; provisional text was not committed",
+        false,
+    )
+}
+
+fn update_cancel(state: &mut State) -> iced::Task<Message> {
+    cancel_pending_open(state, "cancelling the pending dictation input");
     stop(
         state,
         mneme_desktop::model::dictation::Lifecycle::Cancelled,
@@ -207,18 +234,35 @@ pub(in crate::shell::desktop) fn guard(state: &mut State) -> iced::Task<Message>
         super::media::stop(state);
         reset_review(state);
     }
+    let is_delete = matches!(
+        state.work.command.instruction.as_ref(),
+        Some(commands::CommandInstruction::Note(
+            commands::NoteInstruction::Delete
+        ))
+    );
+    let current_target = Target::capture(state);
+    if let Some(opening) = state.dictating.starting.as_mut()
+        && current_target.as_ref() != Some(&opening.target)
+    {
+        if !opening
+            .cancel
+            .swap(true, std::sync::atomic::Ordering::AcqRel)
+        {
+            state.dictating.next = state.dictating.next.saturating_add(1);
+        }
+        if is_delete {
+            opening.is_cancelled = true;
+            state.dictating.message =
+                "dictation opening cancelled before forgetting the note".to_owned();
+        }
+    }
     let has_changed = state
         .dictating
         .active
         .as_ref()
-        .is_some_and(|active| Target::capture(state).as_ref() != Some(&active.target));
+        .is_some_and(|active| current_target.as_ref() != Some(&active.target));
     if has_changed {
-        if matches!(
-            state.work.command.instruction.as_ref(),
-            Some(commands::CommandInstruction::Note(
-                commands::NoteInstruction::Delete
-            ))
-        ) {
+        if is_delete {
             // Do not race the forget barrier by admitting this active recording.
             return stop(
                 state,
@@ -274,6 +318,7 @@ fn start(state: &mut State, recover: Option<String>) -> iced::Task<Message> {
         state.dictating.message = "dictation selection exceeds 16 KiB".to_owned();
         return iced::Task::none();
     }
+    let cancel = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
     let launch = Launch {
         vault,
         controller,
@@ -281,10 +326,16 @@ fn start(state: &mut State, recover: Option<String>) -> iced::Task<Message> {
         directory,
         selection,
         is_audio_kept: state.dictating.keep_audio,
+        cancel: cancel.clone(),
     };
     state.dictating.next = state.dictating.next.saturating_add(1);
     let token = state.dictating.next;
-    state.dictating.starting = Some((token, target));
+    state.dictating.starting = Some(Opening {
+        token,
+        target,
+        cancel,
+        is_cancelled: false,
+    });
     state.dictating.message =
         "opening the pinned streaming backend; no provisional words enter the draft".to_owned();
     let is_recovery = recover.is_some();
@@ -315,6 +366,7 @@ struct Launch {
     directory: Option<std::path::PathBuf>,
     selection: String,
     is_audio_kept: bool,
+    cancel: std::sync::Arc<std::sync::atomic::AtomicBool>,
 }
 
 /// An explicit recovery reopens the retained session it names instead of
@@ -334,15 +386,47 @@ fn reopen(launch: Launch, session: &str) -> Result<Active, String> {
     })
 }
 
+fn abort_cancelled_open(
+    store: &mut mneme_desktop::model::dictation::files::Store,
+    journal: &mut mneme_desktop::model::dictation::Journal,
+    recording: Option<mneme_desktop::model::audio::Recording>,
+    runner: Option<mneme_desktop::model::dictation::streaming::Runner>,
+) -> Result<Active, String> {
+    if let Some(runner) = runner {
+        runner.cancel();
+    }
+    if let Some(recording) = recording {
+        let _stopped = recording.stop();
+    }
+    let reason = mneme_desktop::model::audio::CANCELLED_OPEN_ERROR;
+    journal.fence(
+        mneme_desktop::model::dictation::Lifecycle::Cancelled,
+        reason,
+    );
+    journal.original_unavailable_reason =
+        Some("dictation cancelled: temporary audio discarded".to_owned());
+    store.discard_audio()?;
+    store.save(journal)?;
+    Err(reason.to_owned())
+}
+
 /// A new session pins the backend, then creates the durable store and journal
-/// before any audio is captured.
+/// before any audio is captured. Cancellation is checked at every step so a
+/// cancelled open never starts streaming or strands an open microphone.
 fn open_streaming(launch: Launch) -> Result<Active, String> {
+    if launch.cancel.load(std::sync::atomic::Ordering::Acquire) {
+        return Err(mneme_desktop::model::audio::CANCELLED_OPEN_ERROR.to_owned());
+    }
     let settings =
         mneme_desktop::model::dictation::streaming::Settings::load(launch.directory.as_deref())?
             .ok_or("no dictation.json is configured; record-then-transcribe remains available")?;
     // Check large artifact identities before starting capture.
     let (connection, identity) =
         mneme_desktop::model::dictation::streaming::Connection::connect(&settings)?;
+    if launch.cancel.load(std::sync::atomic::Ordering::Acquire) {
+        drop(connection);
+        return Err(mneme_desktop::model::audio::CANCELLED_OPEN_ERROR.to_owned());
+    }
     let (mut store, mut journal) = mneme_desktop::model::dictation::files::Store::create(
         &launch.vault,
         &launch.controller,
@@ -354,14 +438,18 @@ fn open_streaming(launch: Launch) -> Result<Active, String> {
         launch.selection,
     )?;
     journal.backend_identity = Some(identity);
-    let (recording, audio) = store.start_recording(&mut journal)?;
+    let (recording, audio) =
+        store.start_recording_cancellable(&mut journal, launch.cancel.clone())?;
+    if launch.cancel.load(std::sync::atomic::Ordering::Acquire) {
+        drop(connection);
+        return abort_cancelled_open(&mut store, &mut journal, Some(recording), None);
+    }
     let (channels, rate) = recording.format();
     journal.channels = channels;
     journal.sample_rate = rate;
-    let runner = mneme_desktop::model::dictation::streaming::Runner::start(
+    let runner = match mneme_desktop::model::dictation::streaming::Runner::start(
         connection, audio, channels, rate,
-    );
-    let runner = match runner {
+    ) {
         Ok(value) => value,
         Err(error) => {
             let _stopped = recording.stop();
@@ -369,13 +457,15 @@ fn open_streaming(launch: Launch) -> Result<Active, String> {
                 mneme_desktop::model::dictation::Lifecycle::Failed,
                 error.clone(),
             );
-            if journal.retention == mneme_desktop::model::dictation::Retention::NonRetained {
-                store.discard_audio()?;
-            }
+            journal.original_unavailable_reason = Some("dictation stream did not start".to_owned());
+            store.discard_audio()?;
             store.save(&journal)?;
             return Err(error);
         }
     };
+    if launch.cancel.load(std::sync::atomic::Ordering::Acquire) {
+        return abort_cancelled_open(&mut store, &mut journal, Some(recording), Some(runner));
+    }
     journal.lifecycle = mneme_desktop::model::dictation::Lifecycle::Listening;
     store.save(&journal)?;
     Ok(Active {
@@ -399,7 +489,7 @@ fn started(state: &mut State, token: u64, result: Started, recovery: bool) -> ic
                 .dictating
                 .starting
                 .as_ref()
-                .is_some_and(|(id, _)| *id == token)
+                .is_some_and(|opening| opening.token == token)
             {
                 state.dictating.starting = None;
                 state.dictating.message = error;
@@ -411,20 +501,28 @@ fn started(state: &mut State, token: u64, result: Started, recovery: bool) -> ic
         .dictating
         .starting
         .as_ref()
-        .is_some_and(|(id, _)| *id == token)
+        .is_some_and(|opening| opening.token == token)
     {
         state.dictating.starting.take()
     } else {
         None
     };
-    if token != state.dictating.next
-        || expected.as_ref().map(|(id, target)| (*id, target)) != Some((token, &active.target))
-        || Target::capture(state).as_ref() != Some(&active.target)
-    {
-        fence_stale_open(
-            &mut active,
-            expected.is_some() && token != state.dictating.next && !recovery,
-        );
+    let is_stale = token != state.dictating.next
+        || expected.as_ref().is_none_or(|opening| {
+            opening.token != token || opening.target != active.target || opening.is_cancelled
+        })
+        || Target::capture(state).as_ref() != Some(&active.target);
+    if is_stale {
+        if recovery {
+            drop(active);
+            state.dictating.message =
+                "dictation recovery cancelled because the target changed".to_owned();
+            return iced::Task::none();
+        }
+        let is_cancelled = expected
+            .as_ref()
+            .is_some_and(|opening| opening.is_cancelled);
+        fence_stale_open(&mut active, is_cancelled);
         return finish_active(state, active, true);
     }
     if recovery {

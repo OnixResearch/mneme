@@ -563,6 +563,27 @@ This exercises a real pending open in the production Linux recorder with a
 virtual input. It does not show physical microphone removal, cross-process
 exclusion or speech quality.
 
+Cooperative open-cancellation and disconnect fencing (2026-12-10, engine
+`921ec40`): a shared cancellation flag now propagates from `Panel::starting`
+into `open_streaming`, `Store::start_recording_cancellable`, and
+`Recording::start_streaming_cancellable`. Cancelling, stopping, changing
+target, or confirming **Delete forever** while an open is in flight signals
+the opener immediately so a late-opened microphone is dropped without creating
+a WAV file or pulling samples, records `Cancelled` rather than `Failed`, and
+holds `InputLease` until device teardown completes. Voice-note recording is
+also blocked while dictation is `finishing` (`dictating::is_busy`), stale
+recovery delivery drops `Active` without altering or deleting a recoverable
+session's retained WAV, mid-frame device disconnection clips to whole frames
+and sets `Stream::is_interrupted()`, and `Runner` checks both cancellation and
+`is_interrupted()` before forwarding PCM or server replies. Verified by
+`cargo test --locked -p mneme-desktop --lib -- model::dictation model::audio
+shell::desktop::editing::dictating` (42/42 passed) and `dictationcmd::` (4/4
+passed). On `aspen3` (2026-12-10), `sherpa-onnx-online-websocket-server`
+v1.12.20 is absent from PATH, `/nix/store`, and `~/.cache/mneme-media-runtimes/`,
+no unseen multi-speaker/spontaneous speech corpus with independently authored
+truth/speech-end labels is cached locally, and physical microphone
+capture/unplug qualification remains open.
+
 ## Input interruption and timed-original refusal
 
 The packaged Linux desktop in Xvfb used a private ALSA/Pulse microphone and

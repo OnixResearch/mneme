@@ -307,15 +307,28 @@ pub struct Connection {
 
 #[cfg(not(target_os = "android"))]
 impl Connection {
+    pub fn connect(settings: &Settings) -> Result<(Self, String), String> {
+        let identity = settings.identity()?;
+        let connection = Self::connect_socket(
+            settings.endpoint,
+            settings.sample_rate,
+            settings.max_session_seconds,
+        )?;
+        Ok((connection, identity))
+    }
+
     // The stream's latency clock starts at connection; tungstenite's
     // WebSocketConfig is #[non_exhaustive], so it can only be built from
     // its default.
     #[allow(unknown_lints, ambient_clock, explicit_defaults)]
-    pub fn connect(settings: &Settings) -> Result<(Self, String), String> {
-        let identity = settings.identity()?;
+    fn connect_socket(
+        endpoint: std::net::SocketAddr,
+        rate: u32,
+        max_session_seconds: u32,
+    ) -> Result<Self, String> {
         let timeout = std::time::Duration::from_secs(3);
-        let socket = std::net::TcpStream::connect_timeout(&settings.endpoint, timeout)
-            .map_err(|e| e.to_string())?;
+        let socket =
+            std::net::TcpStream::connect_timeout(&endpoint, timeout).map_err(|e| e.to_string())?;
         socket
             .set_write_timeout(Some(timeout))
             .map_err(|e| e.to_string())?;
@@ -327,7 +340,7 @@ impl Connection {
             .max_frame_size(Some(MAX_REPLY))
             .max_write_buffer_size(1024 * 1024);
         let (socket, _) = tungstenite::client::client_with_config(
-            format!("ws://{}/", settings.endpoint).as_str(),
+            format!("ws://{endpoint}/").as_str(),
             socket,
             Some(config),
         )
@@ -337,20 +350,24 @@ impl Connection {
             .set_read_timeout(Some(std::time::Duration::from_millis(2)))
             .map_err(|e| e.to_string())?;
         let started = std::time::Instant::now();
-        Ok((
-            Self {
-                socket,
-                started,
-                rate: settings.sample_rate,
-                frames: 0,
-                input_pcm_bytes: 0,
-                max_frames: u64::from(settings.max_session_seconds)
-                    * u64::from(settings.sample_rate),
-                finished: false,
-                eof: false,
-            },
-            identity,
-        ))
+        Ok(Self {
+            socket,
+            started,
+            rate,
+            frames: 0,
+            input_pcm_bytes: 0,
+            max_frames: u64::from(max_session_seconds) * u64::from(rate),
+            finished: false,
+            eof: false,
+        })
+    }
+
+    #[cfg(test)]
+    fn connect_loopback(
+        endpoint: std::net::SocketAddr,
+        max_session_seconds: u32,
+    ) -> Result<Self, String> {
+        Self::connect_socket(endpoint, 16_000, max_session_seconds)
     }
 
     /// Interleaved PCM is mixed at its actual device rate. The server's
@@ -493,37 +510,89 @@ impl Runner {
         let (sender, events) = std::sync::mpsc::sync_channel(64);
         let cancel = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
         let stop = cancel.clone();
-        let worker = std::thread::Builder::new().name("mneme-live-dictation".to_owned()).spawn(move || {
-            let run = || -> Result<Stats, String> {
-                loop {
-                    if stop.load(std::sync::atomic::Ordering::Acquire) { return Ok(connection.stats()); }
-                    if audio.lost_samples() != 0 { return Err("live PCM queue overflowed or capture lost samples; dictation interrupted, WAV recovery remains available".to_owned()); }
-                    match audio.recv_timeout(std::time::Duration::from_millis(10)) {
-                        Ok(chunk) => {
-                            if chunk.start_frame != connection.frames { return Err("live PCM has an original-time gap".to_owned()); }
-                            connection.send_pcm(chunk.bytes.as_slice(), channels, rate)?;
-                            let delivered_ms = super::frame_ms(connection.frames, rate)?;
-                            let backlog = connection.elapsed_ms().saturating_sub(delivered_ms);
-                            if backlog > MAX_PENDING_AUDIO_MS { return Err("PCM delivery fell more than four seconds behind capture".to_owned()); }
-                        },
-                        Err(std::sync::mpsc::RecvTimeoutError::Timeout) => {},
-                        Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => return Err("microphone was interrupted; no late insertion is permitted".to_owned()),
-                    }
-                    // Bounded work per pass also prevents a noisy peer starving capture.
-                    for _ in 0..16 {
-                        let Some(result) = connection.read()? else { break; };
-                        sender.try_send(result).map_err(|_| "dictation result queue is full or detached".to_owned())?;
-                    }
-                }
-            };
-            let mut run = run;
-            run()
-        }).map_err(|e| e.to_string())?;
+        let worker = std::thread::Builder::new()
+            .name("mneme-live-dictation".to_owned())
+            .spawn(move || stream_loop(&mut connection, &audio, &stop, &sender, (channels, rate)))
+            .map_err(|e| e.to_string())?;
         Ok(Self {
             cancel,
             events,
             worker: Some(worker),
         })
+    }
+}
+
+#[cfg(not(target_os = "android"))]
+fn stream_loop(
+    connection: &mut Connection,
+    audio: &crate::model::audio::Stream,
+    stop: &std::sync::atomic::AtomicBool,
+    sender: &std::sync::mpsc::SyncSender<Hypothesis>,
+    (channels, rate): (u16, u32),
+) -> Result<Stats, String> {
+    let interrupted = "microphone was interrupted; no late insertion is permitted";
+    loop {
+        if stop.load(std::sync::atomic::Ordering::Acquire) {
+            return Ok(connection.stats());
+        }
+        if audio.is_interrupted() {
+            return Err(interrupted.to_owned());
+        }
+        if audio.lost_samples() != 0 {
+            return Err(
+                "live PCM queue overflowed or capture lost samples; dictation interrupted, WAV recovery remains available"
+                    .to_owned(),
+            );
+        }
+        match audio.recv_timeout(std::time::Duration::from_millis(10)) {
+            Ok(chunk) => {
+                if stop.load(std::sync::atomic::Ordering::Acquire) {
+                    return Ok(connection.stats());
+                }
+                if audio.is_interrupted() {
+                    return Err(interrupted.to_owned());
+                }
+                if chunk.start_frame != connection.frames {
+                    return Err("live PCM has an original-time gap".to_owned());
+                }
+                connection.send_pcm(chunk.bytes.as_slice(), channels, rate)?;
+                let delivered_ms = super::frame_ms(connection.frames, rate)?;
+                let backlog = connection.elapsed_ms().saturating_sub(delivered_ms);
+                if backlog > MAX_PENDING_AUDIO_MS {
+                    return Err(
+                        "PCM delivery fell more than four seconds behind capture".to_owned()
+                    );
+                }
+            }
+            Err(std::sync::mpsc::RecvTimeoutError::Timeout) => {}
+            Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => {
+                if stop.load(std::sync::atomic::Ordering::Acquire) {
+                    return Ok(connection.stats());
+                }
+                return Err(interrupted.to_owned());
+            }
+        }
+        // Bounded work per pass also prevents a noisy peer starving capture.
+        for _ in 0..16 {
+            if stop.load(std::sync::atomic::Ordering::Acquire) {
+                return Ok(connection.stats());
+            }
+            if audio.is_interrupted() {
+                return Err(interrupted.to_owned());
+            }
+            let Some(result) = connection.read()? else {
+                break;
+            };
+            if stop.load(std::sync::atomic::Ordering::Acquire) {
+                return Ok(connection.stats());
+            }
+            if audio.is_interrupted() {
+                return Err(interrupted.to_owned());
+            }
+            sender
+                .try_send(result)
+                .map_err(|_| "dictation result queue is full or detached".to_owned())?;
+        }
     }
 }
 
@@ -614,5 +683,135 @@ mod tests {
             )
             .is_err()
         );
+    }
+
+    #[cfg(not(target_os = "android"))]
+    fn chunk(start_frame: u64, frames: u64) -> crate::model::audio::Chunk {
+        crate::model::audio::Chunk {
+            start_frame,
+            frames,
+            bytes: std::sync::Arc::new(vec![0_u8; (frames as usize) * 2]),
+        }
+    }
+
+    #[cfg(not(target_os = "android"))]
+    fn spawn_ws_echo(
+        received_frames: std::sync::Arc<std::sync::atomic::AtomicU64>,
+        reply_on_chunk: &'static str,
+    ) -> (std::net::SocketAddr, std::thread::JoinHandle<()>) {
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").expect("loopback listener");
+        let addr = listener.local_addr().expect("local addr");
+        let handle = std::thread::spawn(move || {
+            let Ok((stream, _)) = listener.accept() else {
+                return;
+            };
+            let _ = stream.set_read_timeout(Some(std::time::Duration::from_millis(50)));
+            let Ok(mut ws) = tungstenite::accept(stream) else {
+                return;
+            };
+            let deadline = std::time::Instant::now() + std::time::Duration::from_secs(3);
+            while std::time::Instant::now() < deadline {
+                match ws.read() {
+                    Ok(tungstenite::Message::Binary(payload)) => {
+                        let frames = (payload.len() / 4) as u64;
+                        received_frames.fetch_add(frames, std::sync::atomic::Ordering::Release);
+                        if !reply_on_chunk.is_empty() {
+                            let _ = ws.send(tungstenite::Message::Text(reply_on_chunk.into()));
+                        }
+                    }
+                    Ok(tungstenite::Message::Close(_)) => break,
+                    Ok(_) => {}
+                    Err(tungstenite::Error::Io(e))
+                        if matches!(
+                            e.kind(),
+                            std::io::ErrorKind::WouldBlock | std::io::ErrorKind::TimedOut
+                        ) => {}
+                    Err(_) => break,
+                }
+            }
+        });
+        (addr, handle)
+    }
+
+    #[cfg(not(target_os = "android"))]
+    #[test]
+    fn cancel_fences_runner_without_forwarding_post_cancel_frames_or_replies() {
+        let received = std::sync::Arc::new(std::sync::atomic::AtomicU64::new(0));
+        let (addr, server) = spawn_ws_echo(
+            received.clone(),
+            r#"{"text":"late reply","segment":0,"start_time":0.0,"is_final":true}"#,
+        );
+        let connection = Connection::connect_loopback(addr, 30).expect("connect");
+        let (tx, rx) = std::sync::mpsc::sync_channel(8);
+        let lost = std::sync::Arc::new(std::sync::atomic::AtomicU64::new(0));
+        let interrupted = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let stream = crate::model::audio::Stream::for_test(rx, lost, interrupted);
+        let mut runner = Runner::start(connection, stream, 1, 16_000).expect("start runner");
+
+        // Cancel before pushing any chunk; post-cancel frames must never be forwarded.
+        runner.cancel();
+        let stats = runner.wait().expect("worker handle").expect("clean cancel");
+        let _ = tx.try_send(chunk(0, 1600));
+        assert_eq!(stats.frames, 0);
+        assert_eq!(received.load(std::sync::atomic::Ordering::Acquire), 0);
+        assert!(runner.events.try_recv().is_err());
+        drop(tx);
+        let _ = server.join();
+    }
+
+    #[cfg(not(target_os = "android"))]
+    #[test]
+    fn device_interruption_stops_runner_without_forwarding_buffered_frames() {
+        let received = std::sync::Arc::new(std::sync::atomic::AtomicU64::new(0));
+        let (addr, server) = spawn_ws_echo(
+            received.clone(),
+            r#"{"text":"post disconnect","segment":0,"start_time":0.0,"is_final":true}"#,
+        );
+        let connection = Connection::connect_loopback(addr, 30).expect("connect");
+        let (tx, rx) = std::sync::mpsc::sync_channel(8);
+        let lost = std::sync::Arc::new(std::sync::atomic::AtomicU64::new(0));
+        let interrupted = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(true));
+        // Queue a chunk AND mark the stream interrupted before starting: the runner must
+        // refuse buffered post-disconnect frames instead of sending them to the backend.
+        tx.send(chunk(0, 1600)).expect("buffered chunk");
+        let stream = crate::model::audio::Stream::for_test(rx, lost, interrupted);
+        let mut runner = Runner::start(connection, stream, 1, 16_000).expect("start runner");
+
+        let outcome = runner.wait().expect("worker handle");
+        assert!(
+            outcome
+                .as_ref()
+                .is_err_and(|error| error.contains("microphone was interrupted")),
+            "expected interruption error, got {outcome:?}"
+        );
+        assert_eq!(received.load(std::sync::atomic::Ordering::Acquire), 0);
+        assert!(runner.events.try_recv().is_err());
+        drop(tx);
+        let _ = server.join();
+    }
+
+    #[cfg(not(target_os = "android"))]
+    #[test]
+    fn channel_disconnect_and_lost_samples_interrupt_runner() {
+        for simulate_loss in [false, true] {
+            let received = std::sync::Arc::new(std::sync::atomic::AtomicU64::new(0));
+            let (addr, server) = spawn_ws_echo(received, "");
+            let connection = Connection::connect_loopback(addr, 30).expect("connect");
+            let (tx, rx) = std::sync::mpsc::sync_channel(8);
+            let lost = std::sync::Arc::new(std::sync::atomic::AtomicU64::new(if simulate_loss {
+                16
+            } else {
+                0
+            }));
+            let interrupted = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+            let stream = crate::model::audio::Stream::for_test(rx, lost, interrupted);
+            let mut runner = Runner::start(connection, stream, 1, 16_000).expect("start runner");
+            if !simulate_loss {
+                drop(tx);
+            }
+            let outcome = runner.wait().expect("worker handle");
+            assert!(outcome.is_err(), "expected interruption error");
+            let _ = server.join();
+        }
     }
 }

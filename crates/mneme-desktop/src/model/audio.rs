@@ -358,11 +358,16 @@ pub struct Chunk {
     pub bytes: std::sync::Arc<Vec<u8>>,
 }
 
-/// Live PCM delivery. A nonzero lost-sample count means the recognizer must
-/// stop consuming this stream; the WAV recording continues independently.
+/// Error reported when a pending microphone opening is cancelled before capture starts.
+pub const CANCELLED_OPEN_ERROR: &str = "dictation was cancelled while input opened";
+
+/// Live PCM delivery. A nonzero lost-sample count or interruption means the
+/// recognizer must stop consuming this stream; the WAV recording continues
+/// independently.
 pub struct Stream {
     chunks: std::sync::mpsc::Receiver<Chunk>,
     lost_samples: std::sync::Arc<std::sync::atomic::AtomicU64>,
+    interrupted: std::sync::Arc<std::sync::atomic::AtomicBool>,
 }
 
 impl Stream {
@@ -377,6 +382,24 @@ impl Stream {
     /// Samples which could not be written to either bounded stream queue.
     pub fn lost_samples(&self) -> u64 {
         self.lost_samples.load(std::sync::atomic::Ordering::Relaxed)
+    }
+
+    /// Whether the underlying input reported an error or stream loss.
+    pub fn is_interrupted(&self) -> bool {
+        self.interrupted.load(std::sync::atomic::Ordering::Acquire)
+    }
+
+    #[cfg(test)]
+    pub(crate) fn for_test(
+        chunks: std::sync::mpsc::Receiver<Chunk>,
+        lost_samples: std::sync::Arc<std::sync::atomic::AtomicU64>,
+        interrupted: std::sync::Arc<std::sync::atomic::AtomicBool>,
+    ) -> Self {
+        Self {
+            chunks,
+            lost_samples,
+            interrupted,
+        }
     }
 }
 
@@ -398,7 +421,7 @@ impl Drop for Recording {
     fn drop(&mut self) {
         // A failed journal/draft write or a closing window must not leave a
         // detached input recording for the rest of its four-hour bound.
-        self.stop.store(true, std::sync::atomic::Ordering::Relaxed);
+        self.stop.store(true, std::sync::atomic::Ordering::Release);
     }
 }
 
@@ -433,7 +456,21 @@ impl Recording {
     /// stream loss instead of growing an unbounded queue or altering the WAV.
     /// This shares the same input reservation as [`Self::start`].
     pub fn start_streaming(path: std::path::PathBuf) -> Result<(Recording, Stream), String> {
-        imp::start_streaming(path)
+        Self::start_streaming_cancellable(
+            path,
+            std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false)),
+        )
+    }
+
+    /// Start a streaming capture whose pending microphone opening observes
+    /// `cancel`. If `cancel` becomes true before or while the input opens, the
+    /// late device is closed immediately without creating capture bytes and the
+    /// input lease is held until that close finishes.
+    pub fn start_streaming_cancellable(
+        path: std::path::PathBuf,
+        cancel: std::sync::Arc<std::sync::atomic::AtomicBool>,
+    ) -> Result<(Recording, Stream), String> {
+        imp::start_streaming_cancellable(path, cancel)
     }
 
     /// Seconds recorded so far.
@@ -451,7 +488,7 @@ impl Recording {
     /// what was written, recovered as a recording the program stopped
     /// during is.
     pub fn stop(mut self) -> Result<Recorded, String> {
-        self.stop.store(true, std::sync::atomic::Ordering::Relaxed);
+        self.stop.store(true, std::sync::atomic::Ordering::Release);
         match self.done.recv_timeout(STOP_WAIT) {
             Ok(result) => {
                 // The thread has sent its last word; it ends at once.
@@ -639,46 +676,79 @@ mod imp {
         }
     }
 
+    trait InputSource: Iterator<Item = f32> {
+        fn channels(&self) -> u16;
+        fn sample_rate(&self) -> u32;
+    }
+
+    impl InputSource for rodio::microphone::Microphone {
+        fn channels(&self) -> u16 {
+            rodio::Source::channels(self).get()
+        }
+
+        fn sample_rate(&self) -> u32 {
+            rodio::Source::sample_rate(self).get()
+        }
+    }
+
+    struct StreamSink {
+        sender: std::sync::mpsc::SyncSender<super::Chunk>,
+        lost: std::sync::Arc<std::sync::atomic::AtomicU64>,
+        interrupted: std::sync::Arc<std::sync::atomic::AtomicBool>,
+    }
+
     /// Open the default input, then write what it hears to `path` until
     /// asked to stop.
     pub(super) fn start_recording(path: std::path::PathBuf) -> Result<super::Recording, String> {
-        start(InputLease::acquire()?, path, None)
+        let stop = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+        start_with(InputLease::acquire()?, path, stop, None, open_microphone)
     }
 
-    /// Open the default input and expose the same samples to a bounded stream.
-    pub(super) fn start_streaming(
+    /// Open the default input and expose the same samples to a bounded stream,
+    /// observing `cancel` while the microphone is opening.
+    pub(super) fn start_streaming_cancellable(
         path: std::path::PathBuf,
+        cancel: std::sync::Arc<std::sync::atomic::AtomicBool>,
     ) -> Result<(super::Recording, super::Stream), String> {
         let input = InputLease::acquire()?;
         let (sender, chunks) = std::sync::mpsc::sync_channel(STREAM_QUEUE_CHUNKS);
         let lost_samples = std::sync::Arc::new(std::sync::atomic::AtomicU64::new(0));
-        let recording = start(input, path, Some((sender, lost_samples.clone())))?;
+        let interrupted = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let sink = StreamSink {
+            sender,
+            lost: lost_samples.clone(),
+            interrupted: interrupted.clone(),
+        };
+        let recording = start_with(input, path, cancel, Some(sink), open_microphone)?;
         Ok((
             recording,
             super::Stream {
                 chunks,
                 lost_samples,
+                interrupted,
             },
         ))
     }
 
     /// Shared recorder construction for ordinary and live-stream captures.
-    fn start(
+    fn start_with<S, F>(
         input: InputLease,
         path: std::path::PathBuf,
-        stream: Option<(
-            std::sync::mpsc::SyncSender<super::Chunk>,
-            std::sync::Arc<std::sync::atomic::AtomicU64>,
-        )>,
-    ) -> Result<super::Recording, String> {
-        let stop = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+        stop: std::sync::Arc<std::sync::atomic::AtomicBool>,
+        stream: Option<StreamSink>,
+        open: F,
+    ) -> Result<super::Recording, String>
+    where
+        S: InputSource,
+        F: FnOnce() -> Result<S, String> + Send + 'static,
+    {
         let samples = std::sync::Arc::new(std::sync::atomic::AtomicU64::new(0));
         let (ready, opened) = std::sync::mpsc::sync_channel::<Result<(u16, u32), String>>(1);
         let (finished, done) = std::sync::mpsc::sync_channel::<Result<super::Recorded, String>>(1);
         let thread = {
             let (path, stop, samples) = (path.clone(), stop.clone(), samples.clone());
             spawn_recorder(input, finished, move || {
-                record(&path, (&stop, &samples), &ready, stream)
+                record_with(&path, (&stop, &samples), &ready, stream, open)
             })?
         };
         let rate = opened
@@ -726,25 +796,43 @@ mod imp {
     }
 
     /// The recording thread: the input is opened here, since its stream stays
-    /// on the thread that opened it.
-    fn record(
+    /// on the thread that opened it. If `stop` is already set before or right
+    /// after opening completes, the device is dropped immediately without
+    /// creating capture bytes, while the input lease stays held until teardown.
+    fn record_with<S, F>(
         path: &std::path::Path,
         (stop, written): (
             &std::sync::atomic::AtomicBool,
             &std::sync::atomic::AtomicU64,
         ),
         ready: &std::sync::mpsc::SyncSender<Result<(u16, u32), String>>,
-        stream: Option<(
-            std::sync::mpsc::SyncSender<super::Chunk>,
-            std::sync::Arc<std::sync::atomic::AtomicU64>,
-        )>,
-    ) -> Result<super::Recorded, String> {
-        let microphone = open_microphone().map_err(|error| refuse(ready, error))?;
-        let channels = rodio::Source::channels(&microphone).get();
-        let sample_rate = rodio::Source::sample_rate(&microphone).get();
+        stream: Option<StreamSink>,
+        open: F,
+    ) -> Result<super::Recorded, String>
+    where
+        S: InputSource,
+        F: FnOnce() -> Result<S, String>,
+    {
+        if stop.load(std::sync::atomic::Ordering::Acquire) {
+            return Err(refuse(ready, super::CANCELLED_OPEN_ERROR.to_owned()));
+        }
+        let microphone = open().map_err(|error| refuse(ready, error))?;
+        if stop.load(std::sync::atomic::Ordering::Acquire) {
+            drop(microphone);
+            return Err(refuse(ready, super::CANCELLED_OPEN_ERROR.to_owned()));
+        }
+        let channels = microphone.channels();
+        let sample_rate = microphone.sample_rate();
         let file =
             create_file(path, channels, sample_rate).map_err(|error| refuse(ready, error))?;
         if ready.send(Ok((channels, sample_rate))).is_err() {
+            drop(file);
+            if let Err(error) = std::fs::remove_file(path)
+                && error.kind() != std::io::ErrorKind::NotFound
+            {
+                eprintln!("failed to remove abandoned recording: {error}");
+            }
+            drop(microphone);
             return Err("the recording was abandoned".to_owned());
         }
         let max_samples = maximum_samples(channels, sample_rate)?;
@@ -852,10 +940,7 @@ mod imp {
     }
 
     /// Read up to one chunk of whole frames from the input.
-    fn read_chunk(
-        microphone: &mut rodio::microphone::Microphone,
-        channels: u16,
-    ) -> Result<InputChunk, String> {
+    fn read_chunk<S: InputSource>(microphone: &mut S, channels: u16) -> Result<InputChunk, String> {
         let mut bytes = Vec::with_capacity(RECORDING_CHUNK_SAMPLES.saturating_mul(2));
         let mut count = 0_u64;
         let chunk_samples = RECORDING_CHUNK_SAMPLES
@@ -895,22 +980,16 @@ mod imp {
 
     /// Offer a written chunk to a listening recognizer. A chunk it has no
     /// room for, or that it stopped listening for, is counted as lost to it.
-    fn offer(
-        stream: Option<&(
-            std::sync::mpsc::SyncSender<super::Chunk>,
-            std::sync::Arc<std::sync::atomic::AtomicU64>,
-        )>,
-        chunk: super::Chunk,
-        count: u64,
-    ) {
-        if let Some((sender, lost)) = stream {
-            match sender.try_send(chunk) {
+    fn offer(stream: Option<&StreamSink>, chunk: super::Chunk, count: u64) {
+        if let Some(sink) = stream {
+            match sink.sender.try_send(chunk) {
                 Ok(()) => {}
                 Err(
                     std::sync::mpsc::TrySendError::Full(_)
                     | std::sync::mpsc::TrySendError::Disconnected(_),
                 ) => {
-                    lost.fetch_add(count, std::sync::atomic::Ordering::Relaxed);
+                    sink.lost
+                        .fetch_add(count, std::sync::atomic::Ordering::Relaxed);
                 }
             }
         }
@@ -919,18 +998,15 @@ mod imp {
     /// Hand what the input hears to a writer thread a chunk at a time, until
     /// asked to stop or the input ends. The input is drained however slow
     /// the disk is: a chunk the writer has no room for is counted as lost.
-    fn capture(
-        mut microphone: rodio::microphone::Microphone,
+    fn capture<S: InputSource>(
+        mut microphone: S,
         file: std::fs::File,
         (stop, written): (
             &std::sync::atomic::AtomicBool,
             &std::sync::atomic::AtomicU64,
         ),
         (channels, max_samples): (u16, u64),
-        stream: Option<&(
-            std::sync::mpsc::SyncSender<super::Chunk>,
-            std::sync::Arc<std::sync::atomic::AtomicU64>,
-        )>,
+        stream: Option<&StreamSink>,
     ) -> Result<Heard, String> {
         let (chunks, queue) =
             std::sync::mpsc::sync_channel::<std::sync::Arc<Vec<u8>>>(WRITE_QUEUE_CHUNKS);
@@ -942,7 +1018,7 @@ mod imp {
         let frame_samples = u64::from(channels);
         let mut is_cut_short = false;
         let mut has_input_error = false;
-        while !stop.load(std::sync::atomic::Ordering::Relaxed)
+        while !stop.load(std::sync::atomic::Ordering::Acquire)
             && !is_cut_short
             && samples < max_samples
         {
@@ -951,6 +1027,14 @@ mod imp {
             // A successfully closed WAV header does not establish continuity.
             has_input_error = read.is_ended;
             is_cut_short = has_input_error;
+            if has_input_error {
+                let available = read.count;
+                clip(&mut read, available, frame_samples)?;
+                if let Some(sink) = stream {
+                    sink.interrupted
+                        .store(true, std::sync::atomic::Ordering::Release);
+                }
+            }
             if samples.saturating_add(read.count) > max_samples {
                 clip(
                     &mut read,
@@ -973,12 +1057,17 @@ mod imp {
                     };
                     samples = samples.saturating_add(count);
                     written.store(samples, std::sync::atomic::Ordering::Relaxed);
-                    offer(stream, written_chunk, count);
+                    if !has_input_error && !stop.load(std::sync::atomic::Ordering::Acquire) {
+                        offer(stream, written_chunk, count);
+                    }
                 }
                 Err(std::sync::mpsc::TrySendError::Full(_)) => {
                     lost_samples = lost_samples.saturating_add(count);
-                    if let Some((_, lost)) = stream {
-                        lost.fetch_add(count, std::sync::atomic::Ordering::Relaxed);
+                    if let Some(sink) = stream {
+                        sink.lost
+                            .fetch_add(count, std::sync::atomic::Ordering::Relaxed);
+                        sink.interrupted
+                            .store(true, std::sync::atomic::Ordering::Release);
                         // Never concatenate samples from after an unwritten
                         // block. Even a process crash leaves a true prefix of
                         // the original clock, not a compacted live recording.
@@ -1136,8 +1225,46 @@ mod imp {
     #[cfg(test)]
     #[allow(clippy::expect_used)]
     mod tests {
+        static TEST_INPUT_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
+        struct FakeMicrophone {
+            channels: u16,
+            sample_rate: u32,
+            samples: std::vec::IntoIter<f32>,
+            pulled: std::sync::Arc<std::sync::atomic::AtomicU64>,
+            dropped: std::sync::Arc<std::sync::atomic::AtomicBool>,
+        }
+
+        impl Iterator for FakeMicrophone {
+            type Item = f32;
+
+            fn next(&mut self) -> Option<Self::Item> {
+                self.pulled
+                    .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                self.samples.next()
+            }
+        }
+
+        impl Drop for FakeMicrophone {
+            fn drop(&mut self) {
+                self.dropped
+                    .store(true, std::sync::atomic::Ordering::Release);
+            }
+        }
+
+        impl super::InputSource for FakeMicrophone {
+            fn channels(&self) -> u16 {
+                self.channels
+            }
+
+            fn sample_rate(&self) -> u32 {
+                self.sample_rate
+            }
+        }
+
         #[test]
         fn a_detached_input_refuses_another_until_its_worker_releases_it() {
+            let _serial = TEST_INPUT_LOCK.lock().expect("input test lock");
             let input = super::InputLease::acquire().expect("first input is available");
             let (finished, done) = std::sync::mpsc::sync_channel(1);
             let (entered, running) = std::sync::mpsc::sync_channel(0);
@@ -1168,6 +1295,148 @@ mod imp {
         }
 
         #[test]
+        fn cancelling_before_open_completes_serializes_lease_and_drops_device_without_capture() {
+            let _serial = TEST_INPUT_LOCK.lock().expect("input test lock");
+            let temp = tempfile::tempdir().expect("tempdir");
+            let wav_path = temp.path().join("cancelled-open.wav");
+            let cancel = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+            let pulled = std::sync::Arc::new(std::sync::atomic::AtomicU64::new(0));
+            let dropped = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+            let (opening_tx, opening_rx) = std::sync::mpsc::sync_channel::<()>(0);
+            let (release_tx, release_rx) = std::sync::mpsc::sync_channel::<()>(0);
+
+            let input = super::InputLease::acquire().expect("first lease");
+            let opener = {
+                let wav_path = wav_path.clone();
+                let cancel = cancel.clone();
+                let pulled = pulled.clone();
+                let dropped = dropped.clone();
+                std::thread::spawn(move || {
+                    super::start_with(input, wav_path, cancel, None, move || {
+                        opening_tx.send(()).map_err(|error| error.to_string())?;
+                        release_rx.recv().map_err(|error| error.to_string())?;
+                        Ok(FakeMicrophone {
+                            channels: 1,
+                            sample_rate: 16_000,
+                            samples: vec![0.25; 8192].into_iter(),
+                            pulled,
+                            dropped,
+                        })
+                    })
+                })
+            };
+
+            opening_rx.recv().expect("entered open");
+            // Cancel while the microphone handshake is blocked.
+            cancel.store(true, std::sync::atomic::Ordering::Release);
+            // A second microphone open MUST be refused until the blocked open releases.
+            assert!(super::InputLease::acquire().is_err());
+
+            // Release the blocked open; the late device must close immediately without
+            // creating the WAV file or reading any samples.
+            release_tx.send(()).expect("release blocked open");
+            let outcome = opener.join().expect("opener finished");
+            assert_eq!(
+                outcome.err().as_deref(),
+                Some(super::super::CANCELLED_OPEN_ERROR)
+            );
+            assert!(
+                dropped.load(std::sync::atomic::Ordering::Acquire),
+                "late opened microphone was not dropped"
+            );
+            assert_eq!(
+                pulled.load(std::sync::atomic::Ordering::Relaxed),
+                0,
+                "cancelled opening read samples from the microphone"
+            );
+            assert!(
+                !wav_path.exists(),
+                "cancelled opening created a capture WAV file"
+            );
+
+            // Once the recorder thread finishes teardown, the lease is free again.
+            let deadline = std::time::Instant::now() + std::time::Duration::from_secs(2);
+            loop {
+                if let Ok(lease) = super::InputLease::acquire() {
+                    drop(lease);
+                    break;
+                }
+                assert!(
+                    std::time::Instant::now() < deadline,
+                    "input lease stayed stranded after cancelled open"
+                );
+                std::thread::sleep(std::time::Duration::from_millis(5));
+            }
+        }
+
+        #[test]
+        fn simulated_disconnect_mid_stereo_frame_interrupts_stream_and_keeps_whole_frames() {
+            let _serial = TEST_INPUT_LOCK.lock().expect("input test lock");
+            let temp = tempfile::tempdir().expect("tempdir");
+            let wav_path = temp.path().join("disconnect.wav");
+            let stop = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+            let pulled = std::sync::Arc::new(std::sync::atomic::AtomicU64::new(0));
+            let dropped = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+            let (sender, chunks) = std::sync::mpsc::sync_channel(super::STREAM_QUEUE_CHUNKS);
+            let lost = std::sync::Arc::new(std::sync::atomic::AtomicU64::new(0));
+            let interrupted = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+            let stream = super::super::Stream {
+                chunks,
+                lost_samples: lost.clone(),
+                interrupted: interrupted.clone(),
+            };
+            let sink = super::StreamSink {
+                sender,
+                lost,
+                interrupted,
+            };
+            // One full 4096-sample chunk (2048 stereo frames) followed by an odd 5-sample
+            // partial disconnect chunk (2 whole stereo frames + 1 orphan sample).
+            let samples: Vec<f32> = vec![0.25; super::RECORDING_CHUNK_SAMPLES + 5];
+            let input = super::InputLease::acquire().expect("lease");
+            let recording =
+                super::start_with(input, wav_path.clone(), stop, Some(sink), move || {
+                    Ok(FakeMicrophone {
+                        channels: 2,
+                        sample_rate: 16_000,
+                        samples: samples.into_iter(),
+                        pulled,
+                        dropped,
+                    })
+                })
+                .expect("start streaming");
+
+            // First full chunk arrives normally; the disconnected tail chunk must not be
+            // offered to the live recognizer, and the stream must flag interruption.
+            let first = stream
+                .recv_timeout(std::time::Duration::from_secs(2))
+                .expect("first whole chunk");
+            assert_eq!(first.start_frame, 0);
+            assert_eq!(first.frames, (super::RECORDING_CHUNK_SAMPLES / 2) as u64);
+            assert!(
+                matches!(
+                    stream.recv_timeout(std::time::Duration::from_secs(2)),
+                    Err(std::sync::mpsc::RecvTimeoutError::Disconnected)
+                ),
+                "post-disconnect chunk leaked to streaming recognizer"
+            );
+            assert!(stream.is_interrupted());
+
+            let recorded = recording.stop().expect("stop after disconnect");
+            assert!(recorded.has_input_error);
+            assert!(recorded.is_cut_short);
+            assert_eq!(
+                recorded.samples,
+                (super::RECORDING_CHUNK_SAMPLES + 4) as u64,
+                "half stereo frame was not clipped"
+            );
+            assert_eq!(recorded.check_clock(), Err("microphone was interrupted"));
+            let bytes = std::fs::read(&wav_path).expect("finished wav");
+            let probed = super::super::probe(&bytes).expect("valid whole-frame wav");
+            assert_eq!((probed.channels, probed.sample_rate), (2, 16_000));
+        }
+
+        #[test]
         fn a_retained_slice_excludes_the_prefix_and_suffix() {
             // 16 kHz places samples two and three inside 125–282 µs.
             let samples = [0_i16, -8192, 8192, 16384, -16384, 0];
@@ -1191,8 +1460,9 @@ mod imp {
         Err("on Android, use foreground Voice / Page capture in the phone shell".to_owned())
     }
     /// Android does not expose a bounded PCM stream yet.
-    pub(super) fn start_streaming(
+    pub(super) fn start_streaming_cancellable(
         _path: std::path::PathBuf,
+        _cancel: std::sync::Arc<std::sync::atomic::AtomicBool>,
     ) -> Result<(super::Recording, super::Stream), String> {
         Err("live dictation is not available on this device yet".to_owned())
     }
