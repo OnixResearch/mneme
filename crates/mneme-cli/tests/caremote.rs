@@ -738,7 +738,7 @@ fn cli_remote_s3_encrypted_roundtrip_erasure_barrier_and_tamper_rejection() {
         }
     }
 
-    // 3. Idempotent re-push deduplicates all blobs.
+    // 3. Native idempotent re-push deduplicates all blobs and preserves original manifest across timestamp drift.
     let push_dup = run_cli_with_env(
         &[
             "sync",
@@ -763,8 +763,46 @@ fn cli_remote_s3_encrypted_roundtrip_erasure_barrier_and_tamper_rejection() {
     );
     let push_dup_json = parse_stdout_json(&push_dup);
     assert_eq!(push_dup_json["alreadyPresent"], true);
+    assert_eq!(push_dup_json["manifestKey"], manifest_s1_key);
+    assert_eq!(push_dup_json["manifestDigest"], manifest_s1_digest);
     assert_eq!(push_dup_json["blobsUploaded"], 0);
     assert!(push_dup_json["blobsDeduplicated"].as_u64().unwrap() >= 5);
+
+    // 3b. Conflicting signer re-pushing the same revision fails closed.
+    let rogue_identity_path = dir.path().join("rogue-identity.key");
+    let rogue_secret_hex = format!("{}\n", mneme_core::encode_hex_bytes(&[0x77_u8; 32]));
+    std::fs::write(&rogue_identity_path, rogue_secret_hex).expect("write rogue identity");
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt as _;
+        std::fs::set_permissions(&rogue_identity_path, std::fs::Permissions::from_mode(0o600))
+            .expect("chmod rogue identity");
+    }
+    let rogue_repush = run_cli_with_env(
+        &[
+            "sync",
+            "remote",
+            "push",
+            source.to_str().unwrap(),
+            "--scope",
+            "project:cedar",
+            "--identity",
+            rogue_identity_path.to_str().unwrap(),
+            "--backend",
+            "s3",
+            "--s3-endpoint",
+            &server.endpoint_url,
+            "--s3-bucket",
+            MOCK_S3_BUCKET,
+            "--s3-region",
+            MOCK_S3_REGION,
+            "--s3-path-style",
+            "--encryption-key-file",
+            enc_key_path.to_str().unwrap(),
+        ],
+        &s3_envs,
+    );
+    assert!(!rogue_repush.status.success());
 
     // 4. Verify S3 remote snapshot #1 end-to-end.
     let verify_s1 = run_cli_with_env(
@@ -1128,7 +1166,7 @@ fn cli_remote_iroh_blobs_roundtrip_erasure_barrier_and_hydrate_s3_fallback() {
     let enc_key_path = dir.path().join("enc.key");
     let vault = create_multi_blob_vault(&source);
 
-    // 1. Push snapshot #1 to persistent `iroh-blobs` remote directory.
+    // 1. Push snapshot #1 to persistent `iroh-blobs` remote directory (`IrohBlobsRemote::with_persistent_dir`).
     let push_s1 = run_cli(&[
         "sync",
         "remote",
@@ -1143,11 +1181,39 @@ fn cli_remote_iroh_blobs_roundtrip_erasure_barrier_and_hydrate_s3_fallback() {
     ]);
     let push_s1_json = parse_stdout_json(&push_s1);
     assert_eq!(push_s1_json["backend"], "iroh-blobs");
+    assert_eq!(push_s1_json["alreadyPresent"], false);
     assert_eq!(push_s1_json["vaultId"], vault.vault_id);
     assert_no_sqlite_paths_in_dir(&iroh_dir);
     let signer_id = push_s1_json["signer"].as_str().unwrap().to_owned();
     let manifest_s1_key = push_s1_json["manifestKey"].as_str().unwrap().to_owned();
     let manifest_s1_digest = push_s1_json["manifestDigest"].as_str().unwrap().to_owned();
+    assert!(iroh_dir.join(&manifest_s1_key).is_file());
+    assert!(
+        iroh_dir
+            .join(mneme_sync::blob_object_key(&vault.binary_digest))
+            .is_file()
+    );
+
+    // 1b. Native idempotent re-push across separate CLI invocation (reopening `with_persistent_dir`).
+    let push_s1_dup = run_cli(&[
+        "sync",
+        "remote",
+        "push",
+        source.to_str().unwrap(),
+        "--scope",
+        "project:cedar",
+        "--backend",
+        "iroh-blobs",
+        "--iroh-dir",
+        iroh_dir.to_str().unwrap(),
+    ]);
+    let push_s1_dup_json = parse_stdout_json(&push_s1_dup);
+    assert_eq!(push_s1_dup_json["backend"], "iroh-blobs");
+    assert_eq!(push_s1_dup_json["alreadyPresent"], true);
+    assert_eq!(push_s1_dup_json["manifestKey"], manifest_s1_key);
+    assert_eq!(push_s1_dup_json["manifestDigest"], manifest_s1_digest);
+    assert_eq!(push_s1_dup_json["blobsUploaded"], 0);
+    assert!(push_s1_dup_json["blobsDeduplicated"].as_u64().unwrap() >= 5);
 
     // 2. Commit erasure barrier and push snapshot #2 to `iroh-blobs` remote.
     commit_erasure_barrier(&source, vault.sensitive_record_id, vault.sensitive_digest);
@@ -1203,10 +1269,11 @@ fn cli_remote_iroh_blobs_roundtrip_erasure_barrier_and_hydrate_s3_fallback() {
     );
     assert!(mneme_store::payload::read(&restored_dir, vault.sensitive_digest).is_err());
 
-    // 4. Tamper one persisted blob in `iroh-dir` -> verify must fail closed!
+    // 4. Tamper one persisted blob in `iroh-dir` -> `with_persistent_dir` reopen rejects fail-closed!
     let binary_rel_key = mneme_sync::blob_object_key(&vault.binary_digest);
     let binary_file = iroh_dir.join(&binary_rel_key);
-    let mut tampered = std::fs::read(&binary_file).expect("read persisted blob");
+    let original_binary = std::fs::read(&binary_file).expect("read persisted blob");
+    let mut tampered = original_binary.clone();
     tampered[0] ^= 0xff;
     std::fs::write(&binary_file, &tampered).expect("write tampered blob");
     let failed_verify = run_cli(&[
@@ -1223,6 +1290,52 @@ fn cli_remote_iroh_blobs_roundtrip_erasure_barrier_and_hydrate_s3_fallback() {
         iroh_dir.to_str().unwrap(),
     ]);
     assert!(!failed_verify.status.success());
+
+    // 4b. Hydrate without fallback must also fail closed on tampered `iroh-dir`.
+    let failed_hydrate_path = dir.path().join("should-not-exist.bin");
+    let digest_arg = format!("blake3:{}", vault.binary_digest.to_hex());
+    let failed_hydrate = run_cli(&[
+        "sync",
+        "remote",
+        "hydrate",
+        "--vault-id",
+        &vault.vault_id,
+        "--digest",
+        &digest_arg,
+        "--out",
+        failed_hydrate_path.to_str().unwrap(),
+        "--backend",
+        "iroh-blobs",
+        "--iroh-dir",
+        iroh_dir.to_str().unwrap(),
+    ]);
+    assert!(!failed_hydrate.status.success());
+    assert!(!failed_hydrate_path.exists());
+
+    // 4c. Symlinked blob file in `iroh-dir` must fail closed on `with_persistent_dir` reopen.
+    #[cfg(unix)]
+    {
+        let symlink_target = dir.path().join("external-blob.bin");
+        std::fs::write(&symlink_target, &original_binary).expect("write symlink target");
+        std::fs::remove_file(&binary_file).expect("remove tampered blob");
+        std::os::unix::fs::symlink(&symlink_target, &binary_file).expect("create symlink blob");
+        let symlink_verify = run_cli(&[
+            "sync",
+            "remote",
+            "verify",
+            "--vault-id",
+            &vault.vault_id,
+            "--trusted-signer",
+            &signer_id,
+            "--backend",
+            "iroh-blobs",
+            "--iroh-dir",
+            iroh_dir.to_str().unwrap(),
+        ]);
+        assert!(!symlink_verify.status.success());
+        std::fs::remove_file(&binary_file).expect("remove symlink blob");
+        std::fs::write(&binary_file, &tampered).expect("restore tampered blob");
+    }
 
     // 5. Lazy `hydrate` with fallback: push encrypted copy to S3, keep primary `iroh-dir` tampered,
     //    and verify `mneme sync remote hydrate` transparently recovers from S3 fallback!
@@ -1264,7 +1377,6 @@ fn cli_remote_iroh_blobs_roundtrip_erasure_barrier_and_hydrate_s3_fallback() {
     assert!(push_s3.status.success());
 
     let hydrated_out_path = dir.path().join("hydrated-binary.bin");
-    let digest_arg = format!("blake3:{}", vault.binary_digest.to_hex());
     let hydrate = run_cli_with_env(
         &[
             "sync",
@@ -1298,6 +1410,43 @@ fn cli_remote_iroh_blobs_roundtrip_erasure_barrier_and_hydrate_s3_fallback() {
     assert_eq!(hydrate_json["bytes"], vault.binary_bytes.len());
     assert_eq!(
         std::fs::read(&hydrated_out_path).expect("read hydrated"),
+        vault.binary_bytes
+    );
+
+    // 5b. Clean empty `iroh-dir` (cache miss) also hydrates transparently via `hydrate_blob_with_fallback`.
+    let empty_iroh_dir = dir.path().join("empty-iroh-cache");
+    let miss_hydrated_out_path = dir.path().join("hydrated-from-miss.bin");
+    let hydrate_miss = run_cli_with_env(
+        &[
+            "sync",
+            "remote",
+            "hydrate",
+            "--vault-id",
+            &vault.vault_id,
+            "--digest",
+            &digest_arg,
+            "--out",
+            miss_hydrated_out_path.to_str().unwrap(),
+            "--backend",
+            "iroh-blobs",
+            "--iroh-dir",
+            empty_iroh_dir.to_str().unwrap(),
+            "--fallback-s3-endpoint",
+            &server.endpoint_url,
+            "--fallback-s3-bucket",
+            MOCK_S3_BUCKET,
+            "--fallback-s3-region",
+            MOCK_S3_REGION,
+            "--fallback-s3-path-style",
+            "--encryption-key-file",
+            enc_key_path.to_str().unwrap(),
+        ],
+        &s3_envs,
+    );
+    let hydrate_miss_json = parse_stdout_json(&hydrate_miss);
+    assert_eq!(hydrate_miss_json["source"], "fallback");
+    assert_eq!(
+        std::fs::read(&miss_hydrated_out_path).expect("read miss hydrated"),
         vault.binary_bytes
     );
 }
