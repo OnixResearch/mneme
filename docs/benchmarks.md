@@ -1027,6 +1027,94 @@ Local receipts retained under `~/.cache/mneme-bench/w15-96f0815` (and
 tmpfs `measure.json` (`576ba70cb9042452fc8e3d695ef7dc320a9ea921f74a69ebf160ddc0adf4a410`),
 and tmpfs `mixed.json` (`ac1027ed605b3123833c40ca8731174a24c7edca74d8f94c12dde34d25b95816`).
 
+### Wave 18 Three-Tier 100k Scaling Verification (`mneme@022f2a16`, `mneme-core@c04ed08d`, 2026-12-10)
+
+Measured 2026-12-10 on `aspen3` (`x86_64-linux`, 32 vCPUs, ZFS `zroot/cache`
+single-mount `storage_split: false` and `tmpfs` `/tmp`) using `--release`
+binaries compiled from `OnixResearch/mneme@022f2a161ae75bef66aa022bcd8b670e3986e9b6`
+and pinned `OnixResearch/mneme-core@c04ed08dfff10e8a8a40a73eea81bccc29e2f4d2`
+(adding `records_revision_id` and `revisions_hlc` indexes, at-rest `MMZ2` zstd
+`merkle_map_nodes` compression, zero-alloc `manifestv2` parsing, `LEFT JOIN blobs`,
+and cached `DocumentView` reuse).
+
+**Host & provenance disclosure:** Competing `lean` and `rustc` jobs on `aspen3`
+pushed one-minute host load to `29.47–32.80` during `#169` (`41.04` during `#17`),
+so `admission` failed on all three `#169` tiers and ZFS `commit.transaction` fsync
+latency spiked (`23.5 ms` at 1k, `25.5 ms` at 100k). Additionally, the shared
+`vendor/rats` checkout was at `3445a1f953c69864d136596f9bce9a3d81a4b32e+dirty`
+instead of flake pin `6be26efd727611b10232fb6657653ea2b15ff651`, marking
+`provenance: diagnostic`. This run is therefore an honest loaded-host diagnostic,
+not a quiet-host qualification.
+
+#### Wave 18 first-journey stage profiler (`#169`, ZFS, `warmup=2`, `samples=10`)
+
+Binary SHA-256 (`first-journey-stages`):
+`d58d84174231b3647a4f8216c5140fcb98b8e18644a057de434b78f132e8852f`.
+
+Seeding footprints on ZFS (note `1.5 GiB` 100k ledger — **~2× smaller** than
+Wave 17's `2.96 GiB`, and `10k` seeded in `33 s` / `82 MiB` vs `64.1 s` / `155.4 MiB`):
+
+| Tier | `write_ns` | `import_ns` | `history_ns` | Final `ledger.sqlite3` |
+| ---: | ---: | ---: | ---: | ---: |
+| 1,000 | `0.02 s` | `1.53 s` | `6.40 s` | `11 MiB` (vs `15.27 MiB` W17) |
+| 10,000 | `0.18 s` | `19.57 s` | `12.60 s` | `82 MiB` (vs `155.36 MiB` W17) |
+| 100,000 | `2.19 s` | `1,155.96 s` | `294.64 s` | **`1.5 GiB`** (vs `2.96 GiB` W17) |
+
+Three-tier latency and gate results on ZFS (`load1 = 29.47–32.80`):
+
+| Operation | 1,000 p50 / p95 (ms) | 10,000 p50 / p95 (ms) | 100,000 p50 / p95 (ms) | `replayed_snapshot_reads` (1k/10k/100k) | `#169` gate result |
+| --- | ---: | ---: | ---: | :---: | --- |
+| `startup_recovery` | 4.075 / 12.060 | 2.899 / 3.338 | **1.434 / 1.807** | **`0 / 0 / 0`** | **PASS** `p50_ratio` (`<= 2×`) |
+| `open_note` | 1.867 / 3.439 | 1.387 / 1.953 | **3.455 / 6.082** | **`0 / 0 / 0`** | **PASS** `p50_ratio` (`<= 2×`) |
+| `save` | 32.355 / 145.568 | **14.625 / 28.880** | 72.449 / 255.881 | `null` (`HookedSave`) | 10k `save_p95` **PASS** (`28.88 <= 50 ms`); 100k `p50_ratio` & `save_p95` **FAIL** (ZFS fsync under load 31) |
+| `refresh` | 2.134 / 2.972 | 1.327 / 1.672 | **3.189 / 5.941** | **`0 / 0 / 0`** | **PASS** `p50_ratio` (`<= 2×`) |
+| `history_page` | 5.706 / 38.259 | 4.966 / 5.885 | **10.984 / 26.353** | **`0 / 0 / 0`** | **PASS** `p50_ratio` (`<= 2×`, improved from Wave 17 fail) |
+
+- All four replayed operations (`startup_recovery`, `open_note`, `refresh`,
+  `history_page`) now report **`replayed_snapshot_reads = 0`** across 1k, 10k,
+  and 100k notes and **pass `p50_ratio <= 2×`** through 100,000 notes.
+- At 10k notes, `save` dropped from `23.709 / 37.044 ms` (Wave 17) to
+  **`14.625 / 28.880 ms`** (`commit.prepare` `2.119 ms`, `commit.manifest`
+  `1.720 ms`, `save.document` `2.563 ms`, `commit.transaction` `2.827 ms`).
+- On `mneme-core@c04ed08d`'s isolated `mneme-doc` `scaleprofile` benchmark
+  (same host, no competing `lean` I/O), 100k `save(shared)` measured `4.260 ms`
+  (`1.52×`), 100k `save(cold)` `4.941 ms` (`1.54×`), 100k `history_page`
+  `1.134 ms` (`1.40×`), and 100k import `104.2 s` (`1,420 MiB` ledger).
+- **Combined `gate.json` verdict:** `passed: false` (**9/17 Pass, 5 Fail, 3 Diagnostic** —
+  fails on 100k `save` `p50_ratio` and `save_p95`, plus `admission` on 1k/10k/100k;
+  `provenance` diagnostic on `vendor/rats`). `#169`, `#17`, `#173`, `#172`, and
+  `#182` remain open pending a clean-`vendor/rats`, quiet-host (`load1 < 4.00`)
+  qualification run.
+
+#### Wave 18 sustained workload (`#17`, 4,000 live records, loaded host `load1 = 41.04`)
+
+Binary SHA-256 (`sustained`):
+`2d820dd519993b2bf7ff6d81b86bd05eaaab4b9f1eeeecd6f31a9d42cd8c5b4b`. All `23/23`
+`seed`, `321/321` `measure`, and `36/36` `mixed` samples succeeded (`0` failures);
+`measure` ledger shrank from `6.87 MiB` (Wave 17) to **`4.82 MiB`** (`5,050,368 B`,
+WAL `0 B`, peak RSS `74.4 / 75.4 MiB` tmpfs/ZFS):
+
+| Operation (`measure`, 40 reps, `load1 = 41.04`) | tmpfs p50 / p95 (ms) | ZFS p50 / p95 (ms) |
+| --- | ---: | ---: |
+| `single-record-commit (warm-private)` | **2.275 / 3.524** (`-98.0%` vs `113.0 ms`) | **12.821 / 63.516** (loaded ZFS) |
+| `identical-replay (warm-private)` | 0.088 / 0.126 | 0.126 / 0.250 |
+| `snapshot (shared-cache-new-handle)` | 25.732 / 33.182 | 31.333 / 46.774 |
+| `histories (warm-private)` | 34.838 / 56.210 | 50.907 / 85.231 |
+
+Local receipts retained under `~/.cache/mneme-bench/w18-c04ed08d` (and
+`/tmp/mneme-sustained-w18-c04ed08d`): `seed-1000.json`
+(`1847f519d4ce88a026ddb32fb9bbb92d866a0afc70eb71d670b6493c1f4a9975`),
+`measure-1000.json` (`133ff8217d41b7c8447ecb8f409e9063fb690cc2e9e6aefd1b820caa2c9a96fe`),
+`seed-10000.json` (`99246f23db01c22ad0c593f4642c98abbb62753e0219b2ee128840efc11acae3`),
+`measure-10000.json` (`eb2fa7f21922094cc8704d98bd63b17ae6e17c4ccf9d825ae05281eeae09f306`),
+`seed-100000.json` (`3a947be8befd4c66925ee4c0329936543b1ca42a98c05d03f00a4d03baffffd6`),
+`measure-100000.json` (`b631c5032708cc5b2b5c377f2442a2c53fe7a1dd21820b736c5730d964439a49`),
+`gate.json` (`7a186e8e3db40c674849d7f43ec8cd4d60fd973bac5492e7a335748e0e127de5`),
+`sustained-zfs/measure.json` (`6d7c53186cfd4fe1f7aa01bf782140b726fbe2c13a0818c82748dd00528eedb2`),
+`sustained-zfs/mixed.json` (`dc2e7412abfc4430e3aa01f20e3ad3bb4f0b23837d19650ea713810a1d788ce2`),
+tmpfs `measure.json` (`9b7c2c7cd297862591330ce6a146744e7466365aea5971007e9558c16ca30414`),
+and tmpfs `mixed.json` (`120d2daf20b9e82668e9c615825a668a77defc6b7b520c619535027cbd155449`).
+
 ### Wave 17 Full Three-Tier 100k Scaling Verification (`mneme@d440b164`, `mneme-core@2033ef0c`, 2026-12-10)
 
 Measured 2026-12-10 on `aspen3` (`x86_64-linux`, 32 vCPUs, ZFS dataset
