@@ -48,18 +48,6 @@ fn capability_text(error: mneme_prolog::CapabilityError) -> String {
     error.to_string()
 }
 
-/// The stable lower-case name of one execution status.
-fn status_name(status: mneme_prolog::ExecutionStatus) -> &'static str {
-    match status {
-        mneme_prolog::ExecutionStatus::Complete => "complete",
-        mneme_prolog::ExecutionStatus::Partial => "partial",
-        mneme_prolog::ExecutionStatus::Timeout => "timeout",
-        mneme_prolog::ExecutionStatus::Cancelled => "cancelled",
-        mneme_prolog::ExecutionStatus::Failed => "failed",
-        mneme_prolog::ExecutionStatus::Disabled => "disabled",
-    }
-}
-
 /// One request sealed against the image it may search.
 fn with_digest(
     mut request: mneme_prolog::Request,
@@ -868,10 +856,10 @@ fn worker_timeout(case: &crate::cases::Case) -> CaseCheck {
     )
     .map_err(capability_text)?;
     let status = crate::suites::datalog::expected_text(expectation, "status", case)?;
-    if status_name(outcome.status) != status {
+    if outcome.status.name() != status {
         return Err(format!(
             "the timeout case reported status {:?}, expected {status}",
-            status_name(outcome.status)
+            outcome.status.name()
         ));
     }
     if outcome.exhaustive || !enumerated_solutions(&outcome)?.is_empty() {
@@ -927,10 +915,10 @@ fn worker_cancellation(case: &crate::cases::Case) -> CaseCheck {
         .join()
         .map_err(|_| "the cancelling thread panicked".to_owned())?;
     let status = crate::suites::datalog::expected_text(expectation, "status", case)?;
-    if status_name(outcome.status) != status {
+    if outcome.status.name() != status {
         return Err(format!(
             "the cancellation case reported status {:?}, expected {status}",
-            status_name(outcome.status)
+            outcome.status.name()
         ));
     }
     if outcome.exhaustive || !enumerated_solutions(&outcome)?.is_empty() {
@@ -965,7 +953,7 @@ fn baseline_during_worker(case: &crate::cases::Case) -> CaseCheck {
         // A closed channel means the reader already gave up: its receive-side
         // timeout is the reported failure, so the notification is best-effort.
         sender.send(pid).unwrap_or(());
-        outcome.map(|outcome| status_name(outcome.status).to_owned())
+        outcome.map(|outcome| outcome.status.name().to_owned())
     });
     // The pid proves the worker's process is running before the baseline work
     // starts, so the recall and the commit really overlap the search.
@@ -1195,10 +1183,10 @@ fn transient_output(case: &crate::cases::Case) -> CaseCheck {
     )
     .map_err(capability_text)?;
     let status = crate::suites::datalog::expected_text(expectation, "status", case)?;
-    if status_name(outcome.status) != status {
+    if outcome.status.name() != status {
         return Err(format!(
             "the query reported status {:?}, expected {status} for a goal binding {} variables: {:?}",
-            status_name(outcome.status),
+            outcome.status.name(),
             mneme_prolog::goal_variables(&request.goal).len(),
             outcome.reason
         ));
@@ -1256,13 +1244,13 @@ fn rollback_baseline(case: &crate::cases::Case) -> CaseCheck {
     )
     .map_err(capability_text)?;
     let status = crate::suites::datalog::expected_text(expectation, "status", case)?;
-    if status_name(outcome.status) != status
+    if outcome.status.name() != status
         || outcome.exhaustive
             != crate::suites::datalog::expected_flag(expectation, "exhaustive", case)?
     {
         return Err(format!(
             "a bounded search reported status {:?} and exhaustive {} for a goal binding {} variables: {:?}",
-            status_name(outcome.status),
+            outcome.status.name(),
             outcome.exhaustive,
             mneme_prolog::goal_variables(&request.goal).len(),
             outcome.reason

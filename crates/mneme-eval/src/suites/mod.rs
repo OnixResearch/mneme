@@ -486,7 +486,11 @@ pub(super) fn format_named(name: &str) -> Result<mneme_notes::Format, String> {
     }
 }
 
-pub(super) fn need<T>(value: Option<T>, name: &str, case: &crate::cases::Case) -> Result<T, String> {
+pub(super) fn need<T>(
+    value: Option<T>,
+    name: &str,
+    case: &crate::cases::Case,
+) -> Result<T, String> {
     value.ok_or_else(|| format!("fixture case {} is missing {name}", case.id))
 }
 

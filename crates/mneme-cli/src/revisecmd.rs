@@ -195,7 +195,7 @@ fn proposed_assertion_json(
             "subject": spec.subject.to_hex(),
             "predicate": spec.predicate,
             "value": mneme_core::encode_value(&spec.value),
-            "stance": stance_name(spec.stance),
+            "stance": spec.stance.name(),
             "origin": spec.origin.symbol(),
         })
     })
@@ -210,5 +210,3 @@ fn origin_tier_name(tier: mneme_kernel::contraction::OriginTier) -> &'static str
         "authored"
     }
 }
-
-use mneme_cli::mcputil::stance_name;

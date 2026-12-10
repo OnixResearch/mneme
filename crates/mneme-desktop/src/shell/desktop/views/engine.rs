@@ -549,13 +549,12 @@ fn inspector_claim_summary(
 
 /// The claim's identity, lifecycle, stance and origin.
 fn claim_identity_line(assertion: &mneme_memory::AssertionView) -> iced::Element<'_, Message> {
-    let stance = stance_label(assertion.stance);
     iced::widget::text(format!(
         "Claim {} · revision {} · lifecycle {} · stance {} · origin {}",
         assertion.record.record_id,
         assertion.record.revision_id,
         assertion.lifecycle.symbol(),
-        stance,
+        assertion.stance.name(),
         assertion.origin.symbol()
     ))
     .into()
@@ -582,15 +581,6 @@ fn claim_time_line(assertion: &mneme_memory::AssertionView) -> iced::Element<'_,
         assertion.asserted_by
     ))
     .into()
-}
-
-/// The stance as the inspector spells it.
-fn stance_label(stance: mneme_memory::Stance) -> &'static str {
-    match stance {
-        mneme_memory::Stance::Affirm => "affirm",
-        mneme_memory::Stance::Deny => "deny",
-        mneme_memory::Stance::Hypothesis => "hypothesis",
-    }
 }
 
 /// The decisions recorded for the claim.

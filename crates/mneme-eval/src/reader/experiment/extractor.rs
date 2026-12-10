@@ -986,7 +986,10 @@ impl Aggregate {
             .elapsed_millis
             .saturating_add(attempt.elapsed.as_millis());
         self.total_proposals = self.total_proposals.saturating_add(attempt.claims.len());
-        self.usage.add(&super::adapter::UsageObservation::from_telemetry(&attempt.usage));
+        self.usage
+            .add(&super::adapter::UsageObservation::from_telemetry(
+                &attempt.usage,
+            ));
     }
 
     fn add_question(&mut self, metrics: QuestionMetrics) {

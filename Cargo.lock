@@ -3655,6 +3655,8 @@ dependencies = [
  "n0-future",
  "n0-watcher",
  "postcard",
+ "reqwest",
+ "rustls",
  "serde",
  "serde_json",
  "sha2 0.10.9",
