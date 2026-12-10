@@ -7,6 +7,7 @@ mod discovery;
 mod doctor;
 mod ping;
 mod relay;
+mod remote;
 mod rendezvous;
 mod route;
 mod staging;
@@ -129,6 +130,11 @@ pub(crate) enum Command {
     Ping(ping::Args),
     /// Run a self-hosted authenticated private topic rendezvous server.
     Rendezvous(rendezvous::Args),
+    /// Push, list, verify, restore, pull, and hydrate encrypted S3 or `iroh-blobs` CA remotes.
+    Remote {
+        #[command(subcommand)]
+        command: remote::Command,
+    },
 }
 
 #[derive(Subcommand)]
@@ -315,6 +321,7 @@ pub(crate) fn run(command: Command) -> Result<std::process::ExitCode, crate::Cli
         Command::Ticket { command } => ticket::run(command),
         Command::Ping(args) => ping::run(args),
         Command::Rendezvous(args) => rendezvous::run(args),
+        Command::Remote { command } => remote::run(command),
     }
 }
 

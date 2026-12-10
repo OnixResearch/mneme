@@ -365,9 +365,10 @@ fn load_existing_paper(
     ids: &PaperIds,
 ) -> Result<ExistingPaperState, crate::CliError> {
     Ok(ExistingPaperState {
-        entity_present: lookup_record(workspace, identity.entity_id)?.is_some(),
-        metadata_source_present: lookup_record(workspace, ids.metadata_source_id)?.is_some(),
-        pdf_source: lookup_record(workspace, ids.pdf_source_id)?,
+        entity_present: lookup_current_record(workspace, identity.entity_id)?.is_some(),
+        metadata_source_present: lookup_current_record(workspace, ids.metadata_source_id)?
+            .is_some(),
+        pdf_source: lookup_current_record(workspace, ids.pdf_source_id)?,
         document: find_document_for_entity_indexed(workspace, scope, identity.entity_id)?,
     })
 }
@@ -867,7 +868,7 @@ fn retained_doc_text(
     workspace: &mneme_store::Workspace,
     source_revision_id: mneme_core::RecordId,
 ) -> Result<Option<String>, crate::CliError> {
-    let Some(record) = lookup_record(workspace, source_revision_id)? else {
+    let Some(record) = lookup_current_record(workspace, source_revision_id)? else {
         return Ok(None);
     };
     let Some(retained) = retained_content(&record.payload) else {
@@ -932,7 +933,7 @@ fn join_lines(lines: Vec<String>) -> String {
     updated
 }
 
-use crate::codecmd::lookup_current_record as lookup_record;
+use crate::codecmd::lookup_current_record;
 
 fn document_entity_ref(record: &mneme_core::RecordEnvelope) -> Option<mneme_core::RecordId> {
     let value = record.payload.get("entity")?;
@@ -1000,7 +1001,7 @@ fn record_paper_entity_page(
     citekeys: &mut std::collections::BTreeSet<String>,
 ) -> Result<(), crate::CliError> {
     for row in &page.items {
-        let Some(record) = lookup_record(workspace, row.record_id)? else {
+        let Some(record) = lookup_current_record(workspace, row.record_id)? else {
             continue;
         };
         record_paper_entity(papers, citekeys, &record, scope);
@@ -1047,7 +1048,7 @@ fn document_for_entity_in_page(
     page: &mneme_store::MetadataPage<mneme_store::DocumentMetadata>,
 ) -> Result<Option<ExistingPaperDocument>, crate::CliError> {
     for doc in &page.items {
-        let Some(record) = lookup_record(workspace, doc.record_id)? else {
+        let Some(record) = lookup_current_record(workspace, doc.record_id)? else {
             continue;
         };
         if document_entity_ref(&record) == Some(entity_id) {

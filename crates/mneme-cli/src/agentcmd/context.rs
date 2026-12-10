@@ -730,7 +730,7 @@ fn conflict_section(
             .map(|assertion| {
                 serde_json::json!({
                     "claim_id": assertion.record.record_id.to_hex(),
-                    "stance": stance_name(assertion.stance),
+                    "stance": assertion.stance.name(),
                     "lifecycle": assertion.lifecycle.symbol(),
                 })
             })
@@ -747,8 +747,6 @@ fn conflict_section(
     debug_assert!(items.len() <= MAX_CONFLICTS);
     items
 }
-
-use mneme_cli::mcputil::stance_name;
 
 /// Everything the packet frame names besides its sections.
 struct Frame<'a> {

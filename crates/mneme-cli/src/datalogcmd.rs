@@ -63,7 +63,7 @@ fn query_projection(
         boundary,
         allow_stale,
     } = prepared;
-    let stratum = bundle_calm_stratum(&spec.bundle);
+    let stratum = spec.bundle.calm_stratum();
     let mut service = mneme_datalog::Service::new(&mut workspace);
     let build = build_projection_with_sources(&mut service, spec)?;
     let mut query = mneme_datalog::Query::all(relation, limit);
@@ -307,23 +307,6 @@ fn mint_attach_read_hlc(
         .tick_hlc()
         .map(Some)
         .map_err(|error| crate::CliError::Message(error.to_string()))
-}
-
-fn bundle_calm_stratum(bundle: &mneme_datalog::RuleBundle) -> mneme_kernel::calm::CalmStratum {
-    let has_non_monotonic = bundle.rules.iter().any(|rule| {
-        rule.body.iter().any(|literal| {
-            matches!(
-                literal,
-                mneme_datalog::Literal::Negative(_) | mneme_datalog::Literal::Aggregate { .. }
-            )
-        })
-    });
-    let op = if has_non_monotonic {
-        mneme_kernel::calm::DistributedOp::NegatedFederatedDatalog
-    } else {
-        mneme_kernel::calm::DistributedOp::PositiveFederatedDatalog
-    };
-    mneme_kernel::calm::classify_op(op)
 }
 
 enum QueryBoundary {

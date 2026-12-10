@@ -616,7 +616,7 @@ fn push_optional_recall_budget(
             "byte/count/time budgets must be canonical non-negative decimal strings",
         )
     })?;
-    if !canonical_decimal(text) {
+    if !is_canonical_decimal(text) {
         return Err(arguments.error(
             input,
             mneme_core::ErrorCode::InvalidIntegerText,
@@ -658,7 +658,7 @@ fn push_optional_budget(
             "byte/count/time budgets must be canonical non-negative decimal strings",
         )
     })?;
-    if !canonical_decimal(text) {
+    if !is_canonical_decimal(text) {
         return Err(arguments.error(
             input,
             mneme_core::ErrorCode::InvalidIntegerText,
@@ -676,7 +676,7 @@ fn push_optional_budget(
     Ok(())
 }
 
-use mneme_cli::recallopts::is_canonical_decimal as canonical_decimal;
+use mneme_cli::recallopts::is_canonical_decimal;
 
 fn records(arguments: &Object<'_>) -> Result<mneme_core::Value, mneme_api::ApiError> {
     let values = arguments.required("records")?;

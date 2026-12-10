@@ -129,7 +129,7 @@ impl Reader {
             });
             return;
         }
-        if mneme_notes::editing::highlight::is_markdown_rule(trimmed) {
+        if mneme_doc::markdown::is_rule(trimmed) {
             self.flush();
             self.blocks.push(super::Block::Rule);
             return;
@@ -566,21 +566,13 @@ fn is_separator_row(row: &str) -> bool {
     has_dash
 }
 
-/// The trimmed cells of a pipe table row.
-fn row_cells(row: &str) -> impl Iterator<Item = &str> {
-    let inner = row.trim();
-    let inner = inner.strip_prefix('|').unwrap_or(inner);
-    let inner = inner.strip_suffix('|').unwrap_or(inner);
-    inner.split('|').map(str::trim)
-}
-
 /// A pipe table whose second row is its separator.
 fn table(rows: &[String], steps: &mut usize) -> super::Block {
     let mut cell_count: usize = 0;
     let mut is_truncated = false;
     let mut row_spans = |row: &str, steps: &mut usize| -> Vec<Vec<super::Span>> {
         let mut cells = Vec::with_capacity(super::TABLE_COLUMN_LIMIT.min(row.len()));
-        for cell in row_cells(row).take(super::TABLE_COLUMN_LIMIT) {
+        for cell in mneme_doc::markdown::row_cells(row).take(super::TABLE_COLUMN_LIMIT) {
             if cell_count >= super::TABLE_CELL_LIMIT {
                 is_truncated = true;
                 break;

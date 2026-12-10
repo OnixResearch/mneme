@@ -352,6 +352,115 @@ committed backup. The format caps the archive at 8 GiB, the manifest at
 retained references cannot resolve inside the scope, export refuses instead of
 writing a partial archive.
 
+## Content-addressed remote sync and archival (`mneme sync remote`)
+
+`mneme sync remote` layers durable off-site archival and P2P blob hydration over
+`mneme_sync::CaRemote` without ever copying `ledger.sqlite3`, `-wal`, or `-shm`.
+Two pluggable backends share the same canonical object layout and Ed25519-signed
+manifest contract:
+
+- **`--backend s3`** (`S3CaRemote`): S3 / S3-compatible object storage (AWS S3,
+  R2, B2, MinIO) signed with pure-Rust AWS SigV4, redirect-disabled HTTPS
+  (loopback `http://` only for local testing), and write-once blob uploads
+  (`If-None-Match: *`) compatible with S3 Object Lock.
+- **`--backend iroh-blobs`** (`IrohBlobsRemote`): content-addressed `iroh-blobs`
+  store (`--iroh-dir DIR`) backed by `DiskBlobStore` with zero-translation
+  BLAKE3 addressing, a bounded `sha256 <-> blake3` mapping table for legacy
+  SHA-256 blobs, and optional allowlisted QUIC peer fetches (`--peer`,
+  `--peer-addr`, `--peer-state-dir`) with full Bao Merkle verification.
+
+### Canonical remote layout and client-side transforms
+
+Remotes store only immutable content-addressed blobs and versioned signed
+manifests; the key validator rejects traversal segments, control characters,
+and any SQLite ledger, WAL, or SHM filename fail-closed:
+
+- `blobs/blake3/<ab>/<hex>` (and `blobs/sha256/<ab>/<hex>` for legacy SHA-256
+  blobs): write-once, content-addressed payloads.
+- `manifests/<vault_id>/<seq:020>-<rev-hex>.json`: Ed25519-signed
+  `SignedRemoteManifest` (`mneme.ca-remote-manifest/v1`) binding `vaultId`,
+  `scope`, `sequence`, `revision`, `eligibilityGeneration`, `manifestDigest`,
+  `exchangeBundleDigest`, `suppressionLedgerDigest`, and every referenced
+  `blobEntries` descriptor.
+
+Before upload, `BlobTransformConfig` applies optional bounded Zstd compression
+for `text/*` payloads (on by default; pass `--no-zstd` to disable; framed as
+`MNCAZST1` when plaintext) and optional client-side `XChaCha20Poly1305` AEAD
+encryption (`--encryption-key-file` or `MNEME_REMOTE_ENCRYPTION_KEY_FILE`;
+framed as `MNCAENC1` with AAD binding `vault_id`, canonical content digest, and
+compression flags). When an encryption key is configured, decrypting plaintext
+or compressed-only objects fails closed to prevent downgrade attacks.
+
+### Commands
+
+```bash
+# Generate a restricted (0600) 32-byte client-side XChaCha20Poly1305 key file
+mneme sync remote keygen --out /path/to/remote-enc.key
+
+# Push one scope to encrypted S3 (credentials via env or --s3-credentials-file)
+MNEME_S3_ACCESS_KEY_ID=... MNEME_S3_SECRET_ACCESS_KEY=... \
+mneme sync remote push /path/to/workspace \
+  --scope project:cedar \
+  --backend s3 \
+  --s3-endpoint https://s3.example.com \
+  --s3-bucket mneme-archive \
+  --s3-region us-east-1 \
+  --encryption-key-file /path/to/remote-enc.key
+
+# Push one scope to a persistent iroh-blobs remote directory
+mneme sync remote push /path/to/workspace \
+  --scope project:cedar \
+  --backend iroh-blobs \
+  --iroh-dir /path/to/iroh-remote
+
+# List manifests (pass --trusted-signer to verify signatures and inspect digests)
+mneme sync remote list --vault-id "$VAULT_ID" --trusted-signer "$SIGNER_ID" \
+  --backend s3 --s3-endpoint https://s3.example.com --s3-bucket mneme-archive
+
+# Fail-closed verify manifest signatures, suppression ledgers, exchange archive, and all blobs
+mneme sync remote verify --vault-id "$VAULT_ID" --trusted-signer "$SIGNER_ID" \
+  --backend s3 --s3-endpoint https://s3.example.com --s3-bucket mneme-archive \
+  --encryption-key-file /path/to/remote-enc.key
+
+# Restore into a fresh directory (or pass --manifest-key for a historical snapshot)
+mneme sync remote restore /path/to/fresh-workspace \
+  --vault-id "$VAULT_ID" \
+  --trusted-signer "$SIGNER_ID" \
+  --backend s3 --s3-endpoint https://s3.example.com --s3-bucket mneme-archive \
+  --encryption-key-file /path/to/remote-enc.key
+
+# Pull: restores when destination is absent, or barrier-first ingests into an existing workspace
+mneme sync remote pull /path/to/workspace \
+  --vault-id "$VAULT_ID" \
+  --trusted-signer "$SIGNER_ID" \
+  --backend s3 --s3-endpoint https://s3.example.com --s3-bucket mneme-archive \
+  --encryption-key-file /path/to/remote-enc.key
+
+# Thin-client lazy hydration: try iroh-blobs (local or live allowlisted --peer) -> fallback encrypted S3
+mneme sync remote hydrate \
+  --vault-id "$VAULT_ID" \
+  --digest "blake3:<64-hex>" \
+  --out /path/to/blob.out \
+  --backend iroh-blobs \
+  --iroh-dir /path/to/iroh-remote \
+  --fallback-s3-endpoint https://s3.example.com \
+  --fallback-s3-bucket mneme-archive \
+  --encryption-key-file /path/to/remote-enc.key
+```
+
+### Retention and erasure-barrier safety
+
+Every `push` uploads the workspace's portable suppression ledger alongside the
+portable exchange archive and binds both digests into the Ed25519-signed
+manifest. During `restore`, `pull`, and `verify`, Mneme scans every trusted
+manifest for `vault_id`, rejects any foreign-genesis or stale-generation
+suppression ledger, merges all suppressions and prunings monotonically to the
+highest `eligibilityGeneration`, rebuilds inside a private sibling staging
+directory, applies the merged suppression barrier, and runs full workspace
+verification (`mneme workspace verify`) before publishing. Restoring or pulling an
+older `--manifest-key` can never resurrect any record or blob erased past a
+newer erasure barrier.
+
 ## Conflicts
 
 When two devices change one note before the tool has carried either change

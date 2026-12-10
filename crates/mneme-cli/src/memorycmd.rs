@@ -937,11 +937,7 @@ fn assertion_json(assertion: &mneme_memory::AssertionView) -> serde_json::Value 
         "subject": assertion.subject.to_hex(),
         "predicate": assertion.predicate,
         "value": mneme_core::encode_value(&assertion.value),
-        "stance": match assertion.stance {
-            mneme_memory::Stance::Affirm => "affirm",
-            mneme_memory::Stance::Deny => "deny",
-            mneme_memory::Stance::Hypothesis => "hypothesis",
-        },
+        "stance": assertion.stance.name(),
         "lifecycle": assertion.lifecycle.symbol(),
         "origin": assertion.origin.symbol(),
         "assertedBy": assertion.asserted_by,

@@ -773,9 +773,9 @@ fn outcome_json(
         "revision": outcome.context.revision.to_hex(),
         "eligibility_generation": outcome.context.eligibility_generation,
         "image_digest": outcome.context.image_digest,
-        "status": status_name(outcome.status),
+        "status": outcome.status.transport_name(),
         "mode": outcome.mode.name(),
-        "stop": stop_name(outcome.stop),
+        "stop": outcome.stop.name(),
         "operation_completed": outcome.operation_completed,
         "exhaustive": outcome.exhaustive,
         "coverage": { "complete": outcome.coverage.complete, "reason": outcome.coverage.reason },
@@ -940,32 +940,6 @@ fn visit_term<'t>(
     };
     encoded.push(leaf);
     debug_assert_eq!(encoded.len(), before.saturating_add(1));
-}
-
-fn status_name(status: mneme_prolog::ExecutionStatus) -> &'static str {
-    match status {
-        mneme_prolog::ExecutionStatus::Complete => "ok",
-        mneme_prolog::ExecutionStatus::Partial => "partial",
-        mneme_prolog::ExecutionStatus::Timeout => "timeout",
-        mneme_prolog::ExecutionStatus::Cancelled => "cancelled",
-        mneme_prolog::ExecutionStatus::Failed => "failed",
-        mneme_prolog::ExecutionStatus::Disabled => "disabled",
-    }
-}
-
-fn stop_name(stop: mneme_prolog::SearchStop) -> &'static str {
-    match stop {
-        mneme_prolog::SearchStop::Exhausted => "exhausted",
-        mneme_prolog::SearchStop::GroundSuccess => "ground-success",
-        mneme_prolog::SearchStop::GroundFailure => "ground-failure",
-        mneme_prolog::SearchStop::FoundOne => "found-one",
-        mneme_prolog::SearchStop::ResultLimit => "result-limit",
-        mneme_prolog::SearchStop::OutputLimit => "output-limit",
-        mneme_prolog::SearchStop::Timeout => "timeout",
-        mneme_prolog::SearchStop::Cancelled => "cancelled",
-        mneme_prolog::SearchStop::EngineFailure => "engine-failure",
-        mneme_prolog::SearchStop::InvalidReadback => "invalid-readback",
-    }
 }
 
 /// The `tools/list` contract for `mneme_reason_prolog`.

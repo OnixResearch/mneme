@@ -151,15 +151,6 @@ pub fn base_properties(max_key_bytes: u32) -> serde_json::Map<String, serde_json
     props
 }
 
-/// Stable lower-case name for an assertion [`mneme_memory::Stance`].
-pub const fn stance_name(stance: mneme_memory::Stance) -> &'static str {
-    match stance {
-        mneme_memory::Stance::Affirm => "affirm",
-        mneme_memory::Stance::Deny => "deny",
-        mneme_memory::Stance::Hypothesis => "hypothesis",
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -183,8 +174,5 @@ mod tests {
         assert!(parse_scope_label("invalid").is_err());
         assert_eq!(bound_actor("alice", None).ok().as_deref(), Some("alice"));
         assert!(bound_actor("alice", Some("bob")).is_err());
-        assert_eq!(stance_name(mneme_memory::Stance::Affirm), "affirm");
-        assert_eq!(stance_name(mneme_memory::Stance::Deny), "deny");
-        assert_eq!(stance_name(mneme_memory::Stance::Hypothesis), "hypothesis");
     }
 }
