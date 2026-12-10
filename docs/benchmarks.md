@@ -682,6 +682,169 @@ O(changed · log N). The driver supports the tier: `MAX_NOTES` is 100,000,
 checks with synthetic reports. The #169 verdict waits on a seeded, admitted
 100,000-note run by the same binary as the other two tiers.
 
+### Scaling verification audit at app `8b7feab0`, engine `921ec40` (2026-12-10)
+
+Measured 2026-12-10 on `aspen3` (`x86_64-linux`, 32 vCPUs, ZFS dataset
+`zroot/cache` single-mount `storage_split: false`, plus `tmpfs` under `/tmp`)
+using release binaries compiled from clean `OnixResearch/mneme@8b7feab0760daeee301157db5ded8e818adc62a0`,
+pinned `OnixResearch/mneme-core@921ec40a67ec509ccc0414698b3b7be54f30716a`
+(`Cargo.lock` BLAKE3 `e1bca99d0426cd8f9dbd72680ac2368ef854cd99e4493a73f832e377800069d5`),
+and clean flake-pinned `vendor/rats@6be26efd727611b10232fb6657653ea2b15ff651`.
+Host one-minute load was elevated throughout due to concurrent fleet workloads
+(`17.3–87.2`, above the `< 4.00` admission limit), so these runs are
+**diagnostic** for admission; however, the structural `1k -> 10k` slopes and
+stage shares are unambiguous and fail the frozen `#169` gate before admission
+is even considered.
+
+#### First-journey stage profiler (`#169`, ZFS, `warmup=2`, `samples=10`)
+
+Commands:
+
+```bash
+cargo build --locked --release -p mneme-eval \
+  --example first-journey-stages --example sustained --example epistemic-benchmark
+driver="$HOME/.cache/mneme-bench/audit-921ec40/bin/first-journey-stages"
+"$driver" seed --vault "$HOME/.cache/mneme-bench/audit-921ec40/vault-1000" --notes 1000 --seed 169 --json seed-1000.json
+"$driver" measure --vault "$HOME/.cache/mneme-bench/audit-921ec40/vault-1000" --warmup 2 --samples 10 --json measure-1000.json
+"$driver" seed --vault "$HOME/.cache/mneme-bench/audit-921ec40/vault-10000" --notes 10000 --seed 169 --json seed-10000.json
+"$driver" measure --vault "$HOME/.cache/mneme-bench/audit-921ec40/vault-10000" --warmup 2 --samples 10 --json measure-10000.json
+"$driver" gate --tier-1k measure-1000.json --tier-10k measure-10000.json --json gate.json
+```
+
+Binary SHA-256: `df9b3cf8aefe5b90df397d780f4128384df5b17bce9dd669c637b206acf6670c`.
+Seeding took `10.58 s` (`import_ns` `1.92 s`, `history_ns` `8.60 s`) at 1,000
+notes and `71.37 s` (`import_ns` `43.72 s`, `history_ns` `27.40 s`) at 10,000
+notes (`import_ns` grew `22.7×` for `10×` notes). The 100,000-note tier was not
+executed because quadratic import scaling (`200` 500-note batches each calling
+`DocumentContext::load`) exceeds the 15-minute run bound and every operation
+already violates the `<= 2×` slope at 10,000 notes.
+
+| Operation | 1,000 p50 / p95 (ms) | 10,000 p50 / p95 (ms) | 10k / 1k p50 ratio | `#169` threshold | Result |
+| --- | ---: | ---: | ---: | --- | --- |
+| `startup_recovery` | 58.276 / 61.048 | 396.522 / 437.078 | 6.8× | `<= 2×` at 100k | **FAIL** |
+| `open_note` | 20.904 / 25.387 | 224.699 / 325.672 | 10.7× | `<= 2×` at 100k | **FAIL** |
+| `save` | 147.728 / 180.721 | 1,818.824 / 2,502.122 | 12.3× | `<= 2×` at 100k; p95 `<= 50 ms` | **FAIL** (`50×` over tail) |
+| `refresh` | 21.185 / 25.667 | 225.933 / 321.037 | 10.7× | `<= 2×` at 100k | **FAIL** |
+| `history_page` | 21.855 / 26.330 | 206.347 / 302.261 | 9.4× | `<= 2×` at 100k | **FAIL** |
+
+One-minute host load was `57.21 -> 52.95` (`admitted 0/12`) at 1,000 notes and
+`23.29 -> 14.08` (`admitted 0/12`) at 10,000 notes. Combined gate verdict:
+`scaling gate passed: false` (`save_p95` Fail `2,502.1 ms > 50 ms`, `admission`
+Fail, `report_valid` 100k Fail, `provenance` Diagnostic prior to the
+`provenance.rs` fix noted below).
+
+Median-call stage diagnostics at 10,000 notes (1,000 notes in parentheses):
+
+- `save` (HookedSave): `save.document` `289.3` (`23.3`) ms, `commit.prepare`
+  `18.9` (`5.8`) ms, `commit.manifest` `11.2` (`3.3`) ms, `commit.transaction`
+  `2.9` (`1.9`) ms, `publication.prepare` `0.43` (`0.32`) ms,
+  `publication.replace` `0.63` (`0.61`) ms, **`save.finish` `2,040.7` (`145.3`) ms**.
+  The `mneme-core#56` Merkle-map commit itself dropped from `423 ms` (`50aa72f2`)
+  to `34.0 ms` (`commit.* + publication.*`), a **12.4× improvement**, while
+  `save.document` (`12.4×`) and `save.finish` (`14.0×`) remain linear in `N`.
+- `open_note` (Replay): `snapshot` `227.1` (`16.4`) ms, `read` `0.105` (`0.046`) ms.
+- `refresh` (Replay): `snapshot` `1,553.7` (`101.4`) ms, `read` `0.130` (`0.053`) ms.
+- `history_page` (Replay): `snapshot` `171.2` (`14.3`) ms, `history_lookup` `0.541` (`0.331`) ms.
+- `startup_recovery` (Replay): `workspace_open` `1.36` (`0.93`) ms, `recovery` `1,012.7` (`66.7`) ms.
+
+Root causes confirmed in source:
+
+1. **`mneme-doc::Documents` still materializes full `O(N)` `DocumentContext` on every single-document read and save (`mneme-core`):**
+   - `mneme-core/crates/mneme-doc/src/lib.rs:1742-1748` (`commit_new_save`) calls `base.snapshot()` + `DocumentContext::from_snapshot` (`index_documents` builds three `O(N)` `BTreeMap`s across all records) -> drives `save.document` (`289 ms` at 10k).
+   - `mneme-core/crates/mneme-doc/src/lib.rs:1752,3275` (`revision_from_outcome`) calls `DocumentContext::load(self.workspace, Some(outcome.revision))` on the newly committed revision (cache miss, loading all `2N` records from SQLite and indexing all `N` notes) -> drives `save.finish` (`2,041 ms` at 10k).
+   - `mneme-core/crates/mneme-doc/src/lib.rs:3283,655-704` (`current_reads` / `DocumentContext::load`) clones/reads the full `Snapshot` and runs `index_documents` over all `N` notes -> drives `open_note` and `refresh`.
+2. **`mneme-store::Workspace::recover` still scans `O(N)` membership and Merkle map nodes on startup (`mneme-core`):**
+   - `mneme-core/crates/mneme-store/src/coordinator/publishing.rs:75-155` runs `known_blob_digests` + `cleanup_orphans` and `require_head_manifest` (`manifest_record_set` + `reconstructed_manifest`), reading in proportion to the head's record set -> drives `startup_recovery` (`6.8×` from 1k to 10k).
+3. **`mneme-desktop` controller and history paths still request full snapshots (`mneme`):**
+   - `crates/mneme-desktop/src/model.rs:788,1257,1415-1438` (`complete_draft_save -> cache_committed_view -> load_document`) calls `Documents::current_reads()` and `views::entities::project_snapshot(snapshot, scope)` (scanning all `2N` records) on every open, refresh, and save.
+   - `crates/mneme-desktop/src/notes.rs:2009,2050-2059` (`read_history_page`) calls `workspace.snapshot()?` and linearly scans `snapshot.records` instead of calling `workspace.current_snapshot_handle()?.get(document)` (already exposed by `mneme-core@921ec40`).
+4. **`mneme-eval/build/provenance.rs` false-dirty bug (fixed in this audit):**
+   - `provenance.rs:107-125` passed `:(exclude)vendor` to `git status --ignored=matching`, which still emits `!! vendor/`, causing every checkout holding `vendor/rats` to record `build_source_dirty: true`. Fixed to honor `is_excluded(path, excluded)` for ignored entries with a regression test in `crates/mneme-eval/tests/first_journey_stages.rs`.
+
+#### Sustained workload (`#17`, 4,000 live records, `fixtures/evaluation/workloads/sustained.json`)
+
+Measured with `sustained` (`seed`, `measure`, `mixed`) on both `tmpfs` and ZFS
+(single-arm measurement under load `21.1` for `measure`, `17.3` for ZFS `mixed`;
+not a paired quiet-host `< 4.00` A/B run):
+
+| Operation (`measure`, 40 reps) | tmpfs p50 / p95 (ms) | ZFS p50 / p95 (ms) | Prior quiet baseline (`9e412dab`) tmpfs / ZFS p50 |
+| --- | ---: | ---: | ---: |
+| `single-record-commit (warm-private)` | **5.429 / 8.124** | **13.961 / 22.028** | 65.444 / 78.328 ms (**-91.7% / -82.2%**) |
+| `identical-replay (warm-private)` | 0.105 / 0.149 | 0.139 / 0.237 | — |
+| `snapshot (shared-cache-new-handle)` | 31.245 / 51.814 | 39.127 / 143.914 | — |
+| `snapshot (warm-private, post-commit miss)` | 227.422 / 341.819 | 270.191 / 421.099 | — |
+| `histories (warm-private)` | 53.928 / 71.715 | 65.294 / 88.386 | — |
+
+On `sustained mixed` (4 cycles, 36 samples), tmpfs completed with 0 failures
+(`record-source-episode-claim` p50 `146.8 ms`, `recall` `168.5 ms`,
+`consolidation` `495.1 ms`). An initial ZFS `mixed` run at load `74.4` hit the
+1,000 ms recall time budget during `mixed-consolidation-0` (`1,160 ms`,
+returning `status: Partial`, `committed: []`); re-running ZFS `mixed` at load
+`17.3` completed all 36 samples cleanly (`record-source-episode-claim` p50
+`95.2 ms`, `recall` `102.7 ms`, `consolidation` `237.3 ms`, `cleanup-resume`
+`0.084 ms`). Store-layer `#56` Merkle commits clearly clear `#17`'s `>= 10%`
+median reduction target by `5.6×–12.1×`, awaiting a quiet-host (`load < 4.00`)
+paired 66-phase qualification receipt to formally close `#17`.
+
+#### Epistemic integrity and recall scaling (`#181`, `#60`)
+
+Command: `epistemic-benchmark run --tiers 100,500,1000 --json epistemic-1k.json --markdown epistemic-1k.md`
+(report digest `blake3:bc978c10c0cd22d6a6f782b0357facc323edae0b62c71e7e92b3387be4ff732e`,
+host load `75.9–87.2`). All five integrity dimensions (`corroboration_independence`,
+`forgetting_barrier`, `counterfactual_retraction`, `bitemporal_revision`,
+`injection_isolation`) and all three scaling tiers passed with **0 epistemic
+violations** (`warm_recall_rebuilt_index = 0`, 20/20 recall hits per tier):
+
+| Notes | `ingest` p50 / p95 (ms) | `recall_cold` (ms) | `recall_warm` p50 / p95 (ms) | `retraction` p50 / p95 (ms) | Storage (MiB) |
+| ---: | ---: | ---: | ---: | ---: | ---: |
+| 100 | 14.128 / 56.321 | 68.135 | 5.723 / 8.324 | 30.694 / 32.594 | 5.90 |
+| 500 | 49.065 / 113.559 | 103.299 | 3.833 / 4.365 | 181.193 / 227.152 | 16.43 |
+| 1,000 | 84.748 / 189.869 | 111.896 | **2.525 / 3.011** | 99.380 / 111.691 | 34.12 |
+
+Warm recall (`mneme-core#60`) is flat and fast (`2.53 ms` p50 at 1,000 notes,
+`376 ops/s` even under load `75.9`, down from `16–25 ms` on 475–873 docs before
+`#60`). However, `ingest` (`mneme_memory::Engine::commit`) grows linearly with
+corpus size (`14.1 -> 49.1 -> 84.7 ms`) because `mneme-core/crates/mneme-memory/src/service.rs:589,603`
+(`Engine::commit_inner`) still calls `self.workspace.snapshot()?` and
+`view_context(self.workspace, &snapshot)?` before every batch commit.
+
+#### Datalog `blast_radius` and standing views (`#55`, `#61`, `#168`)
+
+- Release `mneme-datalog` `provenance_scaling` (10/10 pass, `6.03 s`) at `mneme-core@921ec40`:
+  `blast_radius` chain work scales strictly with derived rows (`8.06–8.48` work/row),
+  not depth: `n=50` (`1,225` rows, `work=10,389`), `n=100` (`4,950` rows, `work=40,789`),
+  `n=200` (`19,900` rows, `work=161,589`, query `677.3 ms`), `n=400` (`79,800` rows, `work=643,189`).
+- Release `mneme-datalog` `standing_views` (13/13 pass, `1.19 s`): single-record
+  delta advance executes `6` work units vs `5,000` for full rebuild (**833× reduction**).
+- Repository index of `mneme@8b7feab0` (`1,796` files, `152,271` records, indexed in
+  `31.03 s`, `2.23 GiB` RSS): default-budget `blast_radius` fails closed (`status: timeout`,
+  `exhaustive: false`, `work: 1`, `20.28 s`, `2.62 GiB` RSS); the four non-`blast_radius`
+  predicates (`untested_public_api` `1,423` rows, `dependency_cycle` `6`, `cross_repo_clone`
+  `0`, `stale_doc_ref` `0`) complete exhaustively (`work: 941,827`, `3.67 GiB` RSS,
+  `30.2–44.9 s` at load `21.7`).
+
+#### Closeout verdict matrix (`#169`, `#17`, `#173`, `#172`, `#182`)
+
+| Issue | Gate / Criterion | Measured verdict at `mneme-core@921ec40` | Decision |
+| --- | --- | --- | --- |
+| `#169` | Flat-curve gate (`1k/10k/100k`, `<= 2×` p50, save p95 `<= 50 ms`, `load < 4`) | **FAIL** (`10k/1k` ratios `6.8×–12.3×`; save p95 `2,502 ms`; 100k unrun; load `> 4`) | Gate working (with `provenance.rs` fix); curve NOT flat |
+| `#17` | Sustained 4k warm-private commit (`>= 10%` median gain, `<= +10%` p95 on tmpfs & ZFS) | **DIAGNOSTIC PASS** (`-91.7%` tmpfs, `-82.2%` ZFS; p95 `-88.7%` / `-77.0%`) | Needs quiet-host (`load < 4`) 66-phase paired run to formally close |
+| `#173` | Operations cost what they change, not vault size | **PARTIAL / OPEN** (store commit, recall warm, Datalog IVM/provenance flat; desktop open/save/refresh/history/startup & memory ingest still `O(N)`) | **Keep open** until `mneme-doc`, `Workspace::recover`, `mneme-desktop`, and `Engine::commit_inner` stop full-snapshot reads |
+| `#172` | Hold new capabilities until `#169` passes | **HOLD REMAINS ACTIVE** (`#169` failed) | Recommend owner **keep hold** until desktop/doc O(N) tail is eliminated |
+| `#182` | Roadmap tracker (Waves 1–14) | Core features landed; `#17`, `#173`, `#172` scaling closeout still open | **Keep open** pending `#173` / `#172` |
+
+Local receipts retained under `~/.cache/mneme-bench/audit-921ec40` (and `/tmp/mneme-sustained-921ec40`
+for tmpfs): `seed-1000.json` (`43de27889ff26436cc074ed9e8e4b595a399c8ef708de8650cb687e80ff27289`),
+`measure-1000.json` (`755196940aec881a422b2006f507bff1c3a62040d0aec8e70d066a78e5bb78ca`),
+`seed-10000.json` (`dfe230d358907944b9c281e1ce2c178172c347c0c17f40d0c04939ca49a7070c`),
+`measure-10000.json` (`f18da36e649aebe4da19d4caac36a2dd665d7d9334627848e03c281c256ca02f`),
+`gate.json` (`d4db9988781af742dd6c1d1640a403413775f6719143288757473dc06d109841`),
+`epistemic-1k.json` (`3b8140012e1a1e4b17d5f64a307117b952ac08d67ae1797461ca6b015c2cff3a`),
+`sustained-zfs/measure.json` (`456e90072fec34a3a84a282d506a999cdf58134971602de8779c8fefe87ea4d0`),
+`sustained-zfs/mixed-2.json` (`a9bb6ff178f44229fef02415223e9ef518d1e32447e1b4b850fdb846a197ec95`),
+tmpfs `measure.json` (`65f23cc8351d8ac9a6471b3f956361b2f79988fced6c3287d7b2450bc35d9a42`),
+and tmpfs `mixed.json` (`2c2d1b8fb0d07b1aededc99a0ba07accba09d9f93d36c8f43bcd9d52e0a01316`).
+
 ## What is measured
 
 Every LongMemEval question and every LMEB scene gets a fresh scratch workspace.

@@ -1879,3 +1879,38 @@ fn a_tracked_file_the_index_hides_still_reads_as_dirty() -> Result {
         "a regular file standing in for a symlink reads as dirty",
     )
 }
+
+/// An ignored directory explicitly passed in `excluded` (such as the app's
+/// `/vendor/` directory holding `vendor/rats`) must not mark the enclosing
+/// tree dirty even though `git status --ignored=matching` still emits
+/// `!! vendor/`, while ignored non-artifact files outside `excluded` still do.
+#[test]
+fn excluded_ignored_directory_does_not_mark_app_tree_dirty() -> Result {
+    let scratch = tempfile::tempdir()?;
+    let root = scratch.path();
+    std::fs::write(root.join(".gitignore"), "/vendor/\n/ignored-other/\n")?;
+    std::fs::write(root.join("lib.rs"), "pub fn ok() {}\n")?;
+    scratch_git(root, &["init", "--quiet", "--object-format=sha1"])?;
+    scratch_git(root, &["add", "."])?;
+    scratch_git(root, &["commit", "--quiet", "--no-verify", "-m", "pin"])?;
+    let head = scratch_git(root, &["rev-parse", "HEAD"])?;
+
+    std::fs::create_dir_all(root.join("vendor/rats"))?;
+    std::fs::write(root.join("vendor/rats/lib.rs"), "// pinned rats\n")?;
+    let excluded = provenance::git_tree(root, &["vendor"]);
+    require(
+        excluded.rev.as_deref() == Some(head.trim()) && excluded.dirty == Some(false),
+        "an ignored excluded vendor/ directory must not mark the app tree dirty",
+    )?;
+    require(
+        provenance::git_tree(root, &[]).dirty == Some(true),
+        "without excluding vendor/, an ignored vendor/ directory still reads as dirty",
+    )?;
+
+    std::fs::create_dir_all(root.join("ignored-other"))?;
+    std::fs::write(root.join("ignored-other/extra.rs"), "// extra\n")?;
+    require(
+        provenance::git_tree(root, &["vendor"]).dirty == Some(true),
+        "an ignored non-artifact outside excluded still reads as dirty",
+    )
+}
