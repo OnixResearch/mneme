@@ -1,10 +1,45 @@
 # Oracle verdicts and no-go retesting
 
-Conventions on existing `entity` and `relation` records (no schema change) plus
-two standing rule bundles:
+First-class schema v7 `oracle-verdict` records (`RecordKind::OracleVerdict`,
+`SchemaRegistry` v7) plus backward-compatible conventions on `entity` and
+`relation` records and two standing Datalog rule bundles:
 
-- **v1 (`mneme.oracle-verdicts`, version `1`):** [`examples/oracle-verdict-rules.json`](../examples/oracle-verdict-rules.json) (Issue [#100](https://github.com/OnixResearch/mneme/issues/100)).
+- **v1 (`mneme.oracle-verdicts`, version `1`):** [`examples/oracle-verdict-rules.json`](../examples/oracle-verdict-rules.json) (Issue [#100](https://github.com/OnixResearch/mneme/issues/100)), projecting both first-class schema v7 `oracle-verdict` records via `verdict/6` and legacy bridge relations.
 - **v2 (`mneme.causal-skeleton`, version `2`):** [`examples/causal-skeleton-rules.json`](../examples/causal-skeleton-rules.json), a backward-compatible superset adding Structural Causal Model (SCM), Halpern–Pearl actual-causality, and Pearl–Bareinboim selection-diagram transportability derivations.
+
+## Schema v7 `oracle-verdict` records
+
+`RecordKind::OracleVerdict` (`ORACLE_VERDICT_SCHEMA_VERSION = 7`, constructed
+via `mneme_memory::build_oracle_verdict` / `OracleVerdictOptions` and revised
+via `mneme_memory::build_oracle_verdict_revision`) promotes oracle receipts from
+untyped entity properties to a validated record kind:
+
+| Field | Required | Meaning |
+| --- | --- | --- |
+| `oracle-kind` | yes | Producing oracle symbol matching `[a-z0-9][a-z0-9_.-]{0,63}` (`mneme_core::is_valid_oracle_kind`). |
+| `artifact-digest` | yes | Subject digest (`sha256:<64 hex>` or `blake3:<64 hex>`, `mneme_core::is_valid_artifact_digest`). |
+| `outcome` | yes | Closed symbol: `verified`, `falsified`, or `inconclusive` (`OracleVerdictOutcome`). |
+| `hypothesis` | yes | Target hypothesis or asset `local-ref` / `pinned-ref`. |
+| `artifact-sources` | yes | Set of `source-revision` references (`local-ref` or `pinned-ref`) cited as provenance. |
+| `status` | yes | Epistemic lifecycle symbol: `proposed`, `accepted`, `rejected`, `superseded`, or `retracted` (`OracleVerdictStatus`). |
+| `boundary-conditions` | no | Text (at most 16 KiB) describing boundary conditions under which the verdict holds. |
+| `receipt` | no | Embedded canonical `ReproducibilityReceipt` (`subject-digest`, `git-rev`, `flake-lock-digest`, `command-spec-digest`, `seed-class`, `boundary-conditions`, `outcome`, `metrics-digest`). |
+
+Epistemic, Datalog, and retention semantics for schema v7 `oracle-verdict`:
+
+- **Direct `verdict/6` projection:** `mneme-datalog` projects active (`proposed`
+  or `accepted`) schema v7 `oracle-verdict` records directly into canonical
+  `verdict(V, Target, Outcome, ArtifactDigest, ToolchainDigest, EvalRev)` and
+  `vault_verdict/7` alongside legacy episode/entity paths.
+- **No implicit promotion:** Mined, model-produced, and `mneme lab ingest`
+  verdicts carry `status = proposed`. `rejected`, `superseded`, and `retracted`
+  verdicts are inactive: they are excluded from `verdict/6`, re-open
+  `open_hypothesis`, and are withheld from `export-oracle-verdicts`.
+- **Automatic `Forget` propagation:** When `mneme memory retain forget --source <id>`
+  forgets any `SourceRevision` cited in `artifact-sources`, `mneme-retention`
+  propagates `Forget` to dependent `oracle-verdict` records, suppressing and
+  erasing them from `verdict/6`, re-opening affected hypotheses, and withholding
+  them across historical exports.
 
 ## Entities (`entity-type`)
 
@@ -12,7 +47,7 @@ two standing rule bundles:
 | --- | --- |
 | `hypothesis` | A claim awaiting an external oracle. |
 | `mechanism`, `failure_mode`, `context`, `blocker`, `unblocker` | Causal-skeleton nouns. An `unblocker` is any intervention (paper, tool, patch, or commit); a `context` entity represents an environmental or experimental condition. |
-| `oracle_verdict` | An immutable verification receipt. `properties`: `oracle_kind`, `artifact_digest`, `outcome` (`verified`/`falsified`/`inconclusive`), `boundary_conditions` (text). |
+| `oracle_verdict` | *(Legacy v1–v6 compatibility)* An immutable verification receipt entity. `properties`: `oracle_kind`, `artifact_digest`, `outcome` (`verified`/`falsified`/`inconclusive`), `boundary_conditions` (text). Replaced for new producers by schema v7 `RecordKind::OracleVerdict`. |
 | `target_context` | *(v2)* A target deployment or evaluation population to which an `oracle_verdict` may or may not transport. |
 
 ## Relations (`relation-type`, from → to)
@@ -55,10 +90,14 @@ receipt, and a candidate is a derived row for a human or reviewed job to act on.
 
 ### v1 (`examples/oracle-verdict-rules.json`)
 
+The bundle declares `entity/3`, `relation/3`, and `verdict/6` as complete base
+predicates so every derived relation works identically over first-class schema
+v7 `oracle-verdict` records (`verdict/6`) and legacy `relation/3` bridges:
+
 | Relation | Rule |
 | --- | --- |
-| `falsified_under(M, C)` | `falsifies(V, M)`, `boundary_condition(V, C)` |
-| `open_hypothesis(H, Label)` | hypothesis entity, `not falsified(H)`, `not verified(H)` |
+| `falsified_under(M, C)` | `verdict(V, M, falsified, _, _, _)` or `falsifies(V, M)`, plus `boundary_condition(V, C)` |
+| `open_hypothesis(H, Label)` | hypothesis entity, `not falsified(H)`, `not verified(H)` (covering both `verdict/6` and legacy bridges) |
 | `unblocked_retest_candidate(H, B, X)` | `denied_because(H, B)`, `mitigates(X, B)`, `not retested(H, X)` |
 
 Helper relations `falsified`, `verified`, `retested` keep the negation
@@ -125,9 +164,10 @@ candidates is established. Run with an unbounded-enough limit and check
 ## Training export
 
 `mneme memory export-oracle-verdicts` is a read-only JSONL export of labeled
-`(hypothesis, bridge, verdict)` tuples for reranker training (#85). Verdict
-metadata lives in entity `properties`, which Datalog does not expose, so the
-command reads the committed record set directly.
+`(hypothesis, bridge, verdict)` tuples for reranker training (#85). The command
+reads the committed record set directly and exports both first-class schema v7
+`oracle-verdict` records (`RecordKind::OracleVerdict`) and legacy
+`oracle_verdict` entity + bridge relation conventions.
 
 ```sh
 mneme memory export-oracle-verdicts <workspace> --scope project:oracle-lab \
@@ -155,55 +195,74 @@ existing file is refused and never replaced.
 ### Tuple contract
 
 Each line is one `mneme.oracle-verdict-export.v1` object, sorted by hypothesis
-record id, verdict record id, then bridge record id. A bridge is a `verifies`,
-`falsifies` or `inconclusive_for` relation from an `oracle_verdict` entity to a
-`hypothesis` entity. A bridge is exported only when all of these hold:
+record id, verdict record id, then bridge record id. Each exported entry comes
+from either:
 
-- `oracle_kind` is an original string or symbol matching
-  `[a-z0-9][a-z0-9_.-]{0,63}` (lowercase, at most 64 bytes).
-- `artifact_digest` is an original string or symbol that is
-  `sha256:<64 lowercase hex>` or `blake3:<64 lowercase hex>`.
-- `outcome` is an original string or symbol equal to the bridge's label
-  (`verified`, `falsified`, or `inconclusive`); `boundary_conditions`, when
+1. A first-class schema v7 `oracle-verdict` record (`RecordKind::OracleVerdict`)
+   pointing at a `hypothesis` entity (`bridge.id == verdict.id`,
+   `bridge.relation_type` derived from `outcome`, `status` taken directly from
+   `OracleVerdictStatus`, embedded `receipt` rendered under `verdict.receipt`
+   when present), or
+2. A legacy `verifies`, `falsifies`, or `inconclusive_for` relation from an
+   `oracle_verdict` entity to a `hypothesis` entity.
+
+An entry is exported only when all of these hold:
+
+- `oracle_kind` matches `[a-z0-9][a-z0-9_.-]{0,63}` (lowercase, at most 64
+  bytes, validated with `mneme_core::is_valid_oracle_kind`).
+- `artifact_digest` is `sha256:<64 lowercase hex>` or
+  `blake3:<64 lowercase hex>` (validated with
+  `mneme_core::is_valid_artifact_digest`).
+- `outcome` is `verified`, `falsified`, or `inconclusive` (and for legacy
+  bridges agrees with the bridge relation type); `boundary_conditions`, when
   present, is text.
-- Every relation endpoint involved in the bridge or its provenance decodes with
+- For schema v7 `oracle-verdict` records, `status` is active (`proposed` or
+  `accepted`) in both the rendered view and the authoritative head; `retracted`,
+  `rejected`, and `superseded` verdicts are withheld and never close their
+  hypothesis.
+- Every endpoint involved in the verdict, bridge, or its provenance decodes with
   the core typed reference decoder. A `local-ref` resolves to a record in the
   exported view; a `pinned-ref` additionally requires the named record
   revision to be one the current workspace still knows (a revision removed by
   retention is unknown), and its declared kind must match the record's kind. A
-  bridge endpoint that pins a revision other than the revision the exported
-  view holds withholds the bridge: the exporter renders exactly one revision
-  of an entity, so rendering the visible values under an older pin would
-  attribute them to a different receipt.
-- Every `artifact_source` target cited by the verdict in the pinned revision or
-  in the current workspace state is a present `source-revision` record in the
+  bridge or hypothesis endpoint that pins a revision other than the revision
+  the exported view holds withholds the entry: the exporter renders exactly one
+  revision of an entity, so rendering the visible values under an older pin
+  would attribute them to a different receipt.
+- Every cited artifact source (embedded `artifact-sources` on a schema v7
+  `oracle-verdict` and/or `artifact_source` relations in the pinned revision or
+  in the current workspace state) is a present `source-revision` record in the
   exported scope that no retention suppression has touched.
 
-Any other bridge is withheld and reported, never emitted. That includes an
-endpoint that is external, typed unresolved, undecodable, or pinned to an
-unknown revision: such a citation withholds the verdict instead of disappearing
-from the walk as if the verdict carried no citation. An `artifact_source`
-relation whose `from` is an identifiable typed unresolved reference still names
-its verdict, so that verdict is withheld rather than exported with an empty
-source list. The strict `workspace commit` path refuses such a relation at
-admission; the exporter fails closed anyway for records written by another
-producer.
+Any other verdict or bridge is withheld and reported, never emitted. That
+includes an endpoint that is external, typed unresolved, undecodable, or pinned
+to an unknown revision: such a citation withholds the verdict instead of
+disappearing from the walk as if the verdict carried no citation. An
+`artifact_source` relation whose `from` is an identifiable typed unresolved
+reference still names its verdict, so that verdict is withheld rather than
+exported with an empty source list. The strict `workspace commit` path refuses
+such a relation at admission; the exporter fails closed anyway for records
+written by another producer.
 
 ### Provenance and forgetting
 
 Retention eligibility is decided from authoritative current provenance, not
-from the `--revision`/`--as-of` view. The exporter reads the current
-`artifact_source` edges plus the retention suppression ledger
-(`workspace.active_suppressions()`), so a citation added *after* the verdict
-still binds a historical export: once the cited source is forgotten, an export
-from before the citation existed withholds the verdict instead of treating it
-as uncited. Provenance that cannot be resolved - the verdict is absent from the
-current state, a cited record is no longer present, is not a `source-revision`,
-is outside the exported scope, or is suppressed - withholds the bridge.
-`artifact_sources` in `provenance` are the authoritative edges, with the
-revision at which each was read. Suppressions are applied at the cited
-revision: an identity-wide suppression covers every revision, while a
-revision-scoped one covers only that revision.
+from the `--revision`/`--as-of` view. The exporter reads the current embedded
+`artifact-sources` and `artifact_source` edges plus the retention suppression
+ledger (`workspace.active_suppressions()`), so a citation added *after* the
+verdict still binds a historical export: once the cited source is forgotten, an
+export from before the citation existed withholds the verdict instead of
+treating it as uncited. For schema v7 `oracle-verdict` records, `mneme-retention`
+also propagates `Forget` from cited `SourceRevision` records directly to
+dependent `OracleVerdict` records, erasing them from HEAD snapshots and
+recording `Forgotten` suppressions that withhold historical exports. Provenance
+that cannot be resolved - the verdict is absent from the current state, is
+retracted/rejected/superseded, a cited record is no longer present, is not a
+`source-revision`, is outside the exported scope, or is suppressed - withholds
+the entry. `artifact_sources` in `provenance` are the authoritative cited source
+identities, with the revision at which each was read. Suppressions are applied
+at the cited revision: an identity-wide suppression covers every revision, while
+a revision-scoped one covers only that revision.
 
 `derived.open_hypothesis` is false when an admitted `verified` or `falsified`
 bridge for the hypothesis exists. `derived.closed_by` names the first such
@@ -251,8 +310,6 @@ to stdout and the summary to stderr. The summary carries `schema`, `scope`,
 
 ### Future work
 
-A typed `oracle_verdict` record kind in `mneme-core` (with its schema-version
-bump) would replace the `properties` convention; the CLI export remains the
-compatibility surface until then. Scope-limited historical reads (Wave 2)
-would let the exporter avoid loading the complete snapshot before filtering;
-today an unreadable payload outside `--scope` can still fail the export.
+Scope-limited historical reads (Wave 2) would let the exporter avoid loading
+the complete snapshot before filtering; today an unreadable payload outside
+`--scope` can still fail the export.

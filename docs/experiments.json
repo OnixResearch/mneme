@@ -167,7 +167,8 @@
       "dependencies": [
         "add-datalog-views"
       ],
-      "status": "in_progress"
+      "status": "implemented",
+      "archivePath": "openspec/changes/archive/2026-12-10-add-oracle-verdicts"
     },
     {
       "id": "add-iroh-p2p-sync",

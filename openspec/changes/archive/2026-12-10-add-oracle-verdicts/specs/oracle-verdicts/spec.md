@@ -21,3 +21,10 @@ A negative result SHALL record `denied_because(Hypothesis, Blocker)`. The standi
 #### Scenario: Inconclusive verdict
 - **WHEN** the only verdict is inconclusive
 - **THEN** the hypothesis is still open
+
+### Requirement: Typed schema v7 oracle-verdict records project to verdict/6 and enforce retention
+First-class schema v7 `oracle-verdict` records (`RecordKind::OracleVerdict`) SHALL carry validated `oracle-kind`, `artifact-digest`, `outcome`, `hypothesis`, `artifact-sources`, optional `boundary-conditions` and `receipt`, and lifecycle `status`, projecting active verdicts into Datalog `verdict/6` and read-only JSONL exports while excluding retracted, rejected, superseded, suppressed, or forgotten verdicts.
+
+#### Scenario: Retracting or forgetting a cited source excludes a schema v7 verdict
+- **WHEN** a schema v7 `oracle-verdict` is retracted via replacement revision or a `SourceRevision` cited in its `artifact-sources` is forgotten via retention
+- **THEN** the verdict is excluded from Datalog `verdict/6`, re-opens `open_hypothesis`, and is excluded or withheld from `mneme memory export-oracle-verdicts` including historical `--revision` and `--as-of` views
