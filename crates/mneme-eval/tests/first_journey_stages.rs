@@ -1914,3 +1914,96 @@ fn excluded_ignored_directory_does_not_mark_app_tree_dirty() -> Result {
         "an ignored non-artifact outside excluded still reads as dirty",
     )
 }
+
+/// First-journey desktop operations (`open_note`, `save`, `refresh`,
+/// `history_page`, and `read_history_revision`) on a seeded multi-note vault
+/// must remain byte-for-byte equivalent to canonical full-snapshot reads.
+#[test]
+fn first_journey_single_note_paths_match_canonical_reads() -> Result {
+    let temp = tempfile::tempdir()?;
+    let vault_dir = temp.path().join("vault");
+    mneme_eval::entry::scalingstages::corpus::seed_vault(
+        &mneme_eval::entry::scalingstages::corpus::SeedOptions {
+            vault: vault_dir.clone(),
+            notes: 40,
+            seed: 169,
+            executable: executable()?,
+        },
+    )?;
+    let scope = mneme_core::ScopeId::new(mneme_core::ScopeClass::User, "first-journey")?;
+    let vault =
+        mneme_desktop::notes::Vault::ensure_folder(&vault_dir, "first-journey-stages", scope)?;
+    let catalog = vault.catalog()?;
+    let target_note = catalog
+        .notes
+        .first()
+        .ok_or("seeded vault must contain notes")?;
+    let target = target_note.document;
+    let target_path = target_note
+        .path
+        .clone()
+        .ok_or("seeded note must carry a path")?;
+
+    // Compare `open_note` against a full canonical DocumentReads session.
+    let mut controller = vault.open_note(target)?;
+    let mut canonical_ws = mneme_store::Workspace::open(
+        vault.root(),
+        mneme_store::WorkspaceConfig::new(
+            Box::new(mneme_store::SystemClock),
+            Box::new(mneme_store::NoFaults),
+        ),
+    )?;
+    let reads = mneme_doc::Documents::new(&mut canonical_ws).current_reads()?;
+    let canonical_view = reads.document(target)?;
+    let canonical_source = String::from_utf8(reads.source_bytes(target)?)?;
+    require(
+        controller.state().revision == reads.revision()
+            && controller.state().generation == reads.eligibility_generation()
+            && controller.state().title == canonical_view.title
+            && controller.state().path == target_path
+            && controller.state().source == canonical_source
+            && controller.state().source_pin == canonical_view.source,
+        "open_note matches canonical DocumentReads byte-for-byte",
+    )?;
+
+    // Save + refresh match canonical committed bytes and working file.
+    let edited = format!("{}\nParity check edit.\n", controller.draft_source());
+    controller.set_draft(edited.as_str())?;
+    let outcome = controller
+        .apply(mneme_desktop::model::views::runtime::UiIntent::SaveDraft)?
+        .ok_or("save returned no outcome")?;
+    require(
+        outcome.status == "committed"
+            && outcome.publication == "published"
+            && controller.state().source == edited
+            && std::fs::read_to_string(vault_dir.join(&target_path))? == edited,
+        "save publishes exact bytes and updates controller state",
+    )?;
+    controller.apply(mneme_desktop::model::views::runtime::UiIntent::Refresh)?;
+    require(
+        controller.state().revision == outcome.revision && controller.state().source == edited,
+        "refresh reloads the exact saved revision",
+    )?;
+
+    // History page and history revision source match the seeded + saved history.
+    let page = vault.history_page(target, None)?;
+    require(
+        page.revision == outcome.revision
+            && u64::try_from(page.entries.len())?
+                > mneme_eval::entry::scalingstages::generator::HISTORY_REVISIONS
+            && page
+                .entries
+                .first()
+                .map(|entry| entry.current_minus_revision_bytes)
+                == Some(0),
+        "history_page exposes all seeded revisions plus the new save",
+    )?;
+    let newest = page.entries.first().ok_or("newest history entry")?;
+    let newest_source = vault.read_history_revision(target, newest.sequence)?;
+    let prior = page.entries.get(1).ok_or("prior history entry")?;
+    let prior_source = vault.read_history_revision(target, prior.sequence)?;
+    require(
+        newest_source.source == edited && prior_source.source == canonical_source,
+        "history revision sources match the saved and pre-save bytes exactly",
+    )
+}

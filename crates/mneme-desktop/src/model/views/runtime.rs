@@ -142,13 +142,12 @@ impl ViewReader {
         &self,
     ) -> Result<Vec<super::audit::CheckpointSummary>, super::super::UiError> {
         let workspace = self.workspace_handle()?;
-        let snapshot = workspace.snapshot()?;
-        let mut checkpoints = snapshot
-            .records
+        let handle = workspace.current_snapshot_handle()?;
+        let mut budget = mneme_store::ScanBudget::new(1_000_000);
+        let records = handle.by_kind(mneme_core::RecordKind::Checkpoint, &mut budget)?;
+        let mut checkpoints = records
             .iter()
-            .filter(|record| {
-                record.scope == self.scope && record.kind == mneme_core::RecordKind::Checkpoint
-            })
+            .filter(|record| record.scope == self.scope)
             .map(checkpoint_summary)
             .collect::<Vec<_>>();
         checkpoints.sort_by_key(|checkpoint| checkpoint.checkpoint.to_hex());

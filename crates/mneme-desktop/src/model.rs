@@ -11,6 +11,8 @@ mod drafts;
 pub mod leiden;
 pub mod media;
 pub(crate) mod opening;
+pub(crate) mod points;
+use points::document_source_pin_at;
 pub mod research;
 pub mod review;
 pub mod views;
@@ -488,9 +490,15 @@ impl WorkspaceController {
         let suffix = digest.to_hex().get(..8).unwrap_or("conflict").to_owned();
         let path = conflict_copy_path(&draft.path, &suffix);
         let title = format!("{} (conflict {suffix})", self.state.title);
-        if mneme_doc::Documents::new(&mut workspace)
-            .document_by_path(&path)?
-            .is_some()
+        if !workspace
+            .query_documents(&mneme_store::DocumentQuery {
+                scope: None,
+                path: Some(path.clone()),
+                after: None,
+                limit: Some(1),
+            })?
+            .items
+            .is_empty()
         {
             return Err(UiError::Conflict(format!(
                 "a note already exists at {path}"
@@ -746,9 +754,15 @@ impl WorkspaceController {
         base: mneme_core::WorkspaceRevisionId,
         head: mneme_core::WorkspaceRevisionId,
     ) -> Result<bool, UiError> {
-        let before = document_source_pin_at(workspace, self.document, base)?;
-        let after = document_source_pin_at(workspace, self.document, head)?;
-        Ok(matches!((before, after), (Some(before), Some(after)) if before == after))
+        points::document_source_pin_unchanged(
+            workspace,
+            self.document,
+            points::RevisionSpan {
+                base,
+                head,
+                generation: self.state.generation,
+            },
+        )
     }
 
     fn retry_lost_save(
@@ -972,18 +986,18 @@ impl WorkspaceController {
     /// Build the Rats-facing projection. Projection IDs are separate values
     /// from canonical IDs even when their text happens to match.
     pub fn projection(&self) -> Result<views::entities::WorkspaceProjection, UiError> {
-        // One snapshot supplies the labels and the entities, so a projection is
-        // never labelled with a revision that did not produce its contents.
+        // One pinned head supplies the labels and the entities, so a projection
+        // is never labelled with a revision that did not produce its contents.
         let workspace = self.workspace_handle()?;
-        let snapshot = workspace.snapshot()?;
+        let (head, entities) = points::load_scope_entities(&workspace, &self.scope)?;
         Ok(views::entities::WorkspaceProjection {
-            revision: snapshot.revision,
-            generation: snapshot.eligibility_generation,
+            revision: head.revision,
+            generation: head.generation,
             scope: self.scope.clone(),
             schema_version: mneme_core::wire::PRODUCTION_SCHEMA_VERSION,
             rule_version: views::VIEW_RULE_VERSION.to_owned(),
             index_version: views::VIEW_INDEX_VERSION.to_owned(),
-            entities: views::entities::project_snapshot(&snapshot, &self.scope),
+            entities,
         })
     }
 
@@ -1333,13 +1347,16 @@ impl WorkspaceController {
                 "selection is from a stale revision or erasure generation".to_owned(),
             ));
         }
-        let snapshot = workspace.snapshot()?;
-        let entity = views::entities::project_snapshot(&snapshot, &self.scope)
-            .into_iter()
-            .find(|entity| {
-                entity.canonical == selection.canonical && entity.projection == selection.projection
-            })
+        let entity = points::load_projected_entity(&workspace, selection.canonical, &self.scope)?
+            .filter(|entity| entity.projection == selection.projection)
             .ok_or(UiError::Denied)?;
+        workspace.recheck_generation(generation)?;
+        if workspace.current_revision()? != revision {
+            self.refresh()?;
+            return Err(UiError::Conflict(
+                "selection is from a stale revision or erasure generation".to_owned(),
+            ));
+        }
         Ok(entity)
     }
 }
@@ -1417,69 +1434,19 @@ fn load_document(
     document: mneme_core::RecordId,
     scope: &mneme_core::ScopeId,
 ) -> Result<LoadedDocument, UiError> {
-    // One session serves the scope check, the document, its source and the
-    // projected entities from the same committed snapshot.
-    let reads = mneme_doc::Documents::new(workspace).current_reads()?;
-    let snapshot = reads.snapshot();
-    require_scoped_document(snapshot, document, scope)?;
-    let view = reads.document(document)?;
-    require_scoped_source(snapshot, view.source.source, scope)?;
-    let source = read_document_source(&reads, document)?;
+    // Point reads serve the scope check, document, source and bound entity from
+    // one pinned head revision without materializing a full workspace snapshot.
+    let loaded = points::load_scoped_document(workspace, document, scope)?;
     Ok(LoadedDocument {
-        revision: snapshot.revision,
-        generation: snapshot.eligibility_generation,
-        path: view.path.unwrap_or_else(|| "<document>".to_owned()),
-        title: view.title,
-        entity: view.entity,
-        source,
-        source_pin: view.source,
-        rows: views::entities::project_snapshot(snapshot, scope),
+        revision: loaded.head.revision,
+        generation: loaded.head.generation,
+        path: loaded.view.path.unwrap_or_else(|| "<document>".to_owned()),
+        title: loaded.view.title,
+        entity: loaded.view.entity,
+        source: loaded.source,
+        source_pin: loaded.view.source,
+        rows: loaded.rows,
     })
-}
-
-/// Refuse a document that the snapshot lacks or that belongs to another scope.
-fn require_scoped_document(
-    snapshot: &mneme_store::Snapshot,
-    document: mneme_core::RecordId,
-    scope: &mneme_core::ScopeId,
-) -> Result<(), UiError> {
-    let record = snapshot
-        .records
-        .iter()
-        .find(|record| {
-            record.record_id == document && record.kind == mneme_core::RecordKind::Document
-        })
-        .ok_or(mneme_doc::DocumentError::Missing(document))?;
-    if record.scope != *scope {
-        return Err(UiError::Denied);
-    }
-    Ok(())
-}
-
-/// Refuse a source record that the snapshot holds in another scope.
-fn require_scoped_source(
-    snapshot: &mneme_store::Snapshot,
-    source: mneme_core::RecordId,
-    scope: &mneme_core::ScopeId,
-) -> Result<(), UiError> {
-    if let Some(record) = snapshot
-        .records
-        .iter()
-        .find(|record| record.record_id == source)
-        && record.scope != *scope
-    {
-        return Err(UiError::Denied);
-    }
-    Ok(())
-}
-
-/// Read one document's source bytes as UTF-8.
-fn read_document_source(
-    reads: &mneme_doc::DocumentReads,
-    document: mneme_core::RecordId,
-) -> Result<String, UiError> {
-    let bytes = reads.source_bytes(document)?;
-    String::from_utf8(bytes).map_err(|_| UiError::State("document source is not UTF-8".to_owned()))
 }
 
 /// A workspace clock shared by every handle one caller opens.
@@ -1711,38 +1678,6 @@ fn conflict_copy_path(path: &str, suffix: &str) -> String {
         None => (name, String::new()),
     };
     format!("{directory}{stem}.conflict-{suffix}{extension}")
-}
-
-/// The source this document pinned at one workspace revision.
-fn document_source_pin_at(
-    workspace: &mneme_store::Workspace,
-    document: mneme_core::RecordId,
-    revision: mneme_core::WorkspaceRevisionId,
-) -> Result<Option<mneme_doc::SourcePin>, UiError> {
-    let snapshot = workspace.snapshot_at(revision, None)?;
-    let Some(record) = snapshot
-        .records
-        .iter()
-        .find(|record| {
-            record.record_id == document && record.kind == mneme_core::RecordKind::Document
-        })
-        .cloned()
-    else {
-        return Ok(None);
-    };
-    let view = match mneme_doc::DocumentView::parse(record) {
-        Ok(view) => view,
-        Err(_) => return Ok(None),
-    };
-    let mut pin = view.source;
-    if !view.source_is_pinned
-        && let Some(source) = snapshot.records.iter().find(|record| {
-            record.record_id == pin.source && record.kind == mneme_core::RecordKind::SourceRevision
-        })
-    {
-        pin.revision = source.revision_id;
-    }
-    Ok(Some(pin))
 }
 
 /// Refuse an edit that would turn a typed or read-only property into a string.
