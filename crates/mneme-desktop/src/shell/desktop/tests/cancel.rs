@@ -79,32 +79,33 @@ fn submit_clip(state: &mut State) {
     let _ = update(state, Message::ClipUrl(CLIP_URL.to_owned()));
     let _ = update(state, Message::SubmitClip);
     assert!(
-        state.work.command.instruction.is_some(),
-        "the clip was not dispatched: {}",
+        state.work.job.instruction.is_some(),
+        "the clip was not dispatched on the job lane: {}",
         state.clip_message
     );
 }
 
-/// The request a background task would run for the command in flight.
+/// The request a background task would run for the background job in flight.
 fn request_in_flight(state: &State) -> commands::CommandRequest {
     let instruction = state
         .work
-        .command
+        .job
         .instruction
         .clone()
-        .expect("command in flight");
+        .expect("background job in flight");
     commands::CommandRequest {
-        generation: state.work.command.generation,
+        lane: lanes::ExecutionLane::LongRunningJob,
+        generation: state.work.job.generation,
         document: None,
         controller: None,
         vault: state.vault.clone().expect("vault"),
         instruction,
         control: state
             .work
-            .command
+            .job
             .control
             .clone()
-            .expect("the command has a stop point"),
+            .expect("the job has a stop point"),
     }
 }
 
@@ -169,7 +170,7 @@ fn stopping_a_dispatched_fetch_kills_and_reaps_its_worker() {
 
     deliver(&mut state, result);
     assert!(!has_stopped_page(&state), "a stopped page was imported");
-    assert!(state.work.command.instruction.is_none());
+    assert!(state.work.job.instruction.is_none());
     assert!(
         state
             .message
@@ -186,11 +187,11 @@ fn a_stop_request_keeps_the_slot_until_the_command_answers() {
     let mut state = clip_state(temp.path(), &blocked_fetcher(&marker));
     state.work.dispatch = LoadDispatch::Background;
     submit_clip(&mut state);
-    let generation = state.work.command.generation;
+    let generation = state.work.job.generation;
 
     let _ = update(&mut state, Message::CancelWork);
-    assert!(state.work.command.is_cancel_requested);
-    assert!(state.work.command.status.contains("stopping"));
+    assert!(state.work.job.is_cancel_requested);
+    assert!(state.work.job.status.contains("stopping"));
     assert!(
         state
             .message
@@ -199,11 +200,11 @@ fn a_stop_request_keeps_the_slot_until_the_command_answers() {
         state.message
     );
 
-    // A second command is refused until the stopped command answers.
+    // A second job on the Job Lane is refused until the stopped job answers.
     let _ = update(&mut state, Message::ClipUrl(CLIP_URL.to_owned()));
     let _ = update(&mut state, Message::SubmitClip);
     assert!(state.message.contains("is stopping"), "{}", state.message);
-    assert_eq!(state.work.command.generation, generation);
+    assert_eq!(state.work.job.generation, generation);
 
     // The real command observes the stop before it starts its worker.
     let request = request_in_flight(&state);
@@ -215,9 +216,9 @@ fn a_stop_request_keeps_the_slot_until_the_command_answers() {
     assert!(!marker.exists(), "a stopped command started its worker");
 
     deliver(&mut state, result);
-    assert!(state.work.command.instruction.is_none());
-    assert!(!state.work.command.is_cancel_requested);
-    assert!(state.work.command.status.is_empty());
+    assert!(state.work.job.instruction.is_none());
+    assert!(!state.work.job.is_cancel_requested);
+    assert!(state.work.job.status.is_empty());
     assert!(!has_stopped_page(&state), "a stopped page was imported");
     assert!(
         state
@@ -227,9 +228,9 @@ fn a_stop_request_keeps_the_slot_until_the_command_answers() {
         state.message
     );
 
-    // The acknowledged stop releases the workspace for another command.
+    // The acknowledged stop releases the job lane for another clip.
     submit_clip(&mut state);
-    assert!(state.work.command.generation > generation);
+    assert!(state.work.job.generation > generation);
 }
 
 #[test]
@@ -255,13 +256,13 @@ fn a_clip_past_its_commit_transition_cannot_be_cancelled() {
         state.message
     );
     assert!(state.message.contains("has started its one commit"));
-    assert!(state.work.command.instruction.is_some());
-    assert!(!state.work.command.is_cancel_requested);
+    assert!(state.work.job.instruction.is_some());
+    assert!(!state.work.job.is_cancel_requested);
 
     // The committed result stands, and the next command is allowed.
     state.work.dispatch = LoadDispatch::Inline;
     deliver(&mut state, result);
-    assert!(state.work.command.instruction.is_none());
+    assert!(state.work.job.instruction.is_none());
     assert!(
         state.notes.iter().any(|note| note.title == "Stopped Page"),
         "{:?}",
@@ -306,19 +307,19 @@ fn a_running_commit_cannot_be_cancelled_and_keeps_the_lock() {
     assert!(state.work.command.control.is_none());
 
     let _ = update(&mut state, Message::Save);
-    assert!(
-        state.message.contains("already running"),
-        "{}",
-        state.message
-    );
+    assert!(state.message.contains("queued"), "{}", state.message);
     assert_eq!(state.work.command.generation, generation);
+    assert_eq!(state.work.queued_commits(), 1);
 
     let subject = state
         .controller
         .as_ref()
         .map(|controller| controller.state().document);
     deliver_command(&mut state, subject);
-    assert!(state.message.contains("committed"), "{}", state.message);
+    // The queued follow-up commit drained into the active Commit Lane slot.
+    assert!(state.work.command.instruction.is_some());
+    assert_eq!(state.work.queued_commits(), 0);
+    deliver_command(&mut state, subject);
     assert!(state.work.command.instruction.is_none());
 }
 
@@ -336,6 +337,7 @@ fn a_late_result_does_not_end_a_newer_command() {
     let generation = state.work.command.generation;
     let status = state.work.command.status.clone();
     let stale = commands::CommandResult {
+        lane: lanes::ExecutionLane::SerializedCommit,
         generation: generation.saturating_sub(1),
         subject: None,
         label: "fetching and clipping the page",

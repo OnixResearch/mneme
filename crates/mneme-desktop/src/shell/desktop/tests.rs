@@ -853,6 +853,7 @@ fn image_import_appends_to_edits_made_in_flight_without_saving_the_note() {
         workspace_revision: base,
     };
     let result = commands::CommandResult {
+        lane: lanes::ExecutionLane::SerializedCommit,
         generation: 4,
         subject: Some(document),
         label: "importing the image",
@@ -3796,6 +3797,7 @@ fn deliver_command_from(
     let vault = state.vault.clone().expect("vault");
     let control = state.work.command.control.clone().unwrap_or_default();
     let request = commands::CommandRequest {
+        lane: lanes::ExecutionLane::SerializedCommit,
         generation: state.work.command.generation,
         document: subject,
         vault,
@@ -3920,7 +3922,7 @@ fn text_typed_during_a_background_save_stays_a_draft() {
 }
 
 #[test]
-fn a_second_command_is_refused_while_one_is_in_flight() {
+fn a_second_commit_queues_fifo_while_one_is_in_flight() {
     let (_temp, mut state) = demo_state();
     state.work.dispatch = LoadDispatch::Background;
     state
@@ -3931,20 +3933,27 @@ fn a_second_command_is_refused_while_one_is_in_flight() {
         .expect("draft");
     let _first = update(&mut state, Message::Save);
     let generation = state.work.command.generation;
-    let _second = update(&mut state, Message::Save);
-    assert!(
-        state.message.contains("already running"),
-        "{}",
-        state.message
-    );
+    state.new_note_title = "Queued Note".to_owned();
+    let _second = update(&mut state, Message::CreateNote);
+    assert!(state.message.contains("queued"), "{}", state.message);
     assert_eq!(state.work.command.generation, generation);
+    assert_eq!(state.work.queued_commits(), 1);
     let subject = state
         .controller
         .as_ref()
         .map(|controller| controller.state().document);
     deliver_command(&mut state, subject);
+    // The queued CreateNote automatically drained into the Commit Lane.
+    assert!(state.work.command.instruction.is_some());
+    assert_eq!(state.work.queued_commits(), 0);
+    assert!(state.work.command.generation > generation);
+    state.work.dispatch = LoadDispatch::Inline;
+    deliver_command(&mut state, subject);
     assert!(state.work.command.instruction.is_none());
-    assert!(state.message.contains("committed"), "{}", state.message);
+    assert!(
+        state.notes.iter().any(|note| note.title == "Queued Note"),
+        "the queued commit did not drain and apply"
+    );
 }
 
 #[test]
@@ -4642,4 +4651,326 @@ fn edit_part(state: &mut State, index: usize) {
         state,
         Message::Editor(editing::EditorMessage::EditPart(index)),
     );
+}
+
+#[test]
+fn interactive_navigation_edits_and_saves_succeed_while_background_job_runs() {
+    let (temp, mut state) = demo_state();
+    state.work.dispatch = LoadDispatch::Background;
+    let import_dir = temp.path().join("graph-import");
+    std::fs::create_dir(&import_dir).expect("import dir");
+    let _job = commands::begin_command(
+        &mut state,
+        commands::CommandInstruction::Note(commands::NoteInstruction::ImportGraph {
+            kind: mneme_notes::vault::imports::SourceKind::Logseq,
+            directory: import_dir,
+        }),
+    );
+    assert!(state.work.job.is_command_running());
+    assert_eq!(views::running_work(&state), Some("Cancel job"));
+    assert!(
+        navigation::commands(&state)
+            .iter()
+            .any(|cmd| cmd.label == "Cancel job"),
+        "command palette must surface Cancel for active background jobs"
+    );
+
+    // Interactive Read Lane: opening another note succeeds while the job runs.
+    let beta = note_document(&state, "Beta");
+    let _nav = update(&mut state, Message::OpenNote(beta));
+    assert_eq!(state.work.load_wait, LoadWait::Note(beta));
+    let nav_gen = state.work.load_generation;
+    deliver_note_load(&mut state, beta, nav_gen);
+    assert_eq!(
+        state.controller.as_ref().expect("controller").state().title,
+        "Beta"
+    );
+
+    // Serialized Commit Lane: editing and saving succeeds concurrently with the background job.
+    let _edit = update(
+        &mut state,
+        Message::Edit(iced::widget::text_editor::Action::Edit(
+            iced::widget::text_editor::Edit::Insert('!'),
+        )),
+    );
+    let _save = update(&mut state, Message::Save);
+    assert!(
+        state.work.command.instruction.is_some(),
+        "commit must dispatch on the Commit Lane while a background job runs: {}",
+        state.message
+    );
+    assert!(
+        !state.message.contains("already running"),
+        "{}",
+        state.message
+    );
+    deliver_command(&mut state, Some(beta));
+    assert!(state.message.contains("committed"), "{}", state.message);
+    assert!(state.work.job.is_command_running());
+
+    // Cancelling the background job stops it cleanly without corrupting the open note.
+    let _cancel = update(&mut state, Message::CancelWork);
+    assert!(state.work.job.is_cancel_requested);
+    let job_req = commands::CommandRequest {
+        lane: lanes::ExecutionLane::LongRunningJob,
+        generation: state.work.job.generation,
+        document: None,
+        controller: None,
+        vault: state.vault.clone().expect("vault"),
+        instruction: state.work.job.instruction.clone().expect("job instruction"),
+        control: state.work.job.control.clone().expect("job control"),
+    };
+    let job_result = commands::run_command(job_req);
+    assert!(matches!(&job_result.outcome, Err(err) if err.is_cancelled));
+    let _ = update(
+        &mut state,
+        Message::CommandFinished {
+            result: Delivery::new(job_result),
+        },
+    );
+    assert!(!state.work.job.is_command_running());
+    assert!(state.message.contains("cancelled"), "{}", state.message);
+    assert_eq!(
+        state.controller.as_ref().expect("controller").state().title,
+        "Beta"
+    );
+}
+
+#[test]
+fn export_job_runs_on_job_lane_without_blocking_edits_and_cancels_cleanly() {
+    let (temp, mut state) = demo_state();
+    state.work.dispatch = LoadDispatch::Background;
+    let export_dir = temp.path().join("export-out");
+    let _ = update(&mut state, Message::OpenExport(ExportKind::NoteHtml));
+    let _ = update(
+        &mut state,
+        Message::ExportDestination(export_dir.display().to_string()),
+    );
+    let _ = update(&mut state, Message::RunExport);
+    assert!(state.work.job.is_export_running());
+    assert_eq!(views::running_work(&state), Some("Cancel export"));
+    assert!(
+        views::footer(&state).contains("exporting"),
+        "{}",
+        views::footer(&state)
+    );
+    let export_gen = state.work.job.export_generation;
+
+    // Interactive editing and saving work while export runs.
+    let alpha = note_document(&state, "Alpha");
+    let _ = update(
+        &mut state,
+        Message::Edit(iced::widget::text_editor::Action::Edit(
+            iced::widget::text_editor::Edit::Insert('E'),
+        )),
+    );
+    let _ = update(&mut state, Message::Save);
+    assert!(state.work.command.instruction.is_some());
+    deliver_command(&mut state, Some(alpha));
+    assert!(state.message.contains("committed"), "{}", state.message);
+
+    // Cancel the running export and verify stale completion is dropped.
+    let _ = update(&mut state, Message::CancelWork);
+    assert!(!state.work.job.is_export_running());
+    assert!(state.message.contains("cancelled"), "{}", state.message);
+    let cancelled_msg = state.message.clone();
+    let _ = update(
+        &mut state,
+        Message::ExportFinished {
+            generation: export_gen,
+            result: Ok("stale export completion".to_owned()),
+        },
+    );
+    assert_eq!(
+        state.message, cancelled_msg,
+        "stale export completion must be dropped after cancellation"
+    );
+}
+
+#[test]
+fn serialized_commit_lane_queues_fifo_and_enforces_queue_bound() {
+    let (_temp, mut state) = demo_state();
+    state.work.dispatch = LoadDispatch::Background;
+    state
+        .controller
+        .as_mut()
+        .expect("controller")
+        .set_draft("= Alpha\n\nfirst save\n")
+        .expect("draft");
+    let _ = update(&mut state, Message::Save);
+    assert!(state.work.has_active_commit());
+
+    for idx in 0..lanes::MAX_QUEUED_COMMITS {
+        state.new_note_title = format!("Queued {idx}");
+        let _ = update(&mut state, Message::CreateNote);
+        assert_eq!(state.work.queued_commits(), idx + 1);
+    }
+    assert!(
+        views::footer(&state).contains("queued"),
+        "{}",
+        views::footer(&state)
+    );
+
+    // One past the bounded queue limit is refused cleanly with backpressure.
+    state.new_note_title = "Overflow Note".to_owned();
+    let _ = update(&mut state, Message::CreateNote);
+    assert_eq!(state.work.queued_commits(), lanes::MAX_QUEUED_COMMITS);
+    assert!(
+        state.message.contains("commit queue is full"),
+        "{}",
+        state.message
+    );
+}
+
+#[test]
+fn queued_document_commit_is_skipped_when_user_navigates_away() {
+    let (_temp, mut state) = demo_state();
+    state.work.dispatch = LoadDispatch::Background;
+    let alpha = note_document(&state, "Alpha");
+    let beta = note_document(&state, "Beta");
+    state
+        .controller
+        .as_mut()
+        .expect("controller")
+        .set_draft("= Alpha\n\ncommit one\n")
+        .expect("draft");
+    let _ = update(&mut state, Message::Save);
+    let dispatched = state.controller.clone();
+    // Queue a second document-scoped save targeting Alpha.
+    let _ = update(&mut state, Message::Save);
+    assert_eq!(state.work.queued_commits(), 1);
+
+    // Navigate to Beta before Alpha's first commit completes.
+    let _ = update(&mut state, Message::OpenNote(beta));
+    let nav_gen = state.work.load_generation;
+    deliver_note_load(&mut state, beta, nav_gen);
+    let beta_before = state
+        .controller
+        .as_ref()
+        .expect("controller")
+        .state()
+        .revision;
+
+    // Deliver Alpha's first commit: the queued Alpha commit must be skipped rather than mutating Beta.
+    deliver_command_from(&mut state, Some(alpha), dispatched);
+    assert_eq!(state.work.queued_commits(), 0);
+    assert!(!state.work.has_active_commit());
+    assert_eq!(
+        state
+            .controller
+            .as_ref()
+            .expect("controller")
+            .state()
+            .document,
+        beta
+    );
+    assert_eq!(
+        state
+            .controller
+            .as_ref()
+            .expect("controller")
+            .state()
+            .revision,
+        beta_before
+    );
+}
+
+#[test]
+fn preemptible_read_command_supersedes_older_read_while_commit_runs() {
+    let (_temp, mut state) = demo_state();
+    state.work.dispatch = LoadDispatch::Background;
+    state
+        .controller
+        .as_mut()
+        .expect("controller")
+        .set_draft("= Alpha\n\nsave in flight\n")
+        .expect("draft");
+    let _ = update(&mut state, Message::Save);
+    assert!(state.work.has_active_commit());
+
+    // Read-only commands dispatch on the Interactive Read Lane even while a commit is active.
+    let _ = update(&mut state, Message::FindDrafts);
+    assert!(state.work.read_command.is_running());
+    let first_gen = state.work.read_command.request_gen;
+    let _ = update(&mut state, Message::FindDrafts);
+    let second_gen = state.work.read_command.request_gen;
+    assert!(second_gen > first_gen);
+
+    // Stale first-generation completion drops cleanly without disturbing the newer read.
+    let stale = commands::CommandResult {
+        lane: lanes::ExecutionLane::InteractiveRead,
+        generation: first_gen,
+        subject: state
+            .controller
+            .as_ref()
+            .map(|controller| controller.state().document),
+        label: "finding recoverable drafts",
+        outcome: Err(commands::CommandFailure {
+            message: "stale read error".to_owned(),
+            is_unavailable: false,
+            is_cancelled: false,
+            controller: None,
+        }),
+    };
+    let _ = update(
+        &mut state,
+        Message::CommandFinished {
+            result: Delivery::new(stale),
+        },
+    );
+    assert!(state.work.read_command.is_running());
+    assert_eq!(state.work.read_command.request_gen, second_gen);
+    assert!(
+        !state.message.contains("stale read error"),
+        "{}",
+        state.message
+    );
+
+    // Cancelling the read lane clears it cleanly while leaving the active commit untouched.
+    let _ = update(&mut state, Message::CancelWork);
+    assert!(!state.work.read_command.is_running());
+    assert!(state.work.has_active_commit());
+}
+
+#[test]
+fn cancelling_in_flight_datalog_query_drops_stale_result() {
+    let (_temp, mut state) = demo_state();
+    state.work.dispatch = LoadDispatch::Background;
+    let alpha = note_document(&state, "Alpha");
+    state.datalog_preview.note_id = Some(alpha);
+    state.datalog_preview.serial = 7;
+    state.datalog_preview.in_flight = true;
+    assert_eq!(views::running_work(&state), Some("Cancel query"));
+
+    let _ = update(&mut state, Message::CancelWork);
+    assert!(!state.datalog_preview.is_busy());
+    assert!(state.message.contains("cancelled"), "{}", state.message);
+
+    // Stale completion for serial 7 must be dropped cleanly.
+    let mut outcomes = std::collections::BTreeMap::new();
+    let _ = outcomes.insert(
+        "stale-query".to_owned(),
+        mneme_doc::datalog::QueryOutcome {
+            relation: "stale_rel".to_owned(),
+            layout: mneme_doc::datalog::QueryLayout::Table,
+            status: mneme_datalog::ExecutionStatus::Complete,
+            columns: vec!["Id".to_owned()],
+            rows: Vec::new(),
+            truncated: false,
+            exhaustive: true,
+            absence_established: true,
+            work: 1,
+            diagnostic: None,
+            revision: mneme_core::WorkspaceRevisionId::from_bytes([1; 16]),
+        },
+    );
+    let _ = update(
+        &mut state,
+        Message::DatalogQueriesLoaded {
+            note_id: alpha,
+            serial: 7,
+            result: Delivery::new(outcomes),
+        },
+    );
+    assert!(state.datalog_queries.is_empty());
 }
