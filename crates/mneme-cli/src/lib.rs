@@ -10,6 +10,8 @@
 pub mod branches;
 pub mod dsl;
 pub mod globalworkspace;
+#[path = "agentcmd/trace.rs"]
+pub mod mcptrace;
 pub mod mcputil;
 pub mod ontology;
 pub mod playbooks;

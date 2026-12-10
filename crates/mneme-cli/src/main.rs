@@ -240,6 +240,15 @@ pub(crate) enum AgentCmd {
         /// Also configurable via `MNEME_MCP_CODE_MODE=1`. Default is off.
         #[arg(long)]
         code_mode: bool,
+        /// Opt-in path to append content-free JSONL operation trace records (or set MNEME_MCP_TRACE_PATH).
+        #[arg(long)]
+        trace_log: Option<std::path::PathBuf>,
+        /// Harness label recorded on opt-in trace entries (e.g. omp, claude-code, codex; or set MNEME_MCP_HARNESS).
+        #[arg(long)]
+        trace_harness: Option<String>,
+        /// Always BLAKE3-hash every scope label in trace records (or set MNEME_MCP_TRACE_REDACT_SCOPES=1).
+        #[arg(long)]
+        trace_redact_scopes: bool,
     },
 }
 
@@ -844,6 +853,26 @@ enum EvalCommand {
         #[command(subcommand)]
         command: BenchmarkCmd,
     },
+    /// Summarize content-free fleet MCP operation traces and generate a #17 sustained-workload profile.
+    FleetTrace {
+        /// Path to a `mneme.mcp-trace.v1` JSONL trace file.
+        trace: std::path::PathBuf,
+        /// Optional path to write the full `mneme.fleet-trace-report.v1` JSON report.
+        #[arg(long)]
+        report: Option<std::path::PathBuf>,
+        /// Optional path to write a `#17` `sustained.rs` Parameters JSON file derived from the trace.
+        #[arg(long)]
+        sustained_config: Option<std::path::PathBuf>,
+        /// Storage medium label recorded in the generated `#17` sustained-workload profile.
+        #[arg(long, default_value = mneme_eval::fleettrace::DEFAULT_STORAGE_MEDIUM)]
+        storage_medium: String,
+        /// Emit the full JSON report to stdout instead of the human summary.
+        #[arg(long)]
+        json: bool,
+        /// Exit non-zero if any operation exceeds its stated p95/p99 latency bound.
+        #[arg(long)]
+        fail_on_bounds: bool,
+    },
     /// A whisper.cpp tool's deterministic stand-in for the voice notes suite.
     #[command(hide = true)]
     StandIn {
@@ -1388,11 +1417,94 @@ fn eval(command: EvalCommand) -> Result<std::process::ExitCode, CliError> {
             eval_exit(&outcome, allow_incomplete)
         }
         EvalCommand::Benchmark { command } => benchmarkcmd::run(command),
+        EvalCommand::FleetTrace {
+            trace,
+            report,
+            sustained_config,
+            storage_medium,
+            json,
+            fail_on_bounds,
+        } => fleet_trace(
+            &trace,
+            report.as_deref(),
+            sustained_config.as_deref(),
+            &storage_medium,
+            if json {
+                FleetTraceOutput::Json
+            } else {
+                FleetTraceOutput::Human
+            },
+            if fail_on_bounds {
+                BoundsGate::FailOnViolation
+            } else {
+                BoundsGate::ReportOnly
+            },
+        ),
         EvalCommand::Branching {
             fixtures,
             fixture,
             report,
         } => branching(&fixtures, &fixture, &report),
+    }
+}
+
+#[cfg_attr(dylint_lib = "octet", octet::sealed_enum)]
+enum FleetTraceOutput {
+    Human,
+    Json,
+}
+
+#[derive(PartialEq, Eq)]
+#[cfg_attr(dylint_lib = "octet", octet::sealed_enum)]
+enum BoundsGate {
+    ReportOnly,
+    FailOnViolation,
+}
+
+/// Analyze a content-free fleet MCP JSONL trace and optionally emit a `#17` workload profile.
+fn fleet_trace(
+    trace_path: &std::path::Path,
+    report_path: Option<&std::path::Path>,
+    sustained_config_path: Option<&std::path::Path>,
+    storage_medium: &str,
+    output: FleetTraceOutput,
+    gate: BoundsGate,
+) -> Result<std::process::ExitCode, CliError> {
+    let records = mneme_eval::fleettrace::read_jsonl_file(trace_path).map_err(CliError::Message)?;
+    let policy = mneme_eval::fleettrace::LatencyPolicy::default_fleet();
+    let analyzed = mneme_eval::fleettrace::analyze(&records, &policy, storage_medium)
+        .map_err(CliError::Message)?;
+
+    if let Some(path) = report_path {
+        let bytes = serde_json::to_vec_pretty(&analyzed)
+            .map_err(|error| CliError::Message(error.to_string()))?;
+        std::fs::write(path, bytes).map_err(|error| {
+            CliError::Message(format!("cannot write {}: {error}", path.display()))
+        })?;
+    }
+    if let Some(path) = sustained_config_path {
+        let bytes = serde_json::to_vec_pretty(&analyzed.workload_profile.sustained_parameters)
+            .map_err(|error| CliError::Message(error.to_string()))?;
+        std::fs::write(path, bytes).map_err(|error| {
+            CliError::Message(format!("cannot write {}: {error}", path.display()))
+        })?;
+    }
+
+    match output {
+        FleetTraceOutput::Json => {
+            let value = serde_json::to_value(&analyzed)
+                .map_err(|error| CliError::Message(error.to_string()))?;
+            print_json(&value)?;
+        }
+        FleetTraceOutput::Human => {
+            write_stdout(&analyzed.render_human())?;
+        }
+    }
+
+    if gate == BoundsGate::FailOnViolation && !analyzed.all_bounds_satisfied {
+        Ok(std::process::ExitCode::FAILURE)
+    } else {
+        Ok(std::process::ExitCode::SUCCESS)
     }
 }
 

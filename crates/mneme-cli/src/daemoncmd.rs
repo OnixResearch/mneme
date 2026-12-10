@@ -193,6 +193,15 @@ pub(crate) struct ServeArgs {
     /// Require a valid attenuated capability token on every MCP and event request.
     #[arg(long)]
     require_capability: bool,
+    /// Opt-in path to append content-free JSONL MCP operation trace records (or set MNEME_MCP_TRACE_PATH).
+    #[arg(long)]
+    trace_log: Option<std::path::PathBuf>,
+    /// Harness label recorded on opt-in trace entries (or set MNEME_MCP_HARNESS).
+    #[arg(long)]
+    trace_harness: Option<String>,
+    /// Always BLAKE3-hash every scope label in trace records (or set MNEME_MCP_TRACE_REDACT_SCOPES=1).
+    #[arg(long)]
+    trace_redact_scopes: bool,
 }
 
 /// Options for `daemon status`.

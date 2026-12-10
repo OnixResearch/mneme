@@ -22,6 +22,7 @@ struct Server<'a> {
     semantic: Option<&'a mneme_recall::semantic::SemanticRequest>,
     diagnostics: &'a DiagnosticOutput,
     discovery_mode: codemode::DiscoveryMode,
+    tracer: Option<&'a mneme_cli::mcptrace::TraceLogger>,
     /// The publication fence of the result being answered, held by the
     /// transport until its frame is written; a fence whose frame was
     /// abandoned is put back and held until the serve loop has ended.
@@ -96,7 +97,12 @@ pub(crate) fn run(command: crate::AgentCmd) -> Result<std::process::ExitCode, cr
         }
         crate::AgentCmd::Capabilities { session, .. } => capabilities(&session, semantic.as_ref()),
         crate::AgentCmd::Mcp {
-            session, code_mode, ..
+            session,
+            code_mode,
+            trace_log,
+            trace_harness,
+            trace_redact_scopes,
+            ..
         } => {
             let cli_mode = if code_mode {
                 codemode::DiscoveryMode::CodeMode
@@ -105,7 +111,18 @@ pub(crate) fn run(command: crate::AgentCmd) -> Result<std::process::ExitCode, cr
             };
             let discovery_mode =
                 codemode::resolve_mode(cli_mode, std::env::var_os(codemode::ENV_VAR))?;
-            mcp(&session, semantic.as_ref(), discovery_mode)
+            mcp(
+                &session,
+                semantic.as_ref(),
+                discovery_mode,
+                trace_log.as_deref(),
+                trace_harness.as_deref(),
+                if trace_redact_scopes {
+                    Some(mneme_cli::mcptrace::ScopeLabelPolicy::AlwaysHash)
+                } else {
+                    None
+                },
+            )
         }
     }
 }
@@ -189,6 +206,9 @@ fn mcp(
     session: &std::path::Path,
     semantic: Option<&mneme_recall::semantic::SemanticRequest>,
     discovery_mode: codemode::DiscoveryMode,
+    trace_log: Option<&std::path::Path>,
+    trace_harness: Option<&str>,
+    trace_scope_policy: Option<mneme_cli::mcptrace::ScopeLabelPolicy>,
 ) -> Result<std::process::ExitCode, crate::CliError> {
     // The session must load once before serving, so a broken configuration is
     // an error at startup rather than a stream of failed calls.
@@ -198,6 +218,13 @@ fn mcp(
     // same records in every per-call service.
     let cache = mneme_store::SharedRecordCache::new();
     let diagnostics = DiagnosticOutput::new();
+    let tracer = open_tracer(
+        session,
+        trace_log,
+        trace_harness,
+        trace_scope_policy,
+        &diagnostics,
+    );
     recover_at_startup(&loaded.workspace_root, &cache, &diagnostics);
     // Every call re-reads the session document at this same path.
     let outcome = serve_loop(&Server {
@@ -206,9 +233,35 @@ fn mcp(
         semantic,
         diagnostics: &diagnostics,
         discovery_mode,
+        tracer: tracer.as_ref(),
         fence: std::cell::RefCell::new(None),
     });
     diagnostics.finish(outcome)
+}
+
+fn open_tracer(
+    session: &std::path::Path,
+    trace_log: Option<&std::path::Path>,
+    trace_harness: Option<&str>,
+    trace_scope_policy: Option<mneme_cli::mcptrace::ScopeLabelPolicy>,
+    diagnostics: &DiagnosticOutput,
+) -> Option<mneme_cli::mcptrace::TraceLogger> {
+    let seed = session.display().to_string();
+    let config = mneme_cli::mcptrace::config_from_cli_and_env(
+        trace_log,
+        trace_harness,
+        trace_scope_policy,
+        mneme_eval::fleettrace::TraceTransport::Stdio,
+        &seed,
+        std::env::var_os,
+    )?;
+    match mneme_cli::mcptrace::TraceLogger::open(config) {
+        Ok(logger) => Some(logger),
+        Err(error) => {
+            diagnostics.line(format_args!("MCP: trace logger disabled: {error}"));
+            None
+        }
+    }
 }
 
 /// D5: a long-lived process recovers at startup and reports a failure without
@@ -415,6 +468,9 @@ fn answer_line<W: Write + std::os::fd::AsFd>(
             // Nothing buffered is ever flushed under a fence: the buffered
             // writer is drained before the call that may take one runs.
             flush_output(output)?;
+            let trace_start = server
+                .tracer
+                .map(|_| mneme_cli::mcptrace::monotonic_nanos());
             let answer = respond(server, repl_registry, text);
             // A fenced result keeps the shared commit lock until its bytes are
             // written, so no erasure barrier can commit before a result
@@ -423,11 +479,18 @@ fn answer_line<W: Write + std::os::fd::AsFd>(
             // abandoned frame ends the session, and its fence is released only
             // once the serve loop has returned, so no partial frame resumes.
             let fence = server.fence.take();
-            match (answer, fence) {
-                (Some(frame), Some(fence)) => deliver_fenced(server, output, &frame, fence),
-                (Some(frame), None) => write_frame(output, &frame),
+            let delivery = match (answer.as_ref(), fence) {
+                (Some(frame), Some(fence)) => deliver_fenced(server, output, frame, fence),
+                (Some(frame), None) => write_frame(output, frame),
                 (None, _) => Ok(()),
+            };
+            // Trace strictly after the response is delivered and any fence is dropped.
+            if let (Some(tracer), Some(start)) = (server.tracer, trace_start) {
+                let elapsed = mneme_cli::mcptrace::elapsed_us(start);
+                let parsed_req = serde_json::from_str::<serde_json::Value>(text).ok();
+                tracer.record_exchange(parsed_req.as_ref(), answer.as_ref(), None, elapsed);
             }
+            delivery
         }
         RequestLine::TooLong => write_frame(
             output,
