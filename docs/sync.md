@@ -364,12 +364,17 @@ manifest contract:
   (loopback `http://` only for local testing), and write-once blob uploads
   (`If-None-Match: *`) compatible with S3 Object Lock.
 - **`--backend iroh-blobs`** (`IrohBlobsRemote`): content-addressed `iroh-blobs`
-  store (`--iroh-dir DIR`) backed by `DiskBlobStore` with zero-translation
-  BLAKE3 addressing, a bounded `sha256 <-> blake3` mapping table for legacy
-  SHA-256 blobs, and optional allowlisted QUIC peer fetches (`--peer`,
-  `--peer-addr`, `--peer-state-dir`) with full Bao Merkle verification.
+  store (`--iroh-dir DIR`) opened directly via
+  `IrohBlobsRemote::with_persistent_dir`, persisting signed manifests under
+  `<DIR>/manifests/` and atomic write-once blobs under
+  `<DIR>/blobs/{blake3,sha256}/<ab>/<hex>`. On reopen, `IrohBlobsRemote`
+  verifies persisted blob digests, rejects symlinks and on-disk tampering
+  fail-closed, restores legacy `sha256 <-> blake3` mappings automatically, keeps
+  zero-translation BLAKE3 addressing on `DiskBlobStore`, and supports optional
+  allowlisted QUIC peer fetches (`--peer`, `--peer-addr`, `--peer-state-dir`)
+  with full Bao Merkle verification.
 
-### Canonical remote layout and client-side transforms
+### Canonical remote layout, idempotent re-push, and client-side transforms
 
 Remotes store only immutable content-addressed blobs and versioned signed
 manifests; the key validator rejects traversal segments, control characters,
@@ -381,7 +386,13 @@ and any SQLite ledger, WAL, or SHM filename fail-closed:
   `SignedRemoteManifest` (`mneme.ca-remote-manifest/v1`) binding `vaultId`,
   `scope`, `sequence`, `revision`, `eligibilityGeneration`, `manifestDigest`,
   `exchangeBundleDigest`, `suppressionLedgerDigest`, and every referenced
-  `blobEntries` descriptor.
+  `blobEntries` descriptor. Re-pushing an unchanged revision across later
+  timestamps is natively idempotent in `push_workspace_archive`, `S3CaRemote`,
+  and `IrohBlobsRemote` via `SignedRemoteManifest::verify_idempotent_match`:
+  when the stored manifest matches every logical field from the same signer,
+  `mneme sync remote push` returns `alreadyPresent: true` with the original
+  signed manifest, while any conflicting signer, scope, transform, or digest
+  fails closed.
 
 Before upload, `BlobTransformConfig` applies optional bounded Zstd compression
 for `text/*` payloads (on by default; pass `--no-zstd` to disable; framed as

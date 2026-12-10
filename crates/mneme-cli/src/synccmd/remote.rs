@@ -26,7 +26,6 @@ const ENCRYPTION_KEY_HEX_LEN: usize = 64;
 const MAX_ENCRYPTION_KEY_FILE_BYTES: u64 = 256;
 const MAX_CREDENTIALS_FILE_BYTES: u64 = 16 * 1024;
 const TEMP_NONCE_BYTES: usize = 16;
-const SHARD_PREFIX_LEN: usize = 2;
 
 const ENV_S3_ENDPOINT: &str = "MNEME_S3_ENDPOINT";
 const ENV_S3_BUCKET: &str = "MNEME_S3_BUCKET";
@@ -341,89 +340,6 @@ impl OpenedRemote {
     }
 }
 
-/// Local disk-persisted wrapper around [`mneme_sync::IrohBlobsRemote`] so
-/// separate CLI invocations share both `manifests/` and write-once `blobs/`.
-struct PersistentIrohRemote {
-    root: Option<std::path::PathBuf>,
-    inner: mneme_sync::IrohBlobsRemote,
-}
-
-impl PersistentIrohRemote {
-    async fn open(
-        root: Option<std::path::PathBuf>,
-        peer_source: Option<(mneme_sync::SyncNode, iroh::EndpointId)>,
-        max_blob_bytes: u64,
-    ) -> Result<Self, crate::CliError> {
-        let store = mneme_sync::DiskBlobStore::new().map_err(super::sync_error)?;
-        let mut inner = match &root {
-            Some(dir) => mneme_sync::IrohBlobsRemote::with_manifest_dir(store, dir.clone())
-                .map_err(super::sync_error)?,
-            None => mneme_sync::IrohBlobsRemote::new(store).map_err(super::sync_error)?,
-        };
-        if let Some((node, peer)) = peer_source {
-            inner = inner.with_peer(node, peer);
-        }
-        if let Some(dir) = &root {
-            preload_persisted_iroh_blobs(&inner, dir, max_blob_bytes).await?;
-            register_manifest_sha256_mappings(&inner, dir)?;
-        }
-        Ok(Self { root, inner })
-    }
-}
-
-impl mneme_sync::CaRemote for PersistentIrohRemote {
-    fn has_blob<'a>(
-        &'a self,
-        digest: &'a mneme_core::ContentDigest,
-    ) -> mneme_sync::BoxRemoteFuture<'a, bool> {
-        self.inner.has_blob(digest)
-    }
-
-    fn put_blob<'a>(
-        &'a self,
-        digest: &'a mneme_core::ContentDigest,
-        bytes: &'a [u8],
-    ) -> mneme_sync::BoxRemoteFuture<'a, mneme_sync::PutBlobDisposition> {
-        Box::pin(async move {
-            let disposition = self.inner.put_blob(digest, bytes).await?;
-            if let Some(root) = &self.root {
-                persist_iroh_blob_write_once(root, digest, bytes)?;
-            }
-            Ok(disposition)
-        })
-    }
-
-    fn get_blob<'a>(
-        &'a self,
-        digest: &'a mneme_core::ContentDigest,
-        max_bytes: u64,
-    ) -> mneme_sync::BoxRemoteFuture<'a, Vec<u8>> {
-        self.inner.get_blob(digest, max_bytes)
-    }
-
-    fn list_manifests<'a>(
-        &'a self,
-        vault_id: &'a str,
-    ) -> mneme_sync::BoxRemoteFuture<'a, Vec<mneme_sync::RemoteManifestSummary>> {
-        self.inner.list_manifests(vault_id)
-    }
-
-    fn put_manifest<'a>(
-        &'a self,
-        manifest: &'a mneme_sync::SignedRemoteManifest,
-    ) -> mneme_sync::BoxRemoteFuture<'a, ()> {
-        self.inner.put_manifest(manifest)
-    }
-
-    fn get_manifest<'a>(
-        &'a self,
-        vault_id: &'a str,
-        key: &'a str,
-    ) -> mneme_sync::BoxRemoteFuture<'a, mneme_sync::SignedRemoteManifest> {
-        self.inner.get_manifest(vault_id, key)
-    }
-}
-
 pub(crate) fn run(command: Command) -> Result<std::process::ExitCode, crate::CliError> {
     match command {
         Command::Keygen(args) => run_keygen(args),
@@ -477,59 +393,30 @@ fn run_push(args: PushArgs) -> Result<std::process::ExitCode, crate::CliError> {
         .map_err(|error| crate::CliError::Message(error.to_string()))?;
     let runtime = super::runtime()?;
 
-    let (backend, report, already_present) = runtime.block_on(async {
-        let opened = open_remote(
-            &args.target,
-            IrohDirRequirement::Required,
-            args.transform.max_blob_bytes,
-            Some(&paths),
-        )
-        .await?;
+    let (backend, report) = runtime.block_on(async {
+        let opened = open_remote(&args.target, IrohDirRequirement::Required, Some(&paths)).await?;
         let backend = opened.backend;
-        let head_revision = workspace
-            .current_revision()
-            .map_err(|error| crate::CliError::Message(error.to_string()))?;
-        let head_sequence = workspace
-            .current_sequence()
-            .map_err(|error| crate::CliError::Message(error.to_string()))?;
-        let expected_key =
-            mneme_sync::manifest_object_key(&vault_id, head_sequence, &head_revision)
-                .map_err(super::sync_error)?;
-        let existing_report = check_existing_manifest_push(
-            opened.remote.as_ref(),
-            &vault_id,
-            &scope,
-            &expected_key,
-            signing_key.public(),
-        )
-        .await?;
-        let push_result = match existing_report {
-            Some(existing) => Ok((existing, true)),
-            None => {
-                let request = mneme_sync::ArchivePushRequest {
-                    workspace: &workspace,
-                    vault_id: &vault_id,
-                    scope: &scope,
-                    signing_key: &signing_key,
-                    issued_at_unix_secs: issued_at,
-                    transform: &transform,
-                };
-                mneme_sync::push_workspace_archive(opened.remote.as_ref(), &request)
-                    .await
-                    .map(|report| (report, false))
-                    .map_err(super::sync_error)
-            }
+        let request = mneme_sync::ArchivePushRequest {
+            workspace: &workspace,
+            vault_id: &vault_id,
+            scope: &scope,
+            signing_key: &signing_key,
+            issued_at_unix_secs: issued_at,
+            transform: &transform,
         };
+        let push_result = mneme_sync::push_workspace_archive(opened.remote.as_ref(), &request)
+            .await
+            .map_err(super::sync_error);
         let shutdown_result = opened.shutdown().await;
-        let (report, already_present) = push_result?;
+        let report = push_result?;
         shutdown_result?;
-        Ok::<_, crate::CliError>((backend, report, already_present))
+        Ok::<_, crate::CliError>((backend, report))
     })??;
 
     crate::print_json(&serde_json::json!({
         "schema": PUSH_SCHEMA,
         "backend": backend.symbol(),
-        "alreadyPresent": already_present,
+        "alreadyPresent": report.already_present,
         "vaultId": report.manifest.vault_id,
         "scope": report.manifest.scope,
         "manifestKey": report.manifest_key,
@@ -550,66 +437,6 @@ fn run_push(args: PushArgs) -> Result<std::process::ExitCode, crate::CliError> {
     Ok(std::process::ExitCode::SUCCESS)
 }
 
-async fn check_existing_manifest_push(
-    remote: &dyn mneme_sync::CaRemote,
-    vault_id: &str,
-    scope: &mneme_core::ScopeId,
-    manifest_key: &str,
-    signer: iroh::EndpointId,
-) -> Result<Option<mneme_sync::ArchivePushReport>, crate::CliError> {
-    let summaries = remote
-        .list_manifests(vault_id)
-        .await
-        .map_err(super::sync_error)?;
-    let has_key = summaries.iter().any(|summary| summary.key == manifest_key);
-    if !has_key {
-        return Ok(None);
-    }
-    let existing = remote
-        .get_manifest(vault_id, manifest_key)
-        .await
-        .map_err(super::sync_error)?;
-    let mut trusted = std::collections::BTreeSet::new();
-    trusted.insert(signer);
-    existing.verify(&trusted).map_err(super::sync_error)?;
-    if existing.scope != scope.to_string() {
-        return Err(crate::CliError::Message(format!(
-            "existing remote manifest {manifest_key} belongs to scope {}, not {scope}",
-            existing.scope
-        )));
-    }
-    let bundle_present = remote
-        .has_blob(&existing.exchange_bundle_digest)
-        .await
-        .map_err(super::sync_error)?;
-    let ledger_present = remote
-        .has_blob(&existing.suppression_ledger_digest)
-        .await
-        .map_err(super::sync_error)?;
-    if !bundle_present || !ledger_present {
-        return Ok(None);
-    }
-    for entry in &existing.blob_entries {
-        if !remote
-            .has_blob(&entry.digest)
-            .await
-            .map_err(super::sync_error)?
-        {
-            return Ok(None);
-        }
-    }
-    let blob_count = u64::try_from(existing.blob_entries.len())
-        .map_err(|error| crate::CliError::Message(error.to_string()))?;
-    Ok(Some(mneme_sync::ArchivePushReport {
-        manifest_key: manifest_key.to_owned(),
-        manifest: existing,
-        blobs_uploaded: 0,
-        blobs_deduplicated: blob_count.saturating_add(2),
-        total_encoded_bytes: 0,
-        already_present: true,
-    }))
-}
-
 fn run_list(args: ListArgs) -> Result<std::process::ExitCode, crate::CliError> {
     let vault_id = resolve_target_vault_id(
         args.vault_id.as_deref(),
@@ -628,7 +455,6 @@ fn run_list(args: ListArgs) -> Result<std::process::ExitCode, crate::CliError> {
         let opened = open_remote(
             &args.target,
             IrohDirRequirement::Required,
-            mneme_sync::DEFAULT_MAX_DECOMPRESSED_BYTES,
             fallback_paths.as_ref(),
         )
         .await?;
@@ -715,7 +541,6 @@ fn run_verify(args: VerifyArgs) -> Result<std::process::ExitCode, crate::CliErro
         let opened = open_remote(
             &args.target,
             IrohDirRequirement::Required,
-            args.transform.max_blob_bytes,
             fallback_paths.as_ref(),
         )
         .await?;
@@ -780,13 +605,7 @@ fn run_restore(args: RestoreArgs) -> Result<std::process::ExitCode, crate::CliEr
     let runtime = super::runtime()?;
 
     let (backend, report) = runtime.block_on(async {
-        let opened = open_remote(
-            &args.target,
-            IrohDirRequirement::Required,
-            args.transform.max_blob_bytes,
-            None,
-        )
-        .await?;
+        let opened = open_remote(&args.target, IrohDirRequirement::Required, None).await?;
         let backend = opened.backend;
         let request = mneme_sync::ArchiveRestoreRequest {
             vault_id: &args.vault_id,
@@ -859,7 +678,6 @@ fn run_pull(args: PullArgs) -> Result<std::process::ExitCode, crate::CliError> {
         let opened = open_remote(
             &args.target,
             IrohDirRequirement::Required,
-            args.transform.max_blob_bytes,
             fallback_paths.as_ref(),
         )
         .await?;
@@ -1032,16 +850,35 @@ fn run_hydrate(args: HydrateArgs) -> Result<std::process::ExitCode, crate::CliEr
     let runtime = super::runtime()?;
 
     let hydrated = runtime.block_on(async {
-        let opened = open_remote(
-            &args.target,
-            IrohDirRequirement::OptionalWithPeer,
-            args.transform.max_blob_bytes,
-            fallback_paths.as_ref(),
-        )
-        .await?;
         let fallback_ref = fallback_s3
             .as_ref()
             .map(|remote| remote as &dyn mneme_sync::CaRemote);
+        let opened = match open_remote(
+            &args.target,
+            IrohDirRequirement::OptionalWithPeer,
+            fallback_paths.as_ref(),
+        )
+        .await
+        {
+            Ok(opened) => opened,
+            Err(primary_error) => {
+                if let Some(fallback) = fallback_ref
+                    && matches!(args.target.backend, BackendArg::IrohBlobs)
+                    && args.target.iroh_dir.is_some()
+                    && args.target.peer.is_none()
+                {
+                    return hydrate_from_fallback_only(
+                        fallback,
+                        &vault_id,
+                        &digest,
+                        args.transform.max_blob_bytes,
+                        &transform,
+                    )
+                    .await;
+                }
+                return Err(primary_error);
+            }
+        };
         let hydrate_result = mneme_sync::hydrate_blob_with_fallback(
             opened.remote.as_ref(),
             fallback_ref,
@@ -1074,10 +911,29 @@ fn run_hydrate(args: HydrateArgs) -> Result<std::process::ExitCode, crate::CliEr
     Ok(std::process::ExitCode::SUCCESS)
 }
 
+async fn hydrate_from_fallback_only(
+    fallback: &dyn mneme_sync::CaRemote,
+    vault_id: &str,
+    digest: &mneme_core::ContentDigest,
+    max_bytes: u64,
+    transform: &mneme_sync::BlobTransformConfig,
+) -> Result<mneme_sync::HydratedBlob, crate::CliError> {
+    mneme_sync::validate_vault_id(vault_id).map_err(super::sync_error)?;
+    let raw = fallback
+        .get_blob(digest, max_bytes)
+        .await
+        .map_err(super::sync_error)?;
+    let bytes = mneme_sync::decode_remote_blob(vault_id, digest, &raw, transform)
+        .map_err(super::sync_error)?;
+    Ok(mneme_sync::HydratedBlob {
+        bytes,
+        source: mneme_sync::HydratedBlobSource::Fallback,
+    })
+}
+
 async fn open_remote(
     args: &RemoteTargetArgs,
     dir_requirement: IrohDirRequirement,
-    max_blob_bytes: u64,
     fallback_paths: Option<&mneme_sync::SyncPaths>,
 ) -> Result<OpenedRemote, crate::CliError> {
     match args.backend {
@@ -1097,11 +953,19 @@ async fn open_remote(
                     "--iroh-dir is required for --backend iroh-blobs".to_owned(),
                 ));
             }
+            let mut remote = match &args.iroh_dir {
+                Some(dir) => mneme_sync::IrohBlobsRemote::with_persistent_dir(dir)
+                    .map_err(super::sync_error)?,
+                None => {
+                    let store = mneme_sync::DiskBlobStore::new().map_err(super::sync_error)?;
+                    mneme_sync::IrohBlobsRemote::new(store).map_err(super::sync_error)?
+                }
+            };
             let peer_source = bind_optional_peer_node(args, fallback_paths).await?;
             let peer_node = peer_source.as_ref().map(|(node, _)| node.clone());
-            let remote =
-                PersistentIrohRemote::open(args.iroh_dir.clone(), peer_source, max_blob_bytes)
-                    .await?;
+            if let Some((node, peer)) = peer_source {
+                remote = remote.with_peer(node, peer);
+            }
             Ok(OpenedRemote {
                 backend: BackendArg::IrohBlobs,
                 remote: Box::new(remote),
@@ -1527,217 +1391,6 @@ fn parse_content_digest(raw: &str) -> Result<mneme_core::ContentDigest, crate::C
             "unsupported digest algorithm {other:?}: expected blake3 or sha256"
         ))),
     }
-}
-
-async fn preload_persisted_iroh_blobs(
-    remote: &mneme_sync::IrohBlobsRemote,
-    root: &std::path::Path,
-    max_blob_bytes: u64,
-) -> Result<(), crate::CliError> {
-    use mneme_sync::CaRemote as _;
-
-    let blobs_root = root.join("blobs");
-    if std::fs::symlink_metadata(&blobs_root).is_err() {
-        return Ok(());
-    }
-    let mut loaded_count = 0_u64;
-    for (alg_name, alg) in [
-        ("blake3", mneme_core::HashAlgorithm::Blake3),
-        ("sha256", mneme_core::HashAlgorithm::Sha256),
-    ] {
-        let alg_dir = blobs_root.join(alg_name);
-        if std::fs::symlink_metadata(&alg_dir).is_err() {
-            continue;
-        }
-        let shard_entries = std::fs::read_dir(&alg_dir).map_err(|error| {
-            crate::CliError::Message(format!("read {}: {error}", alg_dir.display()))
-        })?;
-        for shard_entry in shard_entries {
-            let shard_entry = shard_entry.map_err(|error| {
-                crate::CliError::Message(format!("iterate {}: {error}", alg_dir.display()))
-            })?;
-            let shard_path = shard_entry.path();
-            let shard_meta = std::fs::symlink_metadata(&shard_path).map_err(|error| {
-                crate::CliError::Message(format!("stat {}: {error}", shard_path.display()))
-            })?;
-            if !shard_meta.file_type().is_dir() {
-                continue;
-            }
-            let shard_name = shard_entry
-                .file_name()
-                .to_str()
-                .ok_or_else(|| {
-                    crate::CliError::Message("non-UTF-8 shard directory in iroh-dir".to_owned())
-                })?
-                .to_owned();
-            if shard_name.len() != SHARD_PREFIX_LEN {
-                continue;
-            }
-            let files = std::fs::read_dir(&shard_path).map_err(|error| {
-                crate::CliError::Message(format!("read {}: {error}", shard_path.display()))
-            })?;
-            for file_entry in files {
-                let file_entry = file_entry.map_err(|error| {
-                    crate::CliError::Message(format!("iterate {}: {error}", shard_path.display()))
-                })?;
-                let file_path = file_entry.path();
-                let meta = std::fs::symlink_metadata(&file_path).map_err(|error| {
-                    crate::CliError::Message(format!("stat {}: {error}", file_path.display()))
-                })?;
-                if !meta.file_type().is_file() {
-                    continue;
-                }
-                let hex = file_entry
-                    .file_name()
-                    .to_str()
-                    .ok_or_else(|| {
-                        crate::CliError::Message("non-UTF-8 blob filename in iroh-dir".to_owned())
-                    })?
-                    .to_owned();
-                if hex.starts_with('.') {
-                    continue;
-                }
-                if !hex.starts_with(&shard_name) {
-                    return Err(crate::CliError::Message(format!(
-                        "persisted blob {} disagrees with shard directory {shard_name}",
-                        file_path.display()
-                    )));
-                }
-                loaded_count = loaded_count.saturating_add(1);
-                if loaded_count > mneme_sync::MAX_REMOTE_MANIFEST_BLOBS {
-                    return Err(crate::CliError::Message(format!(
-                        "iroh-dir exceeds maximum {} persisted blobs",
-                        mneme_sync::MAX_REMOTE_MANIFEST_BLOBS
-                    )));
-                }
-                let key = format!("blobs/{alg_name}/{shard_name}/{hex}");
-                mneme_sync::validate_remote_key(&key).map_err(super::sync_error)?;
-                let digest_bytes = mneme_core::decode_hex_32(&hex).map_err(|error| {
-                    crate::CliError::Message(format!(
-                        "invalid persisted blob digest {}: {error}",
-                        file_path.display()
-                    ))
-                })?;
-                let digest = source_digest_from_bytes(alg, digest_bytes)?;
-                let bytes = read_bounded_regular_file(&file_path, max_blob_bytes)?;
-                let _disp = remote
-                    .put_blob(&digest, &bytes)
-                    .await
-                    .map_err(super::sync_error)?;
-            }
-        }
-    }
-    Ok(())
-}
-
-fn register_manifest_sha256_mappings(
-    remote: &mneme_sync::IrohBlobsRemote,
-    root: &std::path::Path,
-) -> Result<(), crate::CliError> {
-    let manifests_dir = root.join("manifests");
-    if std::fs::symlink_metadata(&manifests_dir).is_err() {
-        return Ok(());
-    }
-    let vaults = std::fs::read_dir(&manifests_dir).map_err(|error| {
-        crate::CliError::Message(format!("read {}: {error}", manifests_dir.display()))
-    })?;
-    for vault_entry in vaults {
-        let vault_entry = vault_entry.map_err(|error| {
-            crate::CliError::Message(format!("iterate {}: {error}", manifests_dir.display()))
-        })?;
-        let vault_path = vault_entry.path();
-        if !std::fs::symlink_metadata(&vault_path)
-            .map(|meta| meta.file_type().is_dir())
-            .unwrap_or(false)
-        {
-            continue;
-        }
-        let files = std::fs::read_dir(&vault_path).map_err(|error| {
-            crate::CliError::Message(format!("read {}: {error}", vault_path.display()))
-        })?;
-        for file_entry in files {
-            let file_entry = file_entry.map_err(|error| {
-                crate::CliError::Message(format!("iterate {}: {error}", vault_path.display()))
-            })?;
-            let file_path = file_entry.path();
-            if !file_path.extension().is_some_and(|ext| ext == "json") {
-                continue;
-            }
-            let raw = read_bounded_regular_file(&file_path, mneme_sync::MAX_REMOTE_MANIFEST_BYTES)?;
-            let manifest: mneme_sync::SignedRemoteManifest =
-                serde_json::from_slice(&raw).map_err(|error| {
-                    crate::CliError::Message(format!(
-                        "parse manifest {}: {error}",
-                        file_path.display()
-                    ))
-                })?;
-            remote
-                .digest_map()
-                .register_from_manifest(&manifest)
-                .map_err(super::sync_error)?;
-        }
-    }
-    Ok(())
-}
-
-fn persist_iroh_blob_write_once(
-    root: &std::path::Path,
-    digest: &mneme_core::ContentDigest,
-    bytes: &[u8],
-) -> mneme_sync::Result<()> {
-    let key = mneme_sync::blob_object_key(digest);
-    mneme_sync::validate_remote_key(&key)?;
-    let target = root.join(&key);
-    if std::fs::symlink_metadata(&target).is_ok() {
-        return Ok(());
-    }
-    let parent = target.parent().ok_or_else(|| {
-        mneme_sync::Failure::InvalidConfig("persisted blob path has no parent".to_owned())
-    })?;
-    std::fs::create_dir_all(parent).map_err(|error| {
-        mneme_sync::Failure::Io(format!("create blob dir {}: {error}", parent.display()))
-    })?;
-    write_atomic_exclusive(
-        &target,
-        bytes,
-        rustix::fs::Mode::RUSR | rustix::fs::Mode::WUSR,
-    )
-    .map_err(|error| mneme_sync::Failure::Io(error.to_string()))
-}
-
-fn read_bounded_regular_file(
-    path: &std::path::Path,
-    max_bytes: u64,
-) -> Result<Vec<u8>, crate::CliError> {
-    let fd = rustix::fs::open(
-        path,
-        rustix::fs::OFlags::RDONLY | rustix::fs::OFlags::NOFOLLOW | rustix::fs::OFlags::CLOEXEC,
-        rustix::fs::Mode::empty(),
-    )
-    .map_err(|error| crate::CliError::Message(format!("open {}: {error}", path.display())))?;
-    let file = std::fs::File::from(fd);
-    let metadata = file
-        .metadata()
-        .map_err(|error| crate::CliError::Message(format!("stat {}: {error}", path.display())))?;
-    if !metadata.file_type().is_file() {
-        return Err(crate::CliError::Message(format!(
-            "{} is not a regular file",
-            path.display()
-        )));
-    }
-    let mut bytes = Vec::new();
-    file.take(max_bytes.saturating_add(1))
-        .read_to_end(&mut bytes)
-        .map_err(|error| crate::CliError::Message(format!("read {}: {error}", path.display())))?;
-    let actual_len =
-        u64::try_from(bytes.len()).map_err(|error| crate::CliError::Message(error.to_string()))?;
-    if actual_len > max_bytes {
-        return Err(crate::CliError::Message(format!(
-            "{} exceeds byte limit {max_bytes}",
-            path.display()
-        )));
-    }
-    Ok(bytes)
 }
 
 fn write_secret_file_exclusive(
