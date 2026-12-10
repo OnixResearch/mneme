@@ -1,0 +1,8 @@
+{
+  "depends_on": [
+    "add-aspen-distributed-backend",
+    "add-columnar-interned-datalog",
+    "add-persistent-hybrid-recall",
+    "close-scaling-gate-and-fleet-dogfooding"
+  ]
+}

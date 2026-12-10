@@ -1,0 +1,6 @@
+{
+  "depends_on": [
+    "add-columnar-interned-datalog",
+    "close-scaling-gate-and-fleet-dogfooding"
+  ]
+}
