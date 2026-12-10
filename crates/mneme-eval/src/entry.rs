@@ -9,6 +9,7 @@
 
 pub mod epistemicbench;
 pub mod scalingstages;
+pub mod streamingmd;
 
 pub use crate::receipts::{ExpectedLabel, SyntheticHistory, load_history};
 

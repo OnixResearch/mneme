@@ -490,13 +490,13 @@ fn role_settings(role: &str) -> RoleSettings {
                 mneme_consolidation::model_extractor::ModelExtractor::output_schema_digest(),
             settings_digest: mneme_consolidation::model_extractor::ModelExtractor::settings_digest(
             ),
-            // The production extractor's decoding string and response format;
-            // its settings digest hashes exactly this string.
+            // The production extractor's decoding string and grammar-constrained
+            // response format; its settings digest hashes exactly this string.
             decoding_settings:
-                "mneme.extractor-decoding/v1;temperature=0;top_p=1;seed=42;max_tokens=512"
+                "mneme.extractor-decoding/v2;temperature=0;top_p=1;seed=42;max_tokens=1024;grammar_constrained=true"
                     .to_owned(),
-            response_format: "json_object",
-            max_output_tokens: 512,
+            response_format: "json_schema",
+            max_output_tokens: 1_024,
             max_context_bytes: 65_536,
         }
     }
@@ -706,7 +706,7 @@ mod tests {
         assert!(validate_bytes(&serde_json::to_vec(&profiles).expect("mutated JSON")).is_err());
 
         let mut profiles: Profiles = serde_json::from_str(PROFILE_FIXTURE).expect("profile JSON");
-        profiles.profiles[1].response_format = "json_schema".to_owned();
+        profiles.profiles[1].response_format = "json_object".to_owned();
         profiles.profiles[1].profile_digest =
             candidate_digest(&profiles.profiles[1]).expect("mutated profile digest");
         profiles.bundle_digest = bundle_digest(&profiles).expect("mutated bundle digest");
@@ -901,7 +901,8 @@ mod tests {
             extractor.settings_digest,
             "the pinned decoding string and its production digest disagree"
         );
-        assert_eq!(extractor.response_format, "json_object");
+        assert_eq!(extractor.response_format, "json_schema");
+        assert_eq!(extractor.max_output_tokens, 1_024);
         assert_eq!(candidate_profile("reader").max_context_bytes, 4_096);
     }
 
@@ -915,7 +916,7 @@ mod tests {
 
     #[test]
     fn strict_extractor_fixtures_reject_bad_json_handles_uncertainty_and_size() {
-        let valid = claim_content("entity-opaque-1", 23, 28, "SQLite", None);
+        let valid = claim_content("entity-opaque-1", "SQLite", None);
         assert_eq!(
             run_extraction(&valid, SOURCE, 16_384).attempt.status,
             status_complete()
@@ -927,20 +928,45 @@ mod tests {
             "a Markdown-fenced valid envelope is refused, never stripped"
         );
         let truncated = run_extraction(
-            r#"{"schema":"mneme.extractor-output/v1","claims":["#,
+            r#"{"schema":"mneme.extraction-contract.v1","assertions":["#,
             SOURCE,
             16_384,
         );
         assert_eq!(truncated.attempt.status, status_malformed());
 
-        let invalid_handle = claim_content("entity-not-in-roster", 23, 28, "SQLite", None);
+        let legacy_raw_span = serde_json::json!({
+            "schema": "mneme.extraction-contract.v1",
+            "entities": [],
+            "relations": [],
+            "assertions": [{
+                "item_id": "storage-engine",
+                "entity_handle": "entity-opaque-1",
+                "predicate": "storage-engine",
+                "value": "SQLite",
+                "stance": "affirm",
+                "span": {"start": 23, "end": 28},
+                "quote": "SQLite"
+            }],
+            "preferences": [],
+            "procedures": []
+        })
+        .to_string();
+        assert_eq!(
+            run_extraction(&legacy_raw_span, SOURCE, 16_384)
+                .attempt
+                .status,
+            status_malformed(),
+            "raw byte spans in model output must be rejected by the quote-based contract"
+        );
+
+        let invalid_handle = claim_content("entity-not-in-roster", "SQLite", None);
         assert_eq!(
             run_extraction(&invalid_handle, SOURCE, 16_384)
                 .attempt
                 .status,
             status_malformed()
         );
-        let empty_uncertainty = claim_content("entity-opaque-1", 23, 28, "SQLite", Some(""));
+        let empty_uncertainty = claim_content("entity-opaque-1", "SQLite", Some(""));
         assert_eq!(
             run_extraction(&empty_uncertainty, SOURCE, 16_384)
                 .attempt
@@ -948,26 +974,14 @@ mod tests {
             status_malformed()
         );
         let oversized_uncertainty = "u".repeat(1_025);
-        let oversized = claim_content(
-            "entity-opaque-1",
-            23,
-            28,
-            "SQLite",
-            Some(&oversized_uncertainty),
-        );
+        let oversized = claim_content("entity-opaque-1", "SQLite", Some(&oversized_uncertainty));
         assert_eq!(
             run_extraction(&oversized, SOURCE, 16_384).attempt.status,
             status_malformed()
         );
 
         let large_uncertainty = "u".repeat(17_000);
-        let oversized_json = claim_content(
-            "entity-opaque-1",
-            23,
-            28,
-            "SQLite",
-            Some(&large_uncertainty),
-        );
+        let oversized_json = claim_content("entity-opaque-1", "SQLite", Some(&large_uncertainty));
         assert_eq!(
             run_extraction(&oversized_json, SOURCE, 16_384)
                 .attempt
@@ -978,7 +992,7 @@ mod tests {
 
     #[test]
     fn omitted_uncertainty_is_valid_and_valid_claims_remain_pending() {
-        let content = claim_content("entity-opaque-1", 23, 28, "SQLite", None);
+        let content = claim_content("entity-opaque-1", "SQLite", None);
         let case = run_extraction(&content, SOURCE, 16_384);
         assert_eq!(case.attempt.status, status_complete());
         let proposals = mneme_consolidation::proposals::generate_extracted_attempt(
@@ -1003,11 +1017,14 @@ mod tests {
     #[test]
     fn invalid_utf8_boundaries_and_out_of_range_spans_are_not_proposals() {
         let utf8_source = "The Cedar project uses café.";
+        let valid_utf8 = claim_content("entity-opaque-1", "café", None);
+        let mut split_case = run_extraction(&valid_utf8, utf8_source, 16_384);
+        assert_eq!(split_case.attempt.status, status_complete());
+        assert_eq!(split_case.attempt.claims.len(), 1);
         let offset =
             u64::try_from(utf8_source.find('é').expect("accented byte offset")).expect("offset");
-        let split = claim_content("entity-opaque-1", offset + 1, offset + 1, "é", None);
-        let split_case = run_extraction(&split, utf8_source, 16_384);
-        assert_eq!(split_case.attempt.status, status_complete());
+        split_case.attempt.claims[0].span =
+            mneme_core::SourceSpan::new(offset + 1, offset + 1).expect("span struct");
         assert!(
             mneme_consolidation::proposals::generate_extracted_attempt(
                 &split_case.fixture.job,
@@ -1018,9 +1035,24 @@ mod tests {
             .is_err()
         );
 
-        let outside = claim_content("entity-opaque-1", 100, 105, "SQLite", None);
-        let outside_case = run_extraction(&outside, SOURCE, 16_384);
+        let missing = claim_content("entity-opaque-1", "absent-quote", None);
+        let missing_case = run_extraction(&missing, SOURCE, 16_384);
+        assert_eq!(missing_case.attempt.status, status_complete());
+        assert!(
+            missing_case.attempt.claims.is_empty(),
+            "ungrounded quotes never produce claims"
+        );
+        assert!(
+            !missing_case.attempt.diagnostics.is_empty(),
+            "ungrounded quotes emit a content-free pinning diagnostic"
+        );
+
+        let valid = claim_content("entity-opaque-1", "SQLite", None);
+        let mut outside_case = run_extraction(&valid, SOURCE, 16_384);
         assert_eq!(outside_case.attempt.status, status_complete());
+        assert_eq!(outside_case.attempt.claims.len(), 1);
+        outside_case.attempt.claims[0].span =
+            mneme_core::SourceSpan::new(100, 105).expect("span struct");
         assert!(
             mneme_consolidation::proposals::generate_extracted_attempt(
                 &outside_case.fixture.job,
@@ -1034,26 +1066,26 @@ mod tests {
 
     const SOURCE: &str = "The Cedar project uses SQLite.";
 
-    fn claim_content(
-        handle: &str,
-        start: u64,
-        end: u64,
-        quote: &str,
-        uncertainty: Option<&str>,
-    ) -> String {
-        let mut claim = serde_json::json!({
-            "claim_id": "storage-engine",
+    fn claim_content(handle: &str, quote: &str, uncertainty: Option<&str>) -> String {
+        let mut assertion = serde_json::json!({
+            "item_id": "storage-engine",
             "entity_handle": handle,
             "predicate": "storage-engine",
             "value": "SQLite",
             "stance": "affirm",
-            "span": {"start": start, "end": end},
             "quote": quote
         });
         if let Some(uncertainty) = uncertainty {
-            claim["uncertainty"] = serde_json::Value::String(uncertainty.to_owned());
+            assertion["uncertainty"] = serde_json::Value::String(uncertainty.to_owned());
         }
-        let output = serde_json::json!({"schema":"mneme.extractor-output/v1","claims":[claim]});
+        let output = serde_json::json!({
+            "schema": "mneme.extraction-contract.v1",
+            "entities": [],
+            "relations": [],
+            "assertions": [assertion],
+            "preferences": [],
+            "procedures": []
+        });
         output.to_string()
     }
 

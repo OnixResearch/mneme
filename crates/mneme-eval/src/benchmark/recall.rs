@@ -339,12 +339,31 @@ mod tests {
     #[test]
     fn a_refused_query_is_a_failed_ranking() {
         let mut scene = Scene::ingest(&["a document"]).expect("scene");
-        let oversized = "q".repeat(5_000);
+        let over_ceiling = usize::try_from(mneme_recall::HARD_MAX_QUERY_BYTES)
+            .expect("hard ceiling fits usize")
+            + 1;
+        let oversized = "q".repeat(over_ceiling);
         let ranked = scene
             .rank(&[oversized.as_str()], &[Configuration::Lexical])
             .ranked;
         assert_eq!(ranked[0][0].status, "failed");
         assert!(ranked[0][0].order.is_empty());
         assert!(ranked[0][0].reason.is_some());
+    }
+
+    #[test]
+    fn a_long_query_within_the_hard_ceiling_is_budgeted_and_completes() {
+        let mut scene = Scene::ingest(&["a document about garages"]).expect("scene");
+        let long_query = "garage ".repeat(800);
+        assert!(long_query.len() > 4_096);
+        assert!(
+            u64::try_from(long_query.len()).expect("fits u64")
+                <= mneme_recall::HARD_MAX_QUERY_BYTES
+        );
+        let ranked = scene
+            .rank(&[long_query.as_str()], &[Configuration::Lexical])
+            .ranked;
+        assert_eq!(ranked[0][0].status, "complete", "{:?}", ranked[0][0].reason);
+        assert_eq!(ranked[0][0].order.first(), Some(&0));
     }
 }

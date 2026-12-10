@@ -1146,7 +1146,7 @@ mod tests {
 
     const EMPTY_EXTRACTOR_WORKER: &str = r#"
 IFS= read -r request || true
-printf '%s' '{"model":"fixture-extractor","choices":[{"finish_reason":"stop","message":{"content":"{\"schema\":\"mneme.extractor-output/v1\",\"claims\":[]}"}}]}'
+printf '%s' '{"model":"fixture-extractor","choices":[{"finish_reason":"stop","message":{"content":"{\"schema\":\"mneme.extraction-contract.v1\",\"entities\":[],\"relations\":[],\"assertions\":[],\"preferences\":[],\"procedures\":[]}"}}]}'
 "#;
 
     fn fixture_root() -> std::path::PathBuf {

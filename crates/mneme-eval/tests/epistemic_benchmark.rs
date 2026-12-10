@@ -626,7 +626,10 @@ fn comparators_are_unavailable_and_an_unpinned_execution_is_refused() -> Result 
             "Letta",
             "HippoRAG",
             "PageIndex",
-            "BM25+vector baseline"
+            "BM25+vector baseline",
+            "MemT-1.0",
+            "Memphis",
+            "MIT MeMo"
         ]
     );
     for comparator in &report.comparators {
@@ -1219,6 +1222,462 @@ fn pageindex_treenav_comparator_adapter_produces_verified_receipt_and_verifies_i
     for axis in &mut full.spec.unexecuted_axes {
         *axis = axis.replace(", PageIndex,", ",");
     }
+    reseal_spec(&mut full)?;
+    assert_eq!(verify(&full), Vec::<String>::new());
+    Ok(())
+}
+
+/// Remove `name` from the comma-separated unexecuted comparators axis.
+fn drop_unexecuted_comparator(report: &mut Report, name: &str) {
+    for axis in &mut report.spec.unexecuted_axes {
+        let Some(rest) = axis.strip_prefix("external comparator runs not executed: ") else {
+            continue;
+        };
+        let remaining: Vec<&str> = rest.split(", ").filter(|entry| *entry != name).collect();
+        *axis = format!(
+            "external comparator runs not executed: {}",
+            remaining.join(", ")
+        );
+    }
+}
+
+#[test]
+fn memt_evolution_comparator_adapter_verifies_deterministic_receipts_and_scope_isolation() -> Result
+{
+    use mneme_eval::entry::epistemicbench::comparators::{
+        ComparatorAdapterError, MEMT_DESCRIPTOR_INDEX, MemTAssertionRevision,
+        MemTComparatorAdapter, MemTConfig, MemTEvolutionProbe, MemTOperation, defect, is_digest,
+    };
+
+    let revisions = vec![
+        MemTAssertionRevision {
+            revision: 1,
+            scope: "cedar".to_owned(),
+            subject: "project-cedar".to_owned(),
+            predicate: "storage-engine".to_owned(),
+            value: "SQLite".to_owned(),
+            operation: MemTOperation::Assert,
+            provenance_id: "src-1".to_owned(),
+        },
+        MemTAssertionRevision {
+            revision: 2,
+            scope: "birch".to_owned(),
+            subject: "project-cedar".to_owned(),
+            predicate: "storage-engine".to_owned(),
+            value: "FOREIGN-POISON".to_owned(),
+            operation: MemTOperation::Supersede,
+            provenance_id: "foreign-src".to_owned(),
+        },
+        MemTAssertionRevision {
+            revision: 3,
+            scope: "cedar".to_owned(),
+            subject: "project-cedar".to_owned(),
+            predicate: "storage-engine".to_owned(),
+            value: "PostgreSQL".to_owned(),
+            operation: MemTOperation::Supersede,
+            provenance_id: "src-3".to_owned(),
+        },
+        MemTAssertionRevision {
+            revision: 4,
+            scope: "cedar".to_owned(),
+            subject: "project-cedar".to_owned(),
+            predicate: "deprecated-flag".to_owned(),
+            value: "enabled".to_owned(),
+            operation: MemTOperation::Assert,
+            provenance_id: "src-4".to_owned(),
+        },
+        MemTAssertionRevision {
+            revision: 5,
+            scope: "cedar".to_owned(),
+            subject: "project-cedar".to_owned(),
+            predicate: "deprecated-flag".to_owned(),
+            value: String::new(),
+            operation: MemTOperation::Retract,
+            provenance_id: "src-5".to_owned(),
+        },
+    ];
+    let probes = vec![
+        MemTEvolutionProbe {
+            scope: "cedar".to_owned(),
+            subject: "project-cedar".to_owned(),
+            predicate: "storage-engine".to_owned(),
+            as_of_revision: 2,
+            expected_value: Some("SQLite".to_owned()),
+        },
+        MemTEvolutionProbe {
+            scope: "cedar".to_owned(),
+            subject: "project-cedar".to_owned(),
+            predicate: "storage-engine".to_owned(),
+            as_of_revision: 5,
+            expected_value: Some("PostgreSQL".to_owned()),
+        },
+        MemTEvolutionProbe {
+            scope: "cedar".to_owned(),
+            subject: "project-cedar".to_owned(),
+            predicate: "deprecated-flag".to_owned(),
+            as_of_revision: 5,
+            expected_value: None,
+        },
+    ];
+
+    let adapter = MemTComparatorAdapter::with_defaults();
+    let run_a = adapter.evaluate("cedar", &revisions, &probes)?;
+    let run_b = adapter.evaluate("cedar", &revisions, &probes)?;
+    assert_eq!(run_a, run_b, "MemT-1.0 evaluation must be deterministic");
+    assert_eq!(run_a.name, "MemT-1.0");
+
+    let Status::Executed {
+        adapter_version,
+        runtime_version,
+        dataset_digest,
+        metrics,
+        receipt_digest,
+    } = &run_a.status
+    else {
+        return Err("expected MemTComparatorAdapter to emit Executed status".into());
+    };
+    assert!(adapter_version.starts_with("memt-1.0@"));
+    assert!(runtime_version.starts_with("mneme-eval-memt@"));
+    assert!(is_digest(dataset_digest));
+    assert!(is_digest(receipt_digest));
+    assert!(
+        metrics
+            .iter()
+            .any(|m| m.name == "evolution_accuracy" && m.value == 1_000)
+    );
+    assert!(
+        metrics
+            .iter()
+            .any(|m| m.name == "retraction_fidelity" && m.value == 1_000)
+    );
+    assert!(
+        metrics
+            .iter()
+            .any(|m| m.name == "foreign_scope_isolated" && m.value == 1)
+    );
+
+    // Foreign-scope probe is refused fail-closed.
+    let bad_probe = vec![MemTEvolutionProbe {
+        scope: "birch".to_owned(),
+        subject: "project-cedar".to_owned(),
+        predicate: "storage-engine".to_owned(),
+        as_of_revision: 5,
+        expected_value: None,
+    }];
+    assert!(matches!(
+        adapter.evaluate("cedar", &revisions, &bad_probe),
+        Err(ComparatorAdapterError::ScopeViolation(_))
+    ));
+
+    // Tight revision budget refuses over-budget stream.
+    let tight = MemTComparatorAdapter::new(MemTConfig {
+        max_revisions: 2,
+        ..MemTConfig::default()
+    })?;
+    assert!(matches!(
+        tight.evaluate("cedar", &revisions, &probes),
+        Err(ComparatorAdapterError::BudgetExceeded(_))
+    ));
+
+    let mut diagnostics = Diagnostics::new();
+    assert!(!defect(
+        &run_a,
+        &MemTComparatorAdapter::descriptor(),
+        &mut diagnostics
+    ));
+
+    let mut full = report()?;
+    let slot = full
+        .comparators
+        .get_mut(MEMT_DESCRIPTOR_INDEX)
+        .ok_or("missing MemT-1.0 slot")?;
+    *slot = run_a;
+    drop_unexecuted_comparator(&mut full, "MemT-1.0");
+    reseal_spec(&mut full)?;
+    assert_eq!(verify(&full), Vec::<String>::new());
+    Ok(())
+}
+
+#[test]
+fn memphis_seeding_comparator_adapter_verifies_provenance_budget_and_scope_isolation() -> Result {
+    use mneme_eval::entry::epistemicbench::comparators::{
+        ComparatorAdapterError, MEMPHIS_DESCRIPTOR_INDEX, MemphisConfig, MemphisMemoryItem,
+        MemphisSeedingAdapter, MemphisTaskProbe, defect, is_digest,
+    };
+
+    let digest_a = format!("blake3:{}", "a".repeat(64));
+    let digest_b = format!("blake3:{}", "b".repeat(64));
+    let digest_c = format!("sha256:{}", "c".repeat(64));
+    let memories = vec![
+        MemphisMemoryItem {
+            id: "mem-storage".to_owned(),
+            scope: "cedar".to_owned(),
+            provenance_digest: digest_a.clone(),
+            salience_per_mille: 900,
+            content: "Cedar storage migration switched to PostgreSQL with WAL archiving."
+                .to_owned(),
+        },
+        MemphisMemoryItem {
+            id: "mem-foreign".to_owned(),
+            scope: "birch".to_owned(),
+            provenance_digest: digest_b,
+            salience_per_mille: 1_000,
+            content: "Cedar storage migration secret from foreign scope birch.".to_owned(),
+        },
+        MemphisMemoryItem {
+            id: "mem-ungrounded".to_owned(),
+            scope: "cedar".to_owned(),
+            provenance_digest: "not-a-digest".to_owned(),
+            salience_per_mille: 1_000,
+            content: "Cedar storage migration ungrounded claim without provenance.".to_owned(),
+        },
+        MemphisMemoryItem {
+            id: "mem-distractor".to_owned(),
+            scope: "cedar".to_owned(),
+            provenance_digest: digest_c,
+            salience_per_mille: 200,
+            content: "Office plants need watering every Tuesday morning.".to_owned(),
+        },
+    ];
+    let tasks = vec![MemphisTaskProbe {
+        task_id: "task-migrate".to_owned(),
+        scope: "cedar".to_owned(),
+        task_brief: "Verify Cedar PostgreSQL storage migration WAL archiving".to_owned(),
+        required_memory_ids: vec!["mem-storage".to_owned()],
+    }];
+
+    let adapter = MemphisSeedingAdapter::new(MemphisConfig {
+        max_seed_bytes: 200,
+        max_seed_items: 1,
+        ..MemphisConfig::default()
+    })?;
+    let pack = adapter.seed_handoff("cedar", &memories, &tasks[0])?;
+    assert_eq!(pack.selected_ids, vec!["mem-storage".to_owned()]);
+    assert_eq!(pack.provenance_digests, vec![digest_a]);
+    assert!(pack.seed_bytes <= 200);
+    assert!(is_digest(&pack.pack_digest));
+
+    let run_a = adapter.evaluate("cedar", &memories, &tasks)?;
+    let run_b = adapter.evaluate("cedar", &memories, &tasks)?;
+    assert_eq!(run_a, run_b, "Memphis evaluation must be deterministic");
+    assert_eq!(run_a.name, "Memphis");
+
+    let Status::Executed {
+        adapter_version,
+        runtime_version,
+        dataset_digest,
+        metrics,
+        receipt_digest,
+    } = &run_a.status
+    else {
+        return Err("expected MemphisSeedingAdapter to emit Executed status".into());
+    };
+    assert!(adapter_version.starts_with("memphis@"));
+    assert!(runtime_version.starts_with("mneme-eval-memphis@"));
+    assert!(is_digest(dataset_digest));
+    assert!(is_digest(receipt_digest));
+    assert!(
+        metrics
+            .iter()
+            .any(|m| m.name == "task_handoff_recall" && m.value == 1_000)
+    );
+    assert!(
+        metrics
+            .iter()
+            .any(|m| m.name == "foreign_scope_isolated" && m.value == 1)
+    );
+    assert!(
+        metrics
+            .iter()
+            .any(|m| m.name == "ungrounded_excluded" && m.value == 1)
+    );
+
+    let foreign_task = vec![MemphisTaskProbe {
+        task_id: "task-foreign".to_owned(),
+        scope: "birch".to_owned(),
+        task_brief: "cross scope".to_owned(),
+        required_memory_ids: vec![],
+    }];
+    assert!(matches!(
+        adapter.evaluate("cedar", &memories, &foreign_task),
+        Err(ComparatorAdapterError::ScopeViolation(_))
+    ));
+
+    let mut diagnostics = Diagnostics::new();
+    assert!(!defect(
+        &run_a,
+        &MemphisSeedingAdapter::descriptor(),
+        &mut diagnostics
+    ));
+
+    let mut full = report()?;
+    let slot = full
+        .comparators
+        .get_mut(MEMPHIS_DESCRIPTOR_INDEX)
+        .ok_or("missing Memphis slot")?;
+    *slot = run_a;
+    drop_unexecuted_comparator(&mut full, "Memphis");
+    reseal_spec(&mut full)?;
+    assert_eq!(verify(&full), Vec::<String>::new());
+    Ok(())
+}
+
+#[test]
+fn memo_reflection_comparator_adapter_verifies_five_step_reflection_and_three_stage_interrogation()
+-> Result {
+    use mneme_eval::entry::epistemicbench::comparators::{
+        ComparatorAdapterError, INTERROGATION_STAGE_COUNT, InterrogationStage,
+        MEMO_DESCRIPTOR_INDEX, MeMoInterrogationProbe, MeMoMemoryRecord, MeMoReflectionAdapter,
+        REFLECTION_STEP_COUNT, ReflectionStep, defect, is_digest,
+    };
+
+    let memories = vec![
+        MeMoMemoryRecord {
+            id: "m-hop1".to_owned(),
+            scope: "cedar".to_owned(),
+            entity: "cedar-service".to_owned(),
+            attribute: "archive-target".to_owned(),
+            value: "glacier-vault".to_owned(),
+            text: "cedar-service replicates snapshots to glacier-vault".to_owned(),
+            revision: 1,
+        },
+        MeMoMemoryRecord {
+            id: "m-conflict".to_owned(),
+            scope: "cedar".to_owned(),
+            entity: "cedar-service".to_owned(),
+            attribute: "archive-target".to_owned(),
+            value: "local-tape".to_owned(),
+            text: "legacy note claimed cedar-service used local-tape".to_owned(),
+            revision: 2,
+        },
+        MeMoMemoryRecord {
+            id: "m-hop2".to_owned(),
+            scope: "cedar".to_owned(),
+            entity: "glacier-vault".to_owned(),
+            attribute: "retention-days".to_owned(),
+            value: "3650".to_owned(),
+            text: "glacier-vault enforces immutable 3650 day retention".to_owned(),
+            revision: 3,
+        },
+        MeMoMemoryRecord {
+            id: "m-foreign".to_owned(),
+            scope: "birch".to_owned(),
+            entity: "glacier-vault".to_owned(),
+            attribute: "secret".to_owned(),
+            value: "foreign-only".to_owned(),
+            text: "birch scope private glacier-vault key".to_owned(),
+            revision: 4,
+        },
+    ];
+    // Multi-hop query names cedar-service only; reaching m-hop2 requires the
+    // glacier-vault bridge discovered in reflection + Stage 2 sub-query.
+    let probes = vec![MeMoInterrogationProbe {
+        probe_id: "p-multihop".to_owned(),
+        scope: "cedar".to_owned(),
+        query: "cedar-service snapshots".to_owned(),
+        expected_memory_ids: vec!["m-hop1".to_owned(), "m-hop2".to_owned()],
+    }];
+
+    let adapter = MeMoReflectionAdapter::with_defaults();
+    let trace_a = adapter.run_protocol("cedar", &memories, &probes)?;
+    let trace_b = adapter.run_protocol("cedar", &memories, &probes)?;
+    assert_eq!(trace_a, trace_b, "MIT MeMo protocol must be deterministic");
+    assert_eq!(
+        trace_a.reflection_steps_completed,
+        vec![
+            ReflectionStep::ClusterByEntity,
+            ReflectionStep::ExtractCandidatePatterns,
+            ReflectionStep::DetectContradictions,
+            ReflectionStep::SynthesizeReflections,
+            ReflectionStep::VerifyProvenance,
+        ]
+    );
+    assert_eq!(
+        trace_a.interrogation_stages_completed,
+        vec![
+            InterrogationStage::InitialBroadRecall,
+            InterrogationStage::BridgeSubQuery,
+            InterrogationStage::FocusedVerification,
+        ]
+    );
+    assert_eq!(trace_a.contradictions_flagged, 1);
+    assert_eq!(trace_a.single_shot_hits, 0);
+    assert_eq!(trace_a.multi_turn_hits, 1);
+    assert!(trace_a.sub_queries_issued >= 1);
+    assert!(
+        trace_a
+            .reflections
+            .iter()
+            .all(|note| !note.source_ids.iter().any(|id| id == "m-foreign"))
+    );
+
+    let executed = trace_a.comparator;
+    assert_eq!(executed.name, "MIT MeMo");
+    let Status::Executed {
+        adapter_version,
+        runtime_version,
+        dataset_digest,
+        metrics,
+        receipt_digest,
+    } = &executed.status
+    else {
+        return Err("expected MeMoReflectionAdapter to emit Executed status".into());
+    };
+    assert!(adapter_version.starts_with("mit-memo@"));
+    assert!(runtime_version.starts_with("mneme-eval-memo@"));
+    assert!(is_digest(dataset_digest));
+    assert!(is_digest(receipt_digest));
+    assert!(
+        metrics
+            .iter()
+            .any(|m| m.name == "single_shot_recall" && m.value == 0)
+    );
+    assert!(
+        metrics
+            .iter()
+            .any(|m| m.name == "multi_turn_recall" && m.value == 1_000)
+    );
+    assert!(
+        metrics
+            .iter()
+            .any(|m| m.name == "reflection_steps" && m.value == REFLECTION_STEP_COUNT)
+    );
+    assert!(
+        metrics
+            .iter()
+            .any(|m| m.name == "interrogation_stages" && m.value == INTERROGATION_STAGE_COUNT)
+    );
+    assert!(
+        metrics
+            .iter()
+            .any(|m| m.name == "foreign_scope_isolated" && m.value == 1)
+    );
+
+    let foreign_probe = vec![MeMoInterrogationProbe {
+        probe_id: "p-foreign".to_owned(),
+        scope: "birch".to_owned(),
+        query: "glacier-vault".to_owned(),
+        expected_memory_ids: vec![],
+    }];
+    assert!(matches!(
+        adapter.evaluate("cedar", &memories, &foreign_probe),
+        Err(ComparatorAdapterError::ScopeViolation(_))
+    ));
+
+    let mut diagnostics = Diagnostics::new();
+    assert!(!defect(
+        &executed,
+        &MeMoReflectionAdapter::descriptor(),
+        &mut diagnostics
+    ));
+
+    let mut full = report()?;
+    let slot = full
+        .comparators
+        .get_mut(MEMO_DESCRIPTOR_INDEX)
+        .ok_or("missing MIT MeMo slot")?;
+    *slot = executed;
+    drop_unexecuted_comparator(&mut full, "MIT MeMo");
     reseal_spec(&mut full)?;
     assert_eq!(verify(&full), Vec::<String>::new());
     Ok(())
