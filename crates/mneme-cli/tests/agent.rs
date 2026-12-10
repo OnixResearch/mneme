@@ -1462,8 +1462,8 @@ fn assert_advertised_tool_names(tools: &[serde_json::Value]) {
         .collect();
     assert_eq!(
         names.len(),
-        36,
-        "generic/image/capability plus thirty-three typed/domain/branch/playbook/watch/scope-policy/reasoning tools"
+        44,
+        "generic/image/capability plus forty-one typed/domain/epistemic/branch/playbook/watch/scope-policy/reasoning tools"
     );
     for name in [
         "mneme_command",
@@ -1502,6 +1502,14 @@ fn assert_advertised_tool_names(tools: &[serde_json::Value]) {
         "mneme_blast_radius",
         "mneme_query_datalog",
         "mneme_reason_prolog",
+        "mneme_lineage",
+        "mneme_calibration",
+        "mneme_regime_status",
+        "mneme_check_bounds",
+        "mneme_plan_experiments",
+        "mneme_causal_audit",
+        "mneme_decompose_disagreement",
+        "mneme_audit_warrant",
     ] {
         assert!(names.contains(&name), "missing advertised tool {name}");
     }

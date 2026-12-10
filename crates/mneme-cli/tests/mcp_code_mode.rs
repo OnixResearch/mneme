@@ -159,10 +159,12 @@ fn default_off_preserves_full_catalog_and_hides_codemode_tools() {
         .iter()
         .filter_map(|tool| tool["name"].as_str())
         .collect();
-    assert!(names.len() >= 24);
+    assert_eq!(names.len(), 44);
     assert!(names.contains(&"mneme_capabilities"));
     assert!(names.contains(&"mneme_recall"));
     assert!(names.contains(&"mneme_record"));
+    assert!(names.contains(&"mneme_lineage"));
+    assert!(names.contains(&"mneme_audit_warrant"));
     assert!(!names.contains(&"mneme_search_tools"));
     assert!(!names.contains(&"mneme_execute_tool"));
 
