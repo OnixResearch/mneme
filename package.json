@@ -13,7 +13,7 @@
     "check:docs": "node scripts/check-docs.mjs",
     "check:policy": "node scripts/check-repo-policy.mjs",
     "check": "npm run spec:validate && npm run check:docs && npm run check:policy && npm run check:tooling",
-    "check:tooling": "node --test scripts/test-check-docs.mjs scripts/test-repo-policy.mjs scripts/test-loop-state.mjs scripts/test-core-dependency.mjs scripts/test-candidate-gates.mjs"
+    "check:tooling": "node --test scripts/test-check-docs.mjs scripts/test-repo-policy.mjs scripts/test-loop-state.mjs scripts/test-core-dependency.mjs scripts/test-candidate-gates.mjs scripts/test-campaign-workflow.mjs"
   },
   "devDependencies": {
     "@fission-ai/openspec": "1.17.0"
