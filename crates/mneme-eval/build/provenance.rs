@@ -119,7 +119,7 @@ fn is_dirty(root: &std::path::Path, excluded: &[&str]) -> Option<bool> {
         .any(|entry| {
             entry
                 .strip_prefix("!! ")
-                .is_none_or(|path| !is_artifact(root, path))
+                .is_none_or(|path| !is_excluded(path, excluded) && !is_artifact(root, path))
         });
     Some(is_dirty)
 }
