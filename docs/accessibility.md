@@ -42,6 +42,25 @@ connecting native AT-SPI (Linux), NSAccessibility (macOS), and UIA (Windows)
 screen readers is a thin 1:1 conversion adapter implementing `AccessKitBridge`
 with no redesign of Mneme's desktop semantic projection.
 
+### Verified upstream patch seam (2026-12-10)
+
+Read-only inspection of the pinned `brittonr/iced@92cf9ec9` checkout and
+`brittonr/rats` (`6be26efd` pinned / `3445a1f` `main`) confirms the exact
+minimal patch points required to flip `NativeBridgeStatus::current().is_native_supported`
+to `true`:
+
+1. **`brittonr/iced` (`92cf9ec9`, `iced-rs/winit@05b8ff17` = `winit 0.30.8` with `rwh_06`):**
+   - `winit/Cargo.toml`: add optional `accesskit` and `accesskit_winit` dependencies behind an `accesskit` feature aligned to the fork's `winit` crate.
+   - `winit/src/window.rs` (`Window<P, C>`): attach `accesskit: Option<accesskit_winit::Adapter>` per managed window.
+   - `winit/src/lib.rs` (`run_instance`, before `window.raw.set_visible(true)` at line 662): instantiate `accesskit_winit::Adapter::with_event_loop_proxy(event_loop, &window.raw, proxy)` while the window is still invisible (required by `accesskit_winit` on Linux/macOS/Windows), then call `set_visible(true)`.
+   - `winit/src/lib.rs` (`window_event` at line 1030): forward `&window_event` into `adapter.process_event(&window.raw, &window_event)` alongside `window.state.update(...)`.
+   - `winit/src/lib.rs` (`user_event` at line 230): handle `accesskit_winit::Event` (`InitialTreeRequested`, `ActionRequested`, `AccessibilityDeactivated`) and expose an `iced_runtime::window::Action` that pushes `accesskit::TreeUpdate` into `adapter.update_if_active(...)`.
+2. **`brittonr/rats` (`6be26efd`):**
+   - `iced/crates/iced-widgets/src/semantics.rs` (lines 22–35): add `NativeAccessibility::Supported` and a typed bridge sink forwarding `accesskit::TreeUpdate` once the pinned Iced exposes the action.
+   - `crates/rats-verify/src/renderer/parity/iced_accessibility.rs` (lines 21–24): update `ICED_NATIVE_ACCESSIBILITY_CAPABILITY` parity tracking when the upstream Iced release lands.
+3. **`mneme-desktop`:**
+   - `crates/mneme-desktop/src/shell/desktop/accessibility/schema.rs` (lines 189–198, 304): implement the 1:1 converter from `mneme_desktop::shell::accessibility::TreeUpdate` to `accesskit::TreeUpdate` inside `AccessKitBridge::apply_update` and update `NativeBridgeStatus::current()`.
+
 ## Order of work
 
 1. Palette commands for pointer-only actions: done in

@@ -124,10 +124,7 @@ fn status_is_pristine(status: &mneme_store::WorkspaceStatus) -> bool {
 }
 
 pub(super) fn is_offered(state: &State) -> bool {
-    state.folder_open.is_initial()
-        && state.controller.is_none()
-        && state.work.load_wait == LoadWait::Idle
-        && state.work.command.instruction.is_none()
+    state.folder_open.is_initial() && state.controller.is_none() && !state.work.has_any_work()
 }
 
 /// Keep the choice available during passive window/navigation activity only.

@@ -469,6 +469,16 @@ not present:
 All prior negative/partial results remain retained honestly; `evaluate-capture-workflows`
 remains unarchived.
 
+### Phase 20 hardware and runtime readiness audit on `aspen3` (2026-12-10)
+
+| Change | Prerequisite | `aspen3` status | Blocker / next step |
+| --- | --- | --- | --- |
+| `add-native-ink` | ELAN active stylus + Wayland (`niri`) | **Hardware present**: `/proc/bus/input/devices` exposes `ELAN9008:00 04F3:451C Stylus` and `ELAN9008:00 04F3:451C` | Ready for interactive Wayland session stylus sweep + pressure/tilt receipt (not executable headlessly). |
+| `add-live-dictation` | `sherpa-onnx-online-websocket-server` + streaming venv | **Blocked**: `sherpa-onnx` / `sherpa-onnx-online-websocket-server` missing from `PATH`; `~/.cache/mneme-media-runtimes/streaming/.venv/bin/python` is a broken symlink to GC'd `/nix/store/cny6mhn7k1jaj10nj9ix86mzkh6wai1g-python3-3.12.15/bin/python3.12` | Provision pinned `sherpa-onnx` server binary or rebuild the streaming venv against live Nix Python. |
+| `add-handwriting-pages` | PaddleOCR-VL v1.6 runtime + `whisper-cli` + held-out corpus | **Blocked**: cached weights exist, but `whisper-cli` is missing and `~/.cache/mneme-media-runtimes/ocr/.venv/bin/python` is a broken symlink to the same GC'd Nix Python | Restore `whisper-cli` + OCR venv and supply an unseen natural held-out corpus. |
+| `add-android-media` | Android SDK/NDK (`javac`, `aapt2`, `apksigner`, `d8`) + ADB device | **Blocked**: `adb` is installed, but `adb devices -l` reports 0 attached devices and `javac`, `aapt2`, `apksigner`, `d8`, `sdkmanager`, Android SDK/NDK are absent | Provision Android build toolchain and attach an Android device (or AVD) for `tools/build-mneme-android.sh --verify`. |
+| `evaluate-capture-workflows` | Consolidated real-inference + physical capture receipts | **Blocked on above** (deterministic lifecycle `26/26` and unit tests `15/15` pass) | Re-run real held-out arm and consolidate receipts once the above runtimes/devices are provisioned. |
+
 ## Parent integration and verification commands
 
 Integrate page/ink/speech source and the exact reviewed engine pin first; this

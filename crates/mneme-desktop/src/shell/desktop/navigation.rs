@@ -431,6 +431,12 @@ fn graph_import_commands() -> [Command; 2] {
 pub(super) fn commands(state: &State) -> Vec<Command> {
     let mut commands = Vec::with_capacity(36);
     commands.extend(primary_commands(state));
+    if let Some(label) = views::running_work(state) {
+        commands.push(Command {
+            label,
+            message: Message::CancelWork,
+        });
+    }
     push_onboarding_command(state, &mut commands);
     push_research_commands(state, &mut commands);
     push_capture_commands(&mut commands);
