@@ -1,9 +1,12 @@
 //! Engine inspection commands: explanations, beliefs, conflicts, and lineage.
 
+pub(crate) mod abduce;
 pub(crate) mod epistemiccal;
 pub(crate) mod epistemicplan;
 pub(crate) mod epistemicregime;
+pub(crate) mod induce;
 pub(crate) mod oracleexport;
+pub(crate) mod treenav;
 
 /// Execute one memory inspection command.
 pub(crate) fn run(command: crate::MemoryCmd) -> Result<std::process::ExitCode, crate::CliError> {
@@ -64,6 +67,9 @@ pub(crate) fn run(command: crate::MemoryCmd) -> Result<std::process::ExitCode, c
         }
         crate::MemoryCmd::ExportOracleVerdicts(args) => oracleexport::run(args),
         crate::MemoryCmd::Recall(args) => run_recall(args),
+        crate::MemoryCmd::TreeNav(args) => treenav::run(args),
+        crate::MemoryCmd::AbduceAxioms(args) => abduce::run(args),
+        crate::MemoryCmd::InduceRules(args) => induce::run(args),
         crate::MemoryCmd::Lineage(args) => epistemiccal::run_lineage(args),
         crate::MemoryCmd::Calibration(args) => epistemiccal::run_calibration(args),
         crate::MemoryCmd::RegimeStatus(args) => epistemicregime::run_regime_status(args),
@@ -1078,6 +1084,9 @@ pub(crate) struct RecallArgs {
     /// Optional shortlist width for `binary-prefilter-int8` shard search.
     #[arg(long)]
     shard_binary_prefilter_candidates: Option<u32>,
+    /// Optional opt-in post-fusion reranker (`none` or `catalytic`).
+    #[arg(long, default_value = "none")]
+    reranker: String,
     /// Maximum returned candidates.
     #[arg(long, default_value_t = 8)]
     max_items: usize,
@@ -1182,6 +1191,13 @@ fn build_cli_recall_options(
         args.valid_between.as_deref(),
         args.recorded_between.as_deref(),
     )?;
+    let reranker_choice = mneme_cli::recallopts::parse_reranker_choice(&args.reranker)
+        .map_err(crate::CliError::Message)?;
+    let reranker = mneme_cli::recallopts::build_reranker_binding(
+        reranker_choice,
+        mneme_recall::catalytic::CatalyticConfig::default(),
+    )
+    .map_err(crate::CliError::Message)?;
     Ok(mneme_recall::RecallOptions {
         lexical_version,
         language_hint,
@@ -1190,7 +1206,7 @@ fn build_cli_recall_options(
         query_budget_bytes: args.query_budget_bytes,
         chunk_overlap_bytes,
         shard_search,
-        reranker: None,
+        reranker,
     })
 }
 

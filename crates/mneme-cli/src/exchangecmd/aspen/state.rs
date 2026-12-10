@@ -28,13 +28,14 @@
 //!   generation number alone proves nothing: without the proof the bundle is
 //!   withheld.
 //!
-//! What this does *not* prove: that the bundle's records and suppressions are
-//! the ones in the proved snapshot. The pinned `mneme-memory` `SignedBundle`
-//! does not commit to a workspace head, so the binding between the bundle
-//! digest and the proved head is the trusted device key's signed manifest
-//! (which names both). Until `SignedBundle` commits to the workspace head,
-//! retention correctness of the bundle contents relies on that trusted signer;
-//! an unsigned or untrusted peer cannot forge it.
+//! Head commitment verification: `mneme-memory` `SignedBundle` carries a signed
+//! `WorkspaceHeadCommitment` (`workspace_revision`, `sequence`,
+//! `manifest_digest`, `history_tree_root`, `eligibility_generation`). Before
+//! committing a verified bundle, the relay verifies the bundle's own head
+//! commitment against the manifest's declared scope heads and history lineage
+//! via `verify_bundle_head_with_proof` (or `verify_bundle_head_binding` when
+//! lineage is absent), refusing any bundle whose signed head disagrees with
+//! the manifest or lacks a commitment.
 //!
 //! A chunk is eligible only while an eligible bundle of its device names it,
 //! digest and all. A barrier only ever moves to a verifiable descendant of

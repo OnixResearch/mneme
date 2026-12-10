@@ -1750,6 +1750,135 @@ fn aspen_relay_owns_its_store_and_socket_exclusively_and_never_forgets_state() {
     assert!(lost.contains("lost"), "{lost}");
 }
 
+#[test]
+fn aspen_relay_enforces_signed_bundle_workspace_head_commitment() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let root_a = dir.path().join("ws-a");
+    let cfg_a = dir.path().join("cfg-a");
+    std::fs::create_dir_all(&cfg_a).expect("cfg a");
+    let genesis_a = init_workspace(&root_a);
+    commit(
+        &root_a,
+        &entity_command(
+            &genesis_a,
+            ("user", "shared"),
+            (
+                "88888888888888888888888888888881",
+                "99999999999999999999999999999991",
+            ),
+            Label("Head-bound bundle record"),
+        ),
+        &dir.path().join("seed-head.json"),
+    );
+
+    // Export once through `exchange export` so we get the device identity and real signed bundle.
+    let export_dir = dir.path().join("export-out");
+    let exported = run_mneme_with_config(
+        &cfg_a,
+        &[
+            "exchange",
+            "export",
+            path_text(&root_a),
+            path_text(&export_dir),
+            "--device",
+            "node-a",
+            "--scope",
+            "user:shared",
+        ],
+    )
+    .expect("export");
+    assert!(
+        exported.status.success(),
+        "{}",
+        String::from_utf8_lossy(&exported.stderr)
+    );
+    let export_json: serde_json::Value =
+        serde_json::from_slice(&exported.stdout).expect("export json");
+    let pubkey = export_json["publicKey"].as_str().expect("publicKey");
+    let bundle_path = std::path::PathBuf::from(export_json["bundle"].as_str().expect("bundle"));
+    let bundle_rel = bundle_path
+        .file_name()
+        .and_then(std::ffi::OsStr::to_str)
+        .expect("bundle filename")
+        .to_owned();
+    let bundle_bytes = std::fs::read(&bundle_path).expect("bundle bytes");
+    let trusted = format!("node-a={pubkey}");
+    let authority = "ucan:head-bind";
+    let sync_grant = grant(Grant {
+        reference: authority,
+        ops: "push,pull,barrier",
+        scopes: "user:shared",
+    });
+    let relay = Relay::start(
+        &dir.path().join("head.sock"),
+        &dir.path().join("head-store"),
+        &["--grant", &sync_grant, "--trusted-peer", &trusted],
+    );
+
+    // Honest push through `aspen-push` succeeds with verified WorkspaceHeadCommitment.
+    let push = run_mneme_with_config(
+        &cfg_a,
+        &[
+            "exchange",
+            "aspen-push",
+            path_text(&root_a),
+            "--socket",
+            relay.socket(),
+            "--device",
+            "node-a",
+            "--scope",
+            "user:shared",
+            "--authority-ref",
+            authority,
+        ],
+    )
+    .expect("aspen-push");
+    assert!(
+        push.status.success(),
+        "honest aspen-push failed: {}",
+        String::from_utf8_lossy(&push.stderr)
+    );
+
+    // A device-signed manifest claiming a different headDigest or generation for
+    // the genuine signed bundle must be refused because the bundle itself commits
+    // to its real WorkspaceHeadCommitment.
+    let secret: [u8; 32] = std::fs::read(cfg_a.join("mneme/exchange/devices/node-a.key"))
+        .expect("device key")
+        .try_into()
+        .expect("32-byte key");
+    let sign_manifest = |body: &str| {
+        use ed25519_dalek::Signer as _;
+        let mut message = b"mneme.aspen-bundle-manifest.v1\0".to_vec();
+        message.extend_from_slice(body.as_bytes());
+        ed25519_dalek::SigningKey::from_bytes(&secret)
+            .sign(&message)
+            .to_bytes()
+            .iter()
+            .map(|byte| format!("{byte:02x}"))
+            .collect::<String>()
+    };
+    let forged_body = format!(
+        r#"{{"schema":"mneme.aspen-bundle-manifest.v1","device":"node-a","relPath":"{bundle_rel}","sha256":"{}","bytes":{},"scopeHeads":[{{"scope":"user:shared","eligibilityGeneration":99,"headDigest":"{}"}}],"chunks":[]}}"#,
+        sha256_hex(&bundle_bytes),
+        bundle_bytes.len(),
+        "f".repeat(64),
+    );
+    let forged_put = serde_json::json!({
+        "schema": ENVELOPE,
+        "op": "put-bundle",
+        "device": "node-a",
+        "relPath": bundle_rel,
+        "authorityRefs": [authority],
+        "sha256": sha256_hex(&bundle_bytes),
+        "bytesBase64": mneme_core::base64::encode(&bundle_bytes),
+        "manifest": {
+            "body": serde_json::from_str::<serde_json::Value>(&forged_body).expect("body json"),
+            "signature": sign_manifest(&forged_body),
+        },
+    });
+    assert_refused(&relay.raw(&forged_put), "workspace head commitment");
+}
+
 fn sha256_hex(bytes: &[u8]) -> String {
     use sha2::Digest as _;
     sha2::Sha256::digest(bytes)

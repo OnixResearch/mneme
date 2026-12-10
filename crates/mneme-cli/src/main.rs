@@ -402,14 +402,18 @@ pub(crate) enum MemoryCmd {
     /// Export labeled `(hypothesis, bridge, verdict)` oracle-verdict tuples of
     /// one scope as deterministic, read-only JSONL (`mneme.oracle-verdict-export.v1`).
     ///
-    /// The exporter loads the complete authoritative snapshot (and the complete
-    /// historical snapshot when one is requested) and filters by scope
-    /// afterwards, so an unreadable payload in another scope can prevent the
-    /// export. Scope-limited past-snapshot reads are a mneme-core limitation
-    /// queued for Wave 2.
+    /// Uses scope-limited snapshot reads (`scoped_view_at_for_scope`) so an
+    /// unreadable payload in an unrelated scope cannot block exporting the
+    /// target scope.
     ExportOracleVerdicts(memorycmd::oracleexport::OracleExportArgs),
-    /// Bounded recall with Wave 6 BM25F/bitemporal/query-budget options.
+    /// Bounded recall with Wave 6 BM25F/bitemporal/query-budget and opt-in reranker options.
     Recall(memorycmd::RecallArgs),
+    /// Read-only vectorless hierarchical tree-navigation recall (`#68` PageIndex).
+    TreeNav(memorycmd::treenav::TreeNavArgs),
+    /// Read-only, proposed-only ontology bridge-axiom abduction (`#80` NeurOWL).
+    AbduceAxioms(memorycmd::abduce::AbduceAxiomsArgs),
+    /// Read-only, proposed-only iterative Prolog Horn-clause rule induction (`#104` ALBI).
+    InduceRules(memorycmd::induce::InduceRulesArgs),
     /// Read-set DAG lineage collapse, effective sample size (`N_eff`), and lineage-adjusted opinion (Wave 16 Cairn #1).
     Lineage(memorycmd::epistemiccal::LineageArgs),
     /// Per-producer proper-scoring calibration ledger and Subjective Logic trust discounting (Wave 16 Cairn #2).

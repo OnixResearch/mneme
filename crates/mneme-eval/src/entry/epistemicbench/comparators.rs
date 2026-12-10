@@ -330,6 +330,247 @@ const UNBOUND: &str = "an executed comparator needs blake3: or sha256: dataset a
 const UNRECEIPTED: &str = "the receipt digest does not bind this comparator, its adapter and \
      runtime pins, its dataset digest and its metrics";
 
+/// Index of the registered `"PageIndex"` entry in [`DESCRIPTORS`].
+pub const PAGEINDEX_DESCRIPTOR_INDEX: usize = 4;
+/// Immutable adapter name for the in-crate PageIndex tree-navigation comparator (`#68`).
+pub const PAGEINDEX_TREENAV_ADAPTER_ID: &str = "mneme-pageindex-treenav";
+/// Immutable runtime name for the in-crate `mneme-recall::treenav` engine (`#68`).
+pub const PAGEINDEX_TREENAV_RUNTIME_ID: &str = "mneme-recall-treenav";
+
+/// One Markdown or AsciiDoc document evaluated by [`PageIndexTreeNavAdapter`].
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct TreeNavDocument {
+    pub title: String,
+    pub source: String,
+    pub format: mneme_recall::treenav::OutlineFormat,
+}
+
+/// One recall probe evaluated by [`PageIndexTreeNavAdapter`].
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct TreeNavProbe {
+    pub query: String,
+    pub expected_section_title: String,
+}
+
+/// Registered deterministic PageIndex tree-navigation comparator adapter (`#68`),
+/// backed by [`mneme_recall::treenav`] with immutable adapter/runtime pins and
+/// BLAKE3 dataset/receipt digests.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct PageIndexTreeNavAdapter {
+    config: mneme_recall::treenav::TreeNavConfig,
+}
+
+impl PageIndexTreeNavAdapter {
+    /// Construct a validated PageIndex tree-navigation adapter from `config`.
+    pub fn new(
+        config: mneme_recall::treenav::TreeNavConfig,
+    ) -> Result<Self, mneme_recall::treenav::TreeNavError> {
+        config.validate()?;
+        Ok(Self { config })
+    }
+
+    /// Construct a PageIndex tree-navigation adapter with default finite bounds.
+    pub fn with_defaults() -> Self {
+        Self {
+            config: mneme_recall::treenav::TreeNavConfig::default(),
+        }
+    }
+
+    /// The registered `"PageIndex"` descriptor this adapter fulfills.
+    pub const fn descriptor() -> Descriptor {
+        DESCRIPTORS[PAGEINDEX_DESCRIPTOR_INDEX]
+    }
+
+    /// Immutable SemVer pin for this adapter (`mneme-pageindex-treenav@MAJOR.MINOR.PATCH`).
+    pub fn adapter_version() -> String {
+        format!(
+            "{PAGEINDEX_TREENAV_ADAPTER_ID}@{}",
+            env!("CARGO_PKG_VERSION")
+        )
+    }
+
+    /// Immutable engine-revision pin for `mneme-recall::treenav`.
+    pub fn runtime_version() -> String {
+        format!(
+            "{PAGEINDEX_TREENAV_RUNTIME_ID}@{}",
+            env!("MNEME_BUILD_ENGINE_REV")
+        )
+    }
+
+    /// Execute bounded hierarchical tree-navigation recall across `documents`
+    /// for every probe in `probes` and return a receipt-bound [`Comparator`]
+    /// entry matching [`Self::descriptor`].
+    pub fn evaluate(
+        &self,
+        documents: &[TreeNavDocument],
+        probes: &[TreeNavProbe],
+    ) -> Result<Comparator, mneme_recall::treenav::TreeNavError> {
+        self.config.validate()?;
+        let start = super::now();
+        let trees = parse_treenav_documents(documents)?;
+        let tally = run_treenav_probes(&trees, probes, self.config)?;
+        let elapsed_ns = super::nanos_since(start);
+        let descriptor = Self::descriptor();
+        let dataset_digest = treenav_dataset_digest(documents, probes)?;
+        let metrics = treenav_metrics(tally, elapsed_ns);
+        let mut status = ComparatorStatus::Executed {
+            adapter_version: Self::adapter_version(),
+            runtime_version: Self::runtime_version(),
+            dataset_digest,
+            metrics,
+            receipt_digest: String::new(),
+        };
+        let bound = receipt_digest(descriptor.name, &status).unwrap_or_default();
+        if let ComparatorStatus::Executed { receipt_digest, .. } = &mut status {
+            *receipt_digest = bound;
+        }
+        Ok(Comparator {
+            name: descriptor.name.to_owned(),
+            upstream: descriptor.upstream.to_owned(),
+            runtime: descriptor.runtime.to_owned(),
+            status,
+        })
+    }
+}
+
+struct TreeNavTally {
+    probes: u64,
+    hits: u64,
+    nodes_visited: u64,
+}
+
+fn parse_treenav_documents(
+    documents: &[TreeNavDocument],
+) -> Result<Vec<mneme_recall::treenav::OutlineTree>, mneme_recall::treenav::TreeNavError> {
+    let mut trees = Vec::with_capacity(documents.len());
+    for doc in documents {
+        trees.push(mneme_recall::treenav::OutlineTree::parse(
+            doc.title.clone(),
+            &doc.source,
+            doc.format,
+        )?);
+    }
+    Ok(trees)
+}
+
+fn run_treenav_probes(
+    trees: &[mneme_recall::treenav::OutlineTree],
+    probes: &[TreeNavProbe],
+    config: mneme_recall::treenav::TreeNavConfig,
+) -> Result<TreeNavTally, mneme_recall::treenav::TreeNavError> {
+    let mut hits = 0_u64;
+    let mut nodes_visited = 0_u64;
+    for probe in probes {
+        let mut matched = false;
+        for tree in trees {
+            let result = mneme_recall::treenav::navigate_outline_tree(tree, &probe.query, config)?;
+            nodes_visited = nodes_visited.saturating_add(result.nodes_visited);
+            if result.hits.iter().any(|hit| {
+                hit.title
+                    .eq_ignore_ascii_case(probe.expected_section_title.trim())
+            }) {
+                matched = true;
+            }
+        }
+        if matched {
+            hits = hits.saturating_add(1);
+        }
+    }
+    let probe_count = u64::try_from(probes.len()).map_err(|_| {
+        mneme_recall::treenav::TreeNavError::InvalidConfig(
+            "probe count exceeds u64 range".to_owned(),
+        )
+    })?;
+    Ok(TreeNavTally {
+        probes: probe_count,
+        hits,
+        nodes_visited,
+    })
+}
+
+fn treenav_metrics(tally: TreeNavTally, elapsed_ns: u64) -> Vec<ComparatorMetric> {
+    let recall_per_mille = tally
+        .hits
+        .saturating_mul(1_000)
+        .checked_div(tally.probes)
+        .unwrap_or(0);
+    vec![
+        ComparatorMetric {
+            name: "recall_at_k".to_owned(),
+            unit: "per_mille".to_owned(),
+            value: recall_per_mille,
+        },
+        ComparatorMetric {
+            name: "probes_evaluated".to_owned(),
+            unit: "count".to_owned(),
+            value: tally.probes,
+        },
+        ComparatorMetric {
+            name: "hits_found".to_owned(),
+            unit: "count".to_owned(),
+            value: tally.hits,
+        },
+        ComparatorMetric {
+            name: "nodes_visited".to_owned(),
+            unit: "count".to_owned(),
+            value: tally.nodes_visited,
+        },
+        ComparatorMetric {
+            name: "elapsed_ns".to_owned(),
+            unit: "nanoseconds".to_owned(),
+            value: elapsed_ns,
+        },
+    ]
+}
+
+fn treenav_dataset_digest(
+    documents: &[TreeNavDocument],
+    probes: &[TreeNavProbe],
+) -> Result<String, mneme_recall::treenav::TreeNavError> {
+    let mut hasher = blake3::Hasher::new();
+    hasher.update(b"mneme-eval.pageindex-treenav-dataset.v1\0");
+    let doc_count = usize_to_u64(documents.len())?;
+    hasher.update(&doc_count.to_le_bytes());
+    for doc in documents {
+        hash_field(&mut hasher, &doc.title)?;
+        hash_field(&mut hasher, outline_format_name(doc.format))?;
+        hash_field(&mut hasher, &doc.source)?;
+    }
+    let probe_count = usize_to_u64(probes.len())?;
+    hasher.update(&probe_count.to_le_bytes());
+    for probe in probes {
+        hash_field(&mut hasher, &probe.query)?;
+        hash_field(&mut hasher, &probe.expected_section_title)?;
+    }
+    Ok(format!("blake3:{}", hasher.finalize().to_hex()))
+}
+
+fn hash_field(
+    hasher: &mut blake3::Hasher,
+    text: &str,
+) -> Result<(), mneme_recall::treenav::TreeNavError> {
+    let len = usize_to_u64(text.len())?;
+    hasher.update(&len.to_le_bytes());
+    hasher.update(text.as_bytes());
+    Ok(())
+}
+
+fn usize_to_u64(value: usize) -> Result<u64, mneme_recall::treenav::TreeNavError> {
+    u64::try_from(value).map_err(|_| {
+        mneme_recall::treenav::TreeNavError::InvalidConfig(
+            "dataset length exceeds u64 range".to_owned(),
+        )
+    })
+}
+
+const fn outline_format_name(format: mneme_recall::treenav::OutlineFormat) -> &'static str {
+    match format {
+        mneme_recall::treenav::OutlineFormat::Auto => "auto",
+        mneme_recall::treenav::OutlineFormat::Markdown => "markdown",
+        mneme_recall::treenav::OutlineFormat::AsciiDoc => "asciidoc",
+    }
+}
+
 #[cfg(test)]
 mod tests {
     /// The defects [`super::defect`] reports for `comparator`.

@@ -181,6 +181,8 @@ pub(crate) fn push(options: PushOptions<'_>) -> Result<serde_json::Value, crate:
         .map_err(message)?;
     let (bundle_rel, bundle_bytes) = &staged.bundle;
     debug_assert!(bundle_bytes.len() <= MAX_PAYLOAD_BYTES);
+    let device_key = iroh::SecretKey::from_bytes(&secret).public();
+    verify_coverage(options.device, &device_key, &signed.body, bundle_bytes).map_err(message)?;
     let bundle_sha = sha256_hex(bundle_bytes);
     let mut request = put_request(&options, manifest::Kind::Bundle, bundle_rel, bundle_bytes);
     request.manifest = Some(signed);
@@ -1269,8 +1271,10 @@ fn canonical_ancestry(proofs: &[lineage::Ancestry]) -> Result<Vec<lineage::Ances
 }
 
 /// Authenticate the bundle with the device key against exactly the declared
-/// scopes, so every record, barrier and asset in it lies in a declared scope,
-/// and require every manifest chunk to be a chunk of one of its assets.
+/// scopes, verify that the bundle's signed [`mneme_memory::exchange::WorkspaceHeadCommitment`]
+/// cryptographically binds its records and suppressions to the manifest's
+/// declared head and history lineage, and require every manifest chunk to be
+/// a chunk of one of its assets.
 fn verify_coverage(
     device: &str,
     key: &iroh::PublicKey,
@@ -1293,6 +1297,7 @@ fn verify_coverage(
     let bundle = mneme_memory::exchange::authenticate_json(bytes, &policy).map_err(|error| {
         format!("bundle is not covered by its manifest's device key and declared scopes: {error}")
     })?;
+    verify_bundle_head_commitment(&bundle, body)?;
     for chunk in &body.chunks {
         let manifest::Name::Chunk { asset, index } = manifest::parse_name(&chunk.rel_path)? else {
             return Err(format!(
@@ -1309,6 +1314,57 @@ fn verify_coverage(
                 chunk.rel_path
             ));
         }
+    }
+    Ok(())
+}
+
+/// Verify that `bundle`'s signed workspace head commitment binds it to every
+/// declared scope head in `body` (and to `body.lineage` with a verified tip
+/// inclusion proof when lineage is present).
+fn verify_bundle_head_commitment(
+    bundle: &mneme_memory::exchange::AuthenticatedBundle,
+    body: &manifest::Body,
+) -> Result<(), String> {
+    let actual = bundle
+        .head()
+        .ok_or_else(|| "bundle carries no workspace head commitment".to_owned())?;
+    let algorithm = actual.manifest_digest.algorithm();
+    if let Some(lineage) = &body.lineage {
+        for head in &body.scope_heads {
+            let (expected, proof) = lineage.head_commitment_and_proof(
+                head.eligibility_generation,
+                &head.head_digest,
+                algorithm,
+            )?;
+            mneme_memory::exchange::verify_bundle_head_with_proof(
+                bundle,
+                &expected,
+                lineage.tip_generation,
+                &proof,
+            )
+            .map_err(|error| {
+                format!(
+                    "bundle workspace head commitment for {} does not match manifest lineage: {error}",
+                    head.scope
+                )
+            })?;
+        }
+        return Ok(());
+    }
+    for head in &body.scope_heads {
+        let expected = mneme_memory::exchange::WorkspaceHeadCommitment {
+            workspace_revision: actual.workspace_revision,
+            sequence: actual.sequence,
+            manifest_digest: lineage::manifest_digest_from_hex(&head.head_digest, algorithm)?,
+            history_tree_root: actual.history_tree_root,
+            eligibility_generation: head.eligibility_generation,
+        };
+        mneme_memory::exchange::verify_bundle_head_binding(bundle, &expected).map_err(|error| {
+            format!(
+                "bundle workspace head commitment for {} does not match manifest head: {error}",
+                head.scope
+            )
+        })?;
     }
     Ok(())
 }

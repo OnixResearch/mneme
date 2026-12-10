@@ -314,6 +314,52 @@ pub fn parse_quantization_mode(text: &str) -> Result<mneme_recall::QuantizationM
     }
 }
 
+/// Opt-in post-fusion reranker backend selectable via `--reranker`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[cfg_attr(dylint_lib = "octet", octet::sealed_enum)]
+pub enum RerankerChoice {
+    /// Disabled (default): preserve RRF ordering without reranking.
+    None,
+    /// Deterministic fixed-point ScholarCatalyst catalytic-utility reranker (`#85`).
+    Catalytic,
+}
+
+/// Parse a `--reranker` option (`"none"` | `"catalytic"`).
+pub fn parse_reranker_choice(text: &str) -> Result<RerankerChoice, String> {
+    match text {
+        "none" => Ok(RerankerChoice::None),
+        "catalytic" => Ok(RerankerChoice::Catalytic),
+        other => Err(format!(
+            "unsupported reranker {other:?}; expected \"none\" or \"catalytic\""
+        )),
+    }
+}
+
+/// Canonical CLI name for [`RerankerChoice`].
+pub const fn reranker_choice_name(choice: RerankerChoice) -> &'static str {
+    match choice {
+        RerankerChoice::None => "none",
+        RerankerChoice::Catalytic => "catalytic",
+    }
+}
+
+/// Build an opt-in [`mneme_recall::RerankerBinding`] for `choice`.
+pub fn build_reranker_binding(
+    choice: RerankerChoice,
+    config: mneme_recall::catalytic::CatalyticConfig,
+) -> Result<Option<mneme_recall::RerankerBinding>, String> {
+    match choice {
+        RerankerChoice::None => Ok(None),
+        RerankerChoice::Catalytic => {
+            let reranker = mneme_recall::catalytic::CatalyticReranker::new(config)
+                .map_err(|error| error.to_string())?;
+            Ok(Some(
+                reranker.into_binding(mneme_recall::RerankerConfig::default()),
+            ))
+        }
+    }
+}
+
 /// Validate a `chunk_overlap_bytes` override (`0..=4096`).
 pub fn validate_chunk_overlap_bytes(overlap: u32) -> Result<u32, String> {
     if overlap > MAX_CHUNK_OVERLAP_BYTES {
@@ -388,6 +434,7 @@ pub fn api_recall_plain_json(
         .map(project_temporal_plan)
         .transpose()?;
     let shard = field(data, "shard").map(project_shard).transpose()?;
+    let rerank = field(data, "rerank").map(project_rerank).transpose()?;
     let lexical_version = field(data, "lexical-version")
         .and_then(mneme_core::Value::as_string)
         .unwrap_or("bm25f-v3");
@@ -407,6 +454,9 @@ pub fn api_recall_plain_json(
     });
     if let (Some(map), Some(shard_json)) = (output.as_object_mut(), shard) {
         map.insert("shard".to_owned(), shard_json);
+    }
+    if let (Some(map), Some(rerank_json)) = (output.as_object_mut(), rerank) {
+        map.insert("rerank".to_owned(), rerank_json);
     }
     Ok(output)
 }
@@ -730,6 +780,27 @@ fn project_shard(shard: &mneme_core::Value) -> Result<serde_json::Value, String>
         "scopeShardsTouched": req_i64(shard, "scope-shards-touched")?,
         "shardHashes": hashes,
         "purgeReason": optional_string(field(shard, "purge-reason")),
+    }))
+}
+
+fn project_rerank(rerank: &mneme_core::Value) -> Result<serde_json::Value, String> {
+    let identity = field(rerank, "identity")
+        .ok_or_else(|| "missing identity in rerank response".to_owned())?;
+    Ok(serde_json::json!({
+        "contractVersion": req_string(rerank, "contract-version")?,
+        "identity": {
+            "adapterId": req_string(identity, "adapter-id")?,
+            "modelId": req_string(identity, "model-id")?,
+            "modelRevision": req_string(identity, "model-revision")?,
+            "artifactDigest": req_string(identity, "artifact-digest")?,
+        },
+        "identityDigest": req_string(rerank, "identity-digest")?,
+        "status": req_symbol(rerank, "status")?,
+        "candidatesSubmitted": req_i64(rerank, "candidates-submitted")?,
+        "candidatesReranked": req_i64(rerank, "candidates-reranked")?,
+        "candidatesFilteredMinScore": req_i64(rerank, "candidates-filtered-min-score")?,
+        "queryTruncated": req_bool(rerank, "query-truncated")?,
+        "reason": optional_string(field(rerank, "reason")),
     }))
 }
 

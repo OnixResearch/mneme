@@ -21,15 +21,15 @@
 //! citation that a later revision added, so a forget still withholds a label
 //! exported from before its citation existed.
 //!
-//! The pinned snapshot API has no scope parameter (and no scope-constrained
-//! past-snapshot read exists in the pinned store; that is a mneme-core
-//! limitation queued for Wave 2), so the exporter loads the complete
-//! authoritative snapshot, and the complete historical snapshot when one is
-//! requested, and filters by scope afterwards. Nothing out of scope is
-//! retained by [`Graph`] or [`Provenance`], and withheld diagnostics name only
-//! records present in the requested view, but an unreadable payload anywhere
-//! in the workspace still fails the store read as an integrity failure before
-//! this module sees a record.
+//! The exporter reads both the authoritative snapshot and any requested
+//! historical snapshot through scope-limited reads
+//! ([`mneme_memory::scoped_view_at_for_scope`], backed by
+//! [`mneme_store::Workspace::snapshot_at_for_scope`]), materializing only
+//! records and retained source payloads belonging to the requested scope while
+//! still enforcing global retention/erasure barriers. Nothing out of scope is
+//! opened or retained by [`Graph`] or [`Provenance`], so an unreadable or
+//! corrupt payload in an unrelated scope cannot block exporting the target
+//! scope.
 //!
 //! Between the pinned reads and publication the exporter holds the workspace
 //! handle read-write, prepares the output privately, and takes the store's
@@ -106,10 +106,9 @@ const BRIDGE_TYPES: [(&str, &str); 3] = [
 #[derive(clap::Args)]
 pub(crate) struct OracleExportArgs {
     root: std::path::PathBuf,
-    /// The one scope to export, as class:local; records of other scopes are
-    /// dropped before validation. The complete snapshot is loaded first, so
-    /// an unreadable payload in another scope can still fail the export
-    /// (scope-limited past-snapshot reads are a mneme-core Wave 2 limitation).
+    /// The one scope to export, as class:local; loaded through scope-limited
+    /// snapshot reads so unreadable payloads in unrelated scopes do not block
+    /// export.
     #[arg(long)]
     scope: String,
     /// New JSONL file to write; an existing file or symlink is refused and the
@@ -165,22 +164,39 @@ pub(crate) fn run(args: OracleExportArgs) -> Result<std::process::ExitCode, crat
         })?,
         None => current,
     };
-    let authoritative = workspace
-        .snapshot_at(current, Some(generation))
-        .map_err(store_error)?;
-    let historical = if revision == current {
-        authoritative.clone()
+    let access = mneme_memory::Access::Scopes(std::collections::BTreeSet::from([scope.clone()]));
+    let authoritative_view = mneme_memory::scoped_view_at_for_scope(
+        &workspace,
+        current,
+        &scope,
+        Some(generation),
+        &access,
+    )
+    .map_err(memory_error)?;
+    let historical_view = if revision == current {
+        None
     } else {
-        workspace
-            .snapshot_at(revision, Some(generation))
-            .map_err(store_error)?
+        Some(
+            mneme_memory::scoped_view_at_for_scope(
+                &workspace,
+                revision,
+                &scope,
+                Some(generation),
+                &access,
+            )
+            .map_err(memory_error)?,
+        )
     };
+    let authoritative = authoritative_view.snapshot();
+    let historical = historical_view
+        .as_ref()
+        .map_or(authoritative, mneme_memory::View::snapshot);
     let suppressions = workspace.active_suppressions().map_err(store_error)?;
-    let graph = Graph::new(&historical, &scope, as_of);
-    let provenance = Provenance::new(&authoritative, &graph, &scope, suppressions);
-    let export = graph.export(&provenance, &historical, &scope, args.max_tuples)?;
+    let graph = Graph::new(historical, &scope, as_of);
+    let provenance = Provenance::new(authoritative, &graph, &scope, suppressions);
+    let export = graph.export(&provenance, historical, &scope, args.max_tuples)?;
     debug_assert!(export.lines.len() <= args.max_tuples);
-    let summary = summary_json(&historical, &scope, &export, &args, export.lines.len());
+    let summary = summary_json(historical, &scope, &export, &args, export.lines.len());
     let text = rendered_lines(&export.lines);
 
     // Publication fence: private preparation happens before it, and only the
@@ -188,10 +204,10 @@ pub(crate) fn run(args: OracleExportArgs) -> Result<std::process::ExitCode, crat
     // shared commit lock is held, so no retention barrier can interleave.
     if let Some(path) = args.output.as_ref() {
         let staged = stage_new_file(path, text.as_bytes())?;
-        publish_output(&workspace, &authoritative, staged, path)?;
+        publish_output(&workspace, authoritative, staged, path)?;
         crate::print_json(&summary)?;
     } else {
-        let guard = publication_guard(&workspace, &authoritative)?;
+        let guard = publication_guard(&workspace, authoritative)?;
         crate::write_stdout(&text)?;
         drop(guard);
         eprintln!("{summary}");
@@ -200,6 +216,10 @@ pub(crate) fn run(args: OracleExportArgs) -> Result<std::process::ExitCode, crat
 }
 
 fn store_error(error: mneme_store::Failure) -> crate::CliError {
+    crate::CliError::Message(error.to_string())
+}
+
+fn memory_error(error: mneme_memory::EvidenceError) -> crate::CliError {
     crate::CliError::Message(error.to_string())
 }
 

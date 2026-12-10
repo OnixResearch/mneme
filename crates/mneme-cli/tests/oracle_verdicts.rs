@@ -2298,3 +2298,91 @@ fn typed_v7_oracle_verdict_forget_propagation_erases_verdict_from_export_and_dat
     }
     Ok(())
 }
+
+#[test]
+fn export_oracle_verdicts_uses_scope_limited_reads_despite_corrupt_foreign_scope() -> TestResult {
+    let dir = tempfile::tempdir()?;
+    let root = seeded(dir.path())?;
+    let pre_foreign_rev = head(&root)?;
+
+    // Commit a retained source-revision payload in an unrelated foreign scope.
+    let foreign_scope =
+        mneme_core::ScopeId::new(mneme_core::ScopeClass::Project, "foreign-corrupt")
+            .map_err(invalid)?;
+    let foreign_bytes = b"foreign scope source payload that will be corrupted";
+    let (foreign_source, foreign_blob) = mneme_memory::build_source(
+        mneme_core::RecordId::from_bytes([0xf1; 16]),
+        mneme_core::RevisionId::from_bytes([0xf2; 16]),
+        &foreign_scope,
+        mneme_memory::SourceOptions {
+            bytes: foreign_bytes,
+            media_type: "text/plain; charset=utf-8",
+            entity: None,
+            path_hint: Some("foreign.txt"),
+        },
+    )
+    .map_err(|error| invalid(&error.to_string()))?;
+    {
+        let mut ws = mneme_store::Workspace::open(
+            &root,
+            mneme_store::WorkspaceConfig {
+                clock: Box::new(mneme_store::SystemClock),
+                faults: Box::new(mneme_store::NoFaults),
+            },
+        )?;
+        let base = ws.current_revision()?;
+        ws.commit(mneme_store::CommitCommand {
+            base,
+            actor: "foreign-author".to_owned(),
+            scope: foreign_scope.clone(),
+            idempotency_key: "foreign-corrupt-source".to_owned(),
+            records: vec![foreign_source],
+            source_blobs: vec![foreign_blob],
+            publications: Vec::new(),
+            import_candidates: Vec::new(),
+            retention: None,
+        })?;
+    }
+
+    // Corrupt the foreign scope's retained source blob on disk.
+    let foreign_blob_path = mneme_store::payload::blob_path(
+        &root,
+        mneme_core::ContentDigest::of_source_bytes(foreign_bytes),
+    );
+    std::fs::write(&foreign_blob_path, b"corrupted-foreign-payload")?;
+
+    // Target scope export succeeds at HEAD despite corrupt foreign scope.
+    let (head_tuples, head_summary) = export(&root, SCOPE)?;
+    assert!(!head_tuples.is_empty(), "expected target scope tuples");
+    assert_eq!(head_summary["scope"], SCOPE);
+
+    // Historical `--revision` export for target scope also succeeds.
+    let past_output = succeed(&[
+        "memory",
+        "export-oracle-verdicts",
+        text(&root)?,
+        "--scope",
+        SCOPE,
+        "--revision",
+        pre_foreign_rev.as_str(),
+    ])?;
+    let past_tuples: Vec<serde_json::Value> = String::from_utf8(past_output.stdout)?
+        .lines()
+        .map(serde_json::from_str)
+        .collect::<Result<Vec<_>, _>>()?;
+    assert_eq!(past_tuples.len(), head_tuples.len());
+
+    // Exporting the corrupted foreign scope itself still fails closed.
+    let foreign_output = run(&[
+        "memory",
+        "export-oracle-verdicts",
+        text(&root)?,
+        "--scope",
+        "project:foreign-corrupt",
+    ])?;
+    assert!(
+        !foreign_output.status.success(),
+        "exporting a scope with a corrupted payload must fail closed"
+    );
+    Ok(())
+}

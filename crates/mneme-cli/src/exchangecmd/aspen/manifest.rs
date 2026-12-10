@@ -11,9 +11,12 @@
 //! head_digest)` set of the exported snapshot, the [`TreeHead`] binding that
 //! head into the workspace's history tree, and every chunk travelling with
 //! it, signed with the device's exchange key under a domain separator.
-//! A relay that trusts that key verifies the signature and authenticates the
-//! bundle itself against exactly the declared scopes, so the declared heads
-//! are bound to the bytes and cover every record, barrier and asset in them.
+//! A relay that trusts that key verifies the manifest signature, authenticates
+//! the bundle itself against exactly the declared scopes, and verifies the
+//! bundle's own signed `WorkspaceHeadCommitment` against the declared heads
+//! and lineage (`verify_bundle_head_with_proof` / `verify_bundle_head_binding`),
+//! so the bundle's records, barriers, and assets are cryptographically bound
+//! to the proved workspace head snapshot.
 //!
 //! [`TreeHead`]: super::lineage::TreeHead
 
