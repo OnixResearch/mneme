@@ -1,5 +1,6 @@
 //! Engine inspection commands: explanations, beliefs, conflicts, and lineage.
 
+pub(crate) mod epistemicplan;
 pub(crate) mod oracleexport;
 
 /// Execute one memory inspection command.
@@ -61,6 +62,10 @@ pub(crate) fn run(command: crate::MemoryCmd) -> Result<std::process::ExitCode, c
         }
         crate::MemoryCmd::ExportOracleVerdicts(args) => oracleexport::run(args),
         crate::MemoryCmd::Recall(args) => run_recall(args),
+        crate::MemoryCmd::PlanExperiments(args) => epistemicplan::run_plan_experiments(args),
+        crate::MemoryCmd::DecomposeDisagreement(args) => {
+            epistemicplan::run_decompose_disagreement(args)
+        }
     }
 }
 

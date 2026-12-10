@@ -408,6 +408,10 @@ pub(crate) enum MemoryCmd {
     ExportOracleVerdicts(memorycmd::oracleexport::OracleExportArgs),
     /// Bounded recall with Wave 6 BM25F/bitemporal/query-budget options.
     Recall(memorycmd::RecallArgs),
+    /// Rank epistemic debt and crucial experiments by exact rational Value of Information (VOI).
+    PlanExperiments(memorycmd::epistemicplan::PlanExperimentsArgs),
+    /// Decompose belief disagreement between two pinned views/scopes/workspaces (Aumann).
+    DecomposeDisagreement(memorycmd::epistemicplan::DecomposeDisagreementArgs),
 }
 
 #[derive(Clone, Copy, clap::ValueEnum)]
