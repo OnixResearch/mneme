@@ -1,5 +1,6 @@
 //! Engine inspection commands: explanations, beliefs, conflicts, and lineage.
 
+pub(crate) mod epistemiccal;
 pub(crate) mod epistemicplan;
 pub(crate) mod epistemicregime;
 pub(crate) mod oracleexport;
@@ -63,13 +64,15 @@ pub(crate) fn run(command: crate::MemoryCmd) -> Result<std::process::ExitCode, c
         }
         crate::MemoryCmd::ExportOracleVerdicts(args) => oracleexport::run(args),
         crate::MemoryCmd::Recall(args) => run_recall(args),
+        crate::MemoryCmd::Lineage(args) => epistemiccal::run_lineage(args),
+        crate::MemoryCmd::Calibration(args) => epistemiccal::run_calibration(args),
+        crate::MemoryCmd::RegimeStatus(args) => epistemicregime::run_regime_status(args),
+        crate::MemoryCmd::CheckBounds(args) => epistemicregime::run_check_bounds(args),
         crate::MemoryCmd::PlanExperiments(args) => epistemicplan::run_plan_experiments(args),
+        crate::MemoryCmd::CausalAudit(args) => epistemicregime::run_causal_audit(args),
         crate::MemoryCmd::DecomposeDisagreement(args) => {
             epistemicplan::run_decompose_disagreement(args)
         }
-        crate::MemoryCmd::RegimeStatus(args) => epistemicregime::run_regime_status(args),
-        crate::MemoryCmd::CheckBounds(args) => epistemicregime::run_check_bounds(args),
-        crate::MemoryCmd::CausalAudit(args) => epistemicregime::run_causal_audit(args),
     }
 }
 

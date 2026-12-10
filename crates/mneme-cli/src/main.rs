@@ -250,6 +250,8 @@ pub(crate) enum AgentCmd {
         #[arg(long)]
         trace_redact_scopes: bool,
     },
+    /// Audit a derived claim candidate against Conservation of Epistemic Warrant (Wave 16 Cairn #8).
+    AuditWarrant(memorycmd::epistemiccal::AuditWarrantArgs),
 }
 
 #[derive(Subcommand)]
@@ -408,16 +410,20 @@ pub(crate) enum MemoryCmd {
     ExportOracleVerdicts(memorycmd::oracleexport::OracleExportArgs),
     /// Bounded recall with Wave 6 BM25F/bitemporal/query-budget options.
     Recall(memorycmd::RecallArgs),
-    /// Rank epistemic debt and crucial experiments by exact rational Value of Information (VOI).
-    PlanExperiments(memorycmd::epistemicplan::PlanExperimentsArgs),
-    /// Decompose belief disagreement between two pinned views/scopes/workspaces (Aumann).
-    DecomposeDisagreement(memorycmd::epistemicplan::DecomposeDisagreementArgs),
+    /// Read-set DAG lineage collapse, effective sample size (`N_eff`), and lineage-adjusted opinion (Wave 16 Cairn #1).
+    Lineage(memorycmd::epistemiccal::LineageArgs),
+    /// Per-producer proper-scoring calibration ledger and Subjective Logic trust discounting (Wave 16 Cairn #2).
+    Calibration(memorycmd::epistemiccal::CalibrationArgs),
     /// Evaluate validity envelopes against world state and optional O(Delta) transitions.
     RegimeStatus(memorycmd::epistemicregime::RegimeStatusArgs),
     /// Synthesize quantitative metric-bound and pairwise contradiction attacks.
     CheckBounds(memorycmd::epistemicregime::CheckBoundsArgs),
+    /// Rank epistemic debt and crucial experiments by exact rational Value of Information (VOI).
+    PlanExperiments(memorycmd::epistemicplan::PlanExperimentsArgs),
     /// Assess Pearl Rung 2-3 causal backdoor and d-separation identifiability.
     CausalAudit(memorycmd::epistemicregime::CausalAuditArgs),
+    /// Decompose belief disagreement between two pinned views/scopes/workspaces (Aumann).
+    DecomposeDisagreement(memorycmd::epistemicplan::DecomposeDisagreementArgs),
 }
 
 #[derive(Clone, Copy, clap::ValueEnum)]

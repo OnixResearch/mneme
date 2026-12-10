@@ -419,6 +419,8 @@ struct Support {
     support_limited: bool,
     /// No other selected candidate shares this candidate's ancestry.
     independent_support: bool,
+    /// Canonical epistemic posture for anti-laundering warrant conservation.
+    posture: mneme_memory::EpistemicPosture,
     citations: std::collections::BTreeSet<Citation>,
 }
 
@@ -470,7 +472,7 @@ fn group_evidence(
             for (identity, roots) in root_identities(pinned, &citation.roots) {
                 let group = group_for(&mut groups, identity);
                 group.roots.extend(roots);
-                support_for(group, index, candidate)
+                support_for(pinned, group, index, candidate)
                     .citations
                     .insert(citation.clone());
             }
@@ -500,6 +502,7 @@ fn group_for(groups: &mut Vec<RootGroup>, identity: RootIdentity) -> &mut RootGr
 
 /// The support entry of candidate `index` in `group`, created on first use.
 fn support_for<'g>(
+    pinned: &Pinned,
     group: &'g mut RootGroup,
     index: usize,
     candidate: &mneme_recall::Candidate,
@@ -509,6 +512,8 @@ fn support_for<'g>(
         .last()
         .is_none_or(|last| last.candidate != index)
     {
+        let posture =
+            resolve_support_posture(pinned, candidate.assertion, candidate.support_limited);
         group.supports.push(Support {
             candidate: index,
             claim: candidate.assertion,
@@ -517,6 +522,7 @@ fn support_for<'g>(
             excerpt_truncated: candidate.text_truncated,
             support_limited: candidate.support_limited,
             independent_support: candidate.independent_support,
+            posture,
             citations: std::collections::BTreeSet::new(),
         });
     }
@@ -650,15 +656,26 @@ fn support_json(support: &Support) -> serde_json::Value {
         .collect::<Vec<_>>();
     debug_assert_eq!(citations.len(), support.citations.len());
     debug_assert!(citations.iter().all(serde_json::Value::is_object));
-    serde_json::json!({
+    let mut value = serde_json::json!({
         "claim_id": support.claim.map(mneme_core::RecordId::to_hex),
         "kind": support.kind,
         "excerpt": support.excerpt,
         "excerpt_truncated": support.excerpt_truncated,
         "support_limited": support.support_limited,
         "independent_support": support.independent_support,
+        "epistemic_posture": posture_label(support.posture),
         "citations": citations,
-    })
+    });
+    if let (Some(note), Some(object)) = (
+        item_abstention_note(support.posture, support.support_limited),
+        value.as_object_mut(),
+    ) {
+        object.insert(
+            "abstention_note".to_owned(),
+            serde_json::Value::String(note.to_owned()),
+        );
+    }
+    value
 }
 
 /// Readable decisions about the recalled claims, in recall rank order. The
@@ -689,6 +706,7 @@ fn decision_section(
                 "outcome": decision.outcome,
                 "policy": decision.policy,
                 "rationale": decision.rationale,
+                "epistemic_posture": posture_label(mneme_memory::EpistemicPosture::Accepted),
             }));
         }
     }
@@ -732,6 +750,7 @@ fn conflict_section(
                     "claim_id": assertion.record.record_id.to_hex(),
                     "stance": assertion.stance.name(),
                     "lifecycle": assertion.lifecycle.symbol(),
+                    "epistemic_posture": posture_label(lifecycle_posture(assertion.lifecycle)),
                 })
             })
             .collect::<Vec<_>>();
@@ -741,6 +760,8 @@ fn conflict_section(
             "subject": group.subject.to_hex(),
             "predicate": group.predicate,
             "argumentation": group.argumentation.status.name(),
+            "epistemic_posture": posture_label(mneme_memory::EpistemicPosture::Disputed),
+            "abstention_note": "Active conflict: do not promote to accepted without resolving dispute.",
             "assertions": assertions,
         }));
     }
@@ -789,7 +810,8 @@ fn render(frame: &Frame<'_>, sections: &Sections) -> Result<String, mneme_api::A
 }
 
 fn packet(frame: &Frame<'_>, sections: &Sections, bytes: u64) -> serde_json::Value {
-    serde_json::json!({
+    let context_read_set = collect_context_read_set(sections);
+    let mut doc = serde_json::json!({
         "format": "mneme.context-packet",
         "version": 1,
         "request_id": frame.envelope.request_id,
@@ -811,12 +833,172 @@ fn packet(frame: &Frame<'_>, sections: &Sections, bytes: u64) -> serde_json::Val
             "may_install_rules": false,
             "may_execute_code": false,
         },
+        "context_read_set": context_read_set,
         "direction": sections.direction,
         "conflicts": sections.conflicts,
         "decisions": sections.decisions,
         "evidence": sections.evidence,
         "ledger": sections.ledger.to_json(frame.pinned),
-    })
+    });
+    if let (Some(note), Some(object)) = (packet_abstention_note(sections), doc.as_object_mut()) {
+        object.insert(
+            "abstention_note".to_owned(),
+            serde_json::Value::String(note.to_owned()),
+        );
+    }
+    doc
+}
+
+fn lifecycle_posture(lifecycle: mneme_core::Lifecycle) -> mneme_memory::EpistemicPosture {
+    match lifecycle {
+        mneme_core::Lifecycle::Accepted => mneme_memory::EpistemicPosture::Accepted,
+        mneme_core::Lifecycle::Disputed => mneme_memory::EpistemicPosture::Disputed,
+        mneme_core::Lifecycle::Proposed => mneme_memory::EpistemicPosture::UnverifiedProposal,
+        mneme_core::Lifecycle::Retracted | mneme_core::Lifecycle::Superseded => {
+            mneme_memory::EpistemicPosture::Unknown
+        }
+    }
+}
+
+fn resolve_support_posture(
+    pinned: &Pinned,
+    claim: Option<mneme_core::RecordId>,
+    support_limited: bool,
+) -> mneme_memory::EpistemicPosture {
+    if let Some(claim_id) = claim {
+        return pinned
+            .view
+            .assertion(claim_id)
+            .map_or(mneme_memory::EpistemicPosture::Unknown, |assertion| {
+                lifecycle_posture(assertion.lifecycle)
+            });
+    }
+    if support_limited {
+        mneme_memory::EpistemicPosture::Unknown
+    } else {
+        mneme_memory::EpistemicPosture::Accepted
+    }
+}
+
+const fn posture_label(posture: mneme_memory::EpistemicPosture) -> &'static str {
+    match posture {
+        mneme_memory::EpistemicPosture::Accepted => "accepted",
+        mneme_memory::EpistemicPosture::Disputed => "disputed",
+        mneme_memory::EpistemicPosture::UnverifiedProposal => "unverified_proposal",
+        mneme_memory::EpistemicPosture::RegimeDrifted => "regime_drifted",
+        mneme_memory::EpistemicPosture::Unknown => "unknown",
+    }
+}
+
+const fn item_abstention_note(
+    posture: mneme_memory::EpistemicPosture,
+    support_limited: bool,
+) -> Option<&'static str> {
+    match posture {
+        mneme_memory::EpistemicPosture::Disputed => {
+            Some("Disputed claim: hedge conclusion or abstain until dispute is resolved.")
+        }
+        mneme_memory::EpistemicPosture::UnverifiedProposal => Some(
+            "Unverified proposal: do not promote to accepted without independent verification.",
+        ),
+        mneme_memory::EpistemicPosture::RegimeDrifted => {
+            Some("Regime-drifted claim: re-verify under the current regime before relying on it.")
+        }
+        mneme_memory::EpistemicPosture::Unknown => {
+            Some("Unknown epistemic posture: abstain from treating as accepted fact.")
+        }
+        mneme_memory::EpistemicPosture::Accepted => {
+            if support_limited {
+                Some("Support ancestry is truncated: treat independent corroboration as uncertain.")
+            } else {
+                None
+            }
+        }
+    }
+}
+
+fn collect_context_read_set(sections: &Sections) -> Vec<String> {
+    let mut ids = std::collections::BTreeSet::new();
+    for item in &sections.direction {
+        insert_str_field(&mut ids, item, "record_id");
+        insert_str_field(&mut ids, item, "assertion_id");
+        insert_str_field(&mut ids, item, "claim_id");
+    }
+    for conflict in &sections.conflicts {
+        insert_str_field(&mut ids, conflict, "subject");
+        if let Some(assertions) = conflict
+            .get("assertions")
+            .and_then(serde_json::Value::as_array)
+        {
+            for assertion in assertions {
+                insert_str_field(&mut ids, assertion, "claim_id");
+            }
+        }
+    }
+    for decision in &sections.decisions {
+        insert_str_field(&mut ids, decision, "decision_id");
+        insert_str_field(&mut ids, decision, "target");
+    }
+    for group in &sections.evidence {
+        if let Some(supports) = group.get("supports").and_then(serde_json::Value::as_array) {
+            for support in supports {
+                insert_str_field(&mut ids, support, "claim_id");
+                if let Some(citations) = support
+                    .get("citations")
+                    .and_then(serde_json::Value::as_array)
+                {
+                    for citation in citations {
+                        insert_str_field(&mut ids, citation, "source_id");
+                        insert_str_field(&mut ids, citation, "evidence_id");
+                    }
+                }
+            }
+        }
+    }
+    ids.into_iter().collect()
+}
+
+fn insert_str_field(
+    ids: &mut std::collections::BTreeSet<String>,
+    object: &serde_json::Value,
+    field: &str,
+) {
+    if let Some(value) = object.get(field).and_then(serde_json::Value::as_str)
+        && !value.is_empty()
+    {
+        ids.insert(value.to_owned());
+    }
+}
+
+fn packet_abstention_note(sections: &Sections) -> Option<&'static str> {
+    if !sections.conflicts.is_empty() {
+        return Some(
+            "Compiled context includes active conflicts; abstain from unqualified accepted claims.",
+        );
+    }
+    let has_uncertain_support = sections.evidence.iter().any(|group| {
+        group
+            .get("supports")
+            .and_then(serde_json::Value::as_array)
+            .is_some_and(|supports| {
+                supports.iter().any(|support| {
+                    support
+                        .get("epistemic_posture")
+                        .and_then(serde_json::Value::as_str)
+                        != Some("accepted")
+                        || support
+                            .get("support_limited")
+                            .and_then(serde_json::Value::as_bool)
+                            .unwrap_or(false)
+                })
+            })
+    });
+    if has_uncertain_support {
+        return Some(
+            "Compiled context includes uncertain or unverified items; preserve epistemic hedging.",
+        );
+    }
+    None
 }
 
 fn byte_length(text: &str) -> Result<u64, mneme_api::ApiError> {
