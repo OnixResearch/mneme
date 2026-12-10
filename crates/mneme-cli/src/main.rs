@@ -236,6 +236,10 @@ pub(crate) enum AgentCmd {
         /// Operator-owned embedding worker profile, pinned until server restart.
         #[arg(long)]
         semantic_config: Option<std::path::PathBuf>,
+        /// Enable opt-in Code Mode progressive discovery (`mneme_search_tools` + `mneme_execute_tool`).
+        /// Also configurable via `MNEME_MCP_CODE_MODE=1`. Default is off.
+        #[arg(long)]
+        code_mode: bool,
     },
 }
 

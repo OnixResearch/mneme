@@ -7,6 +7,7 @@
 
 use std::io::{BufRead, Read, Write};
 
+mod codemode;
 mod context;
 mod domain;
 mod pinned;
@@ -20,6 +21,7 @@ struct Server<'a> {
     cache: &'a mneme_store::SharedRecordCache,
     semantic: Option<&'a mneme_recall::semantic::SemanticRequest>,
     diagnostics: &'a DiagnosticOutput,
+    discovery_mode: codemode::DiscoveryMode,
     /// The publication fence of the result being answered, held by the
     /// transport until its frame is written; a fence whose frame was
     /// abandoned is put back and held until the serve loop has ended.
@@ -93,7 +95,18 @@ pub(crate) fn run(command: crate::AgentCmd) -> Result<std::process::ExitCode, cr
             execute(&session, input.as_deref(), semantic.as_ref())
         }
         crate::AgentCmd::Capabilities { session, .. } => capabilities(&session, semantic.as_ref()),
-        crate::AgentCmd::Mcp { session, .. } => mcp(&session, semantic.as_ref()),
+        crate::AgentCmd::Mcp {
+            session, code_mode, ..
+        } => {
+            let cli_mode = if code_mode {
+                codemode::DiscoveryMode::CodeMode
+            } else {
+                codemode::DiscoveryMode::FullCatalog
+            };
+            let discovery_mode =
+                codemode::resolve_mode(cli_mode, std::env::var_os(codemode::ENV_VAR))?;
+            mcp(&session, semantic.as_ref(), discovery_mode)
+        }
     }
 }
 
@@ -175,6 +188,7 @@ fn configured_service(
 fn mcp(
     session: &std::path::Path,
     semantic: Option<&mneme_recall::semantic::SemanticRequest>,
+    discovery_mode: codemode::DiscoveryMode,
 ) -> Result<std::process::ExitCode, crate::CliError> {
     // The session must load once before serving, so a broken configuration is
     // an error at startup rather than a stream of failed calls.
@@ -191,6 +205,7 @@ fn mcp(
         cache: &cache,
         semantic,
         diagnostics: &diagnostics,
+        discovery_mode,
         fence: std::cell::RefCell::new(None),
     });
     diagnostics.finish(outcome)
@@ -627,7 +642,13 @@ impl Server<'_> {
                 "serverInfo": { "name": "mneme", "version": env!("CARGO_PKG_VERSION") }
             })),
             "ping" => Ok(serde_json::json!({})),
-            "tools/list" => Ok(serde_json::json!({ "tools": tools() })),
+            "tools/list" => {
+                let advertised = match self.discovery_mode {
+                    codemode::DiscoveryMode::FullCatalog => tools(),
+                    codemode::DiscoveryMode::CodeMode => codemode::tools(),
+                };
+                Ok(serde_json::json!({ "tools": advertised }))
+            }
             "tools/call" => self.call_tool(repl_registry, raw, envelope),
             "shutdown" => Ok(serde_json::Value::Null),
             _ => Err((METHOD_NOT_FOUND, "method not found")),
@@ -679,6 +700,20 @@ impl Server<'_> {
             name,
             id: &envelope.id,
         };
+        match self.discovery_mode {
+            codemode::DiscoveryMode::CodeMode => codemode::call(self, repl_registry, tool, params),
+            codemode::DiscoveryMode::FullCatalog => {
+                self.call_registered_tool(repl_registry, tool, params)
+            }
+        }
+    }
+
+    fn call_registered_tool(
+        &self,
+        repl_registry: &mut repl::Registry,
+        tool: ToolCall<'_>,
+        params: &serde_json::Map<String, serde_json::Value>,
+    ) -> Result<serde_json::Value, (i64, &'static str)> {
         match self.special_tool(repl_registry, tool, params) {
             Some(result) => result,
             None => self.builtin_tool(tool, params.get("arguments")),
