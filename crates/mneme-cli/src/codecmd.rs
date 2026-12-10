@@ -8,6 +8,7 @@ pub(crate) mod git;
 mod index;
 mod ingest;
 pub(crate) mod oracle;
+pub(crate) mod oracle_platonic;
 mod payloads;
 mod state;
 pub(crate) mod treesitter;
@@ -284,7 +285,6 @@ pub(super) struct OracleRequest {
     pub(super) actor: String,
     pub(super) idempotency_key: Option<String>,
 }
-
 
 /// A raw `<class>:<local>` scope string that has not been parsed yet.
 #[derive(Clone, Copy)]
