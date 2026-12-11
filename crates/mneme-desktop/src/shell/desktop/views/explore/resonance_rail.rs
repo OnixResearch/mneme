@@ -104,6 +104,9 @@ fn query_bar<'a>(view: &'a ResonanceView) -> iced::Element<'a, ExploreEvent> {
 
 fn vault_atlas_strip<'a>(view: &'a ResonanceView) -> iced::Element<'a, ExploreEvent> {
     if view.vaults.is_empty() {
+        if view.is_loading {
+            return iced::widget::space().height(0).into();
+        }
         return iced::widget::text("No peer vaults configured in Vault Atlas.")
             .size(design::TEXT_XS)
             .style(design::faint_text)
@@ -179,7 +182,7 @@ fn vault_chip<'a>(
 }
 
 fn resonance_card<'a>(item: &'a ResonanceMatch) -> iced::Element<'a, ExploreEvent> {
-    let top_row = iced::widget::row![
+    let badges = iced::widget::row![
         pill_themed(item.vault.as_str(), BadgeTone::Accent),
         pill_themed(
             format!("{} · {}", item.kind.label(), item.scope),
@@ -189,7 +192,13 @@ fn resonance_card<'a>(item: &'a ResonanceMatch) -> iced::Element<'a, ExploreEven
             format!("{}%", item.score_percent),
             score_tone(item.score_percent),
         ),
-        iced::widget::space().width(iced::Length::Fill),
+    ]
+    .spacing(design::SPACE_XS)
+    .align_y(iced::Alignment::Center)
+    .wrap();
+
+    let top_row = iced::widget::row![
+        iced::widget::container(badges).width(iced::Length::Fill),
         iced::widget::button(iced::widget::text("Jump →").size(design::TEXT_XS))
             .padding([3, 8])
             .style(design::secondary_button)

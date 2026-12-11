@@ -500,6 +500,10 @@ enum Message {
     AcceptProposal,
     RejectProposal,
     Explore(views::explore::dto::ExploreEvent),
+    ExploreLoaded {
+        generation: u64,
+        payload: Delivery<explore::ExplorePayload>,
+    },
     ToggleVaultSwitcher,
     SwitchVault {
         root: std::path::PathBuf,

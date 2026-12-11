@@ -41,20 +41,16 @@ pub(super) fn header_bar(
     state: &State,
     layout: mneme_desktop::design::ShellLayout,
 ) -> iced::Element<'_, Message> {
-    // The vault is named by its folder, then by its scope.
-    let place = state.folder_name.clone().or_else(|| {
-        state
-            .vault
-            .as_ref()
-            .and_then(|vault| vault.root().file_name())
-            .map(|name| name.to_string_lossy().into_owned())
-    });
+    // The vault is named by its Vault Atlas alias, folder, or directory name, then by its scope.
     let scope = state
         .vault
         .as_ref()
-        .map(|vault| match place.as_deref() {
-            Some(place) => format!("{place} · {}", vault.scope()),
-            None => vault.scope().to_string(),
+        .map(|vault| {
+            format!(
+                "{} · {}",
+                crate::shell::desktop::explore::vault_display_name(state),
+                vault.scope()
+            )
         })
         .unwrap_or_default();
     let theme_label = if state.dark {
@@ -201,6 +197,9 @@ pub(super) fn main_pane(
     }
     if state.context_tab == ContextTab::Engine {
         return engine::memory_pane(state);
+    }
+    if state.context_tab == ContextTab::Explore {
+        return crate::shell::desktop::explore::view(state);
     }
     note_pane(state, layout)
 }

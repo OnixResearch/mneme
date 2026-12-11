@@ -16,7 +16,7 @@ pub(in crate::shell::desktop) fn context_pane(
         ContextTab::Comments => comments::section(state),
         ContextTab::Media => media::section(state),
         ContextTab::Direction => super::direction::view(state),
-        ContextTab::Explore => crate::shell::desktop::explore::view(state),
+        ContextTab::Explore => explore_hint(state),
     };
     iced::widget::container(
         iced::widget::column![
@@ -427,6 +427,69 @@ pub(super) fn memory_hint(state: &State) -> iced::Element<'_, Message> {
         ))
         .size(mneme_desktop::design::TEXT_XS)
         .style(mneme_desktop::design::faint_text),
+    ]
+    .spacing(mneme_desktop::design::SPACE_SM)
+    .into()
+}
+
+pub(super) fn explore_hint(state: &State) -> iced::Element<'_, Message> {
+    use super::explore::dto::{ExploreEvent, ExploreTab};
+
+    let vm = &state.explore.vm;
+    let active_vault = crate::shell::desktop::explore::vault_display_name(state);
+    let active_scope = state
+        .vault
+        .as_ref()
+        .map(|vault| vault.scope().to_string())
+        .unwrap_or_default();
+
+    let mut lenses = iced::widget::column![].spacing(4);
+    for tab in ExploreTab::ALL {
+        let selected = if vm.active_tab == tab {
+            mneme_desktop::design::Selected::Yes
+        } else {
+            mneme_desktop::design::Selected::No
+        };
+        let marker = if vm.active_tab == tab { "▸ " } else { "" };
+        lenses = lenses.push(
+            iced::widget::button(
+                iced::widget::text(format!("{marker}[{}] {}", tab.shortcut(), tab.label()))
+                    .size(mneme_desktop::design::TEXT_SM),
+            )
+            .width(iced::Length::Fill)
+            .padding([5, 10])
+            .style(mneme_desktop::design::selectable(selected))
+            .on_press(Message::Explore(ExploreEvent::SelectTab(tab))),
+        );
+    }
+
+    iced::widget::column![
+        iced::widget::text("Explore workspace")
+            .size(mneme_desktop::design::TEXT_MD)
+            .font(bold_font()),
+        iced::widget::text(
+            "Cross-Vault Resonance, Epistemic Frontier, Living Atlas, Belief Weather, and Memex Trail open at full width in the center pane."
+        )
+        .size(mneme_desktop::design::TEXT_SM)
+        .style(mneme_desktop::design::muted_text),
+        iced::widget::text(format!(
+            "{active_vault} · {active_scope} · {} resonance · {} frontier · {} trail hops",
+            vm.resonance.matches.len(),
+            vm.frontier.tensions.len()
+                + vm.frontier.sparks.len()
+                + vm.frontier.unbound_gold.len(),
+            vm.trail.hops.len(),
+        ))
+        .size(mneme_desktop::design::TEXT_XS)
+        .style(mneme_desktop::design::faint_text),
+        lenses,
+        iced::widget::button(
+            iced::widget::text("Back to note").size(mneme_desktop::design::TEXT_SM),
+        )
+        .width(iced::Length::Fill)
+        .padding([5, 10])
+        .style(mneme_desktop::design::secondary_button)
+        .on_press(Message::SetContextTab(ContextTab::Links)),
     ]
     .spacing(mneme_desktop::design::SPACE_SM)
     .into()

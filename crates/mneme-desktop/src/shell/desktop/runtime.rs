@@ -315,6 +315,16 @@ pub(super) fn update_loaded(state: &mut State, message: &Message) -> Option<iced
         }
         return Some(iced::Task::none());
     }
+    if let Message::ExploreLoaded {
+        generation,
+        payload,
+    } = message
+    {
+        if let Some(payload) = payload.take() {
+            explore::apply_payload(state, *generation, payload);
+        }
+        return Some(iced::Task::none());
+    }
     None
 }
 
@@ -332,9 +342,14 @@ pub(super) fn note_delivery(
     result: &Delivery<NoteLoadResult>,
     announcement: &NoteAnnouncement,
 ) -> iced::Task<Message> {
-    result.take().map_or_else(iced::Task::none, |result| {
+    let task = result.take().map_or_else(iced::Task::none, |result| {
         apply_note_load(state, result, announcement)
-    })
+    });
+    if state.context_tab == ContextTab::Explore {
+        iced::Task::batch([task, explore::on_note_or_boot_ready(state)])
+    } else {
+        task
+    }
 }
 
 pub(super) fn update_finished(state: &mut State, message: &Message) -> Option<iced::Task<Message>> {
@@ -373,6 +388,7 @@ pub(super) fn update_other(state: &mut State, message: Message) -> iced::Task<Me
         | Message::Booted { .. }
         | Message::NoteLoaded { .. }
         | Message::PanelsLoaded { .. }
+        | Message::ExploreLoaded { .. }
         | Message::ReadFinished { .. }
         | Message::CommandFinished { .. }
         | Message::ExportFinished { .. }
@@ -587,7 +603,7 @@ pub(super) fn handle_context_tab(state: &mut State, tab: ContextTab) -> iced::Ta
         return reads::begin_media(state);
     }
     if tab == ContextTab::Explore {
-        explore::ensure_loaded(state);
+        return explore::ensure_loaded(state);
     }
     if tab == ContextTab::History
         && state.history_pages.is_empty()

@@ -338,8 +338,15 @@ pub(super) fn handle_escape(state: &mut State) -> Option<iced::Task<Message>> {
     escape_navigation(state)
 }
 
-/// Close a form, plugin panel, picker or clip form first.
+/// Close a form, plugin panel, picker, vault switcher, glass modal or clip form first.
 pub(super) fn escape_overlays(state: &mut State) -> Option<iced::Task<Message>> {
+    if state.explore.switcher_open {
+        state.explore.switcher_open = false;
+        return Some(iced::Task::none());
+    }
+    if state.explore.vm.glass.take().is_some() {
+        return Some(iced::Task::none());
+    }
     if state.export_form.take().is_some() {
         return Some(iced::Task::none());
     }

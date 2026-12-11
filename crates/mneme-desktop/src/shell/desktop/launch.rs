@@ -457,6 +457,9 @@ pub(super) fn apply_boot(
     }
     let headline = empty_headline(&result.root, result.was_missing);
     apply_empty_boot(state, headline, messages);
+    if state.context_tab == super::ContextTab::Explore {
+        return iced::Task::batch([inbox, super::explore::on_note_or_boot_ready(state)]);
+    }
     inbox
 }
 

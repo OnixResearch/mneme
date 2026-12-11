@@ -61,9 +61,18 @@ pub fn explore_pane<'a>(model: &'a ExploreViewModel) -> iced::Element<'a, Explor
 
     content = content
         .push(
-            iced::widget::scrollable(body)
-                .style(design::scrollable_style)
-                .height(iced::Length::Fill),
+            iced::widget::scrollable(
+                iced::widget::container(body)
+                    .width(iced::Length::Fill)
+                    .padding(iced::Padding {
+                        top: 0.0,
+                        right: 14.0,
+                        bottom: 0.0,
+                        left: 0.0,
+                    }),
+            )
+            .style(design::scrollable_style)
+            .height(iced::Length::Fill),
         )
         .push(keyboard_hints(model.active_tab));
 
