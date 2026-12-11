@@ -70,9 +70,17 @@ pub(super) fn header_bar(
         iced::widget::text("Mneme")
             .size(mneme_desktop::design::TEXT_LG)
             .font(bold_font()),
-        iced::widget::text(scope)
-            .size(mneme_desktop::design::TEXT_SM)
-            .style(mneme_desktop::design::muted_text),
+        iced::widget::button(
+            iced::widget::text(if scope.is_empty() {
+                "Vaults ▾".to_owned()
+            } else {
+                format!("{scope} ▾")
+            })
+            .size(mneme_desktop::design::TEXT_SM),
+        )
+        .padding([4, 9])
+        .style(mneme_desktop::design::secondary_button)
+        .on_press(Message::ToggleVaultSwitcher),
         iced::widget::text(footer(state))
             .size(mneme_desktop::design::TEXT_SM)
             .width(iced::Length::Fill)

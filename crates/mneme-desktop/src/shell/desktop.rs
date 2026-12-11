@@ -500,6 +500,12 @@ enum Message {
     AcceptProposal,
     RejectProposal,
     Explore(views::explore::dto::ExploreEvent),
+    ToggleVaultSwitcher,
+    SwitchVault {
+        root: std::path::PathBuf,
+        scope: mneme_core::ScopeId,
+        document: Option<mneme_core::RecordId>,
+    },
 }
 
 /// A change of the interface zoom.
@@ -560,11 +566,15 @@ fn dialog_stack<'a>(
     state: &'a State,
     shell: iced::Element<'a, Message>,
 ) -> iced::Element<'a, Message> {
-    match (navigation::picker_view(state), views::export_dialog(state)) {
+    let base: iced::Element<'a, Message> = match (navigation::picker_view(state), views::export_dialog(state)) {
         (Some(picker), Some(export)) => iced::widget::stack![shell, picker, export].into(),
         (Some(picker), None) => iced::widget::stack![shell, picker].into(),
         (None, Some(export)) => iced::widget::stack![shell, export].into(),
         (None, None) => shell,
+    };
+    match explore::vault_switcher_overlay(state) {
+        Some(switcher) => iced::widget::stack![base, switcher].into(),
+        None => base,
     }
 }
 

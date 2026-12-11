@@ -151,13 +151,16 @@ impl Arguments {
     }
 
     fn finish(self) -> Result<Startup, String> {
-        let scope = super::parse_scope(self.scope.as_deref().unwrap_or("user:default"))?;
         let document = self
             .document
             .as_deref()
             .map(super::parse_document)
             .transpose()?;
         let (workspace, choice) = workspace_choice(self.workspace);
+        let scope = match self.scope.as_deref() {
+            Some(explicit) => super::parse_scope(explicit)?,
+            None => detect_default_scope(&workspace, self.is_folder)?,
+        };
         let config = Config {
             workspace,
             scope,
@@ -171,6 +174,91 @@ impl Arguments {
             Ok(startup_from(self.is_render_shell, config, choice))
         }
     }
+}
+
+/// Inspect committed scopes in `workspace` strictly read-only, returning
+/// `(scope, document_count)` pairs sorted by document count descending then
+/// scope string ascending.
+pub(super) fn list_workspace_scopes(
+    workspace: &std::path::Path,
+) -> Vec<(mneme_core::ScopeId, u32)> {
+    if !workspace.join(mneme_store::LEDGER_FILE).exists() {
+        return Vec::new();
+    }
+    let config = mneme_store::WorkspaceConfig::new(
+        Box::new(mneme_store::FixedClock::new(
+            mneme_core::Timestamp::from_nanos(0),
+        )),
+        Box::new(mneme_store::NoFaults),
+    );
+    let Ok(ws) = mneme_store::Workspace::open_read_only(workspace, config) else {
+        return Vec::new();
+    };
+    let mut doc_counts: std::collections::BTreeMap<mneme_core::ScopeId, u32> =
+        std::collections::BTreeMap::new();
+    let mut query = mneme_store::DocumentQuery {
+        scope: None,
+        path: None,
+        after: None,
+        limit: Some(mneme_store::MAX_METADATA_PAGE_SIZE),
+    };
+    for _ in 0..32 {
+        let Ok(page) = ws.query_documents(&query) else {
+            break;
+        };
+        for item in page.items {
+            let entry = doc_counts.entry(item.scope).or_insert(0);
+            *entry = entry.saturating_add(1);
+        }
+        if !page.has_more {
+            break;
+        }
+        query.after = page.next_after;
+    }
+    if doc_counts.is_empty() {
+        let ent_query = mneme_store::EntityQuery {
+            scope: None,
+            entity_type: None,
+            external_id: None,
+            after: None,
+            limit: Some(mneme_store::MAX_METADATA_PAGE_SIZE),
+        };
+        if let Ok(page) = ws.query_entities(&ent_query) {
+            for item in page.items {
+                doc_counts.entry(item.scope).or_insert(0);
+            }
+        }
+    }
+    let mut out: Vec<(mneme_core::ScopeId, u32)> = doc_counts.into_iter().collect();
+    out.sort_by(|(a_scope, a_cnt), (b_scope, b_cnt)| {
+        b_cnt
+            .cmp(a_cnt)
+            .then_with(|| a_scope.to_string().cmp(&b_scope.to_string()))
+    });
+    out
+}
+
+/// When `--scope` is omitted, prefer `user:default` if it has documents;
+/// otherwise auto-select the most populated committed scope in `workspace`.
+pub(super) fn detect_default_scope(
+    workspace: &std::path::Path,
+    is_folder: bool,
+) -> Result<mneme_core::ScopeId, String> {
+    let default_scope = super::parse_scope("user:default")?;
+    if is_folder {
+        return Ok(default_scope);
+    }
+    let scopes = list_workspace_scopes(workspace);
+    if scopes
+        .iter()
+        .any(|(scope, count)| *scope == default_scope && *count > 0)
+    {
+        return Ok(default_scope);
+    }
+    if let Some((best, _)) = scopes.into_iter().next() {
+        return Ok(best);
+    }
+    Ok(default_scope)
 }
 
 /// Resolve an explicit workspace path, or the default path for a fresh start.

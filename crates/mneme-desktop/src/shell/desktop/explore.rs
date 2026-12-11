@@ -13,14 +13,208 @@ use views::explore::dto::{
     VaultStatus as UiVaultStatus, WeatherMapView, WeatherRevisionCell,
 };
 
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(super) struct VaultChoice {
+    pub(super) vault_name: String,
+    pub(super) role: String,
+    pub(super) root: std::path::PathBuf,
+    pub(super) scope: mneme_core::ScopeId,
+    pub(super) document_count: u32,
+}
+
 #[derive(Default)]
 pub(super) struct Panel {
     pub(super) vm: ExploreViewModel,
     initialized: bool,
+    pub(super) switcher_open: bool,
+    pub(super) vault_choices: Vec<VaultChoice>,
 }
 
 pub(super) fn view(state: &State) -> iced::Element<'_, Message> {
     views::explore::explore_pane(&state.explore.vm).map(Message::Explore)
+}
+
+pub(super) fn toggle_switcher(state: &mut State) {
+    state.explore.switcher_open = !state.explore.switcher_open;
+    if state.explore.switcher_open {
+        state.explore.vault_choices = discover_vault_choices(state);
+    }
+}
+
+pub(super) fn switch_vault(
+    state: &mut State,
+    root: std::path::PathBuf,
+    scope: mneme_core::ScopeId,
+    document: Option<mneme_core::RecordId>,
+) -> iced::Task<Message> {
+    let settings = state.settings_dir.clone();
+    let config = launch::Config {
+        workspace: root,
+        scope,
+        document,
+        is_folder: false,
+        settings,
+    };
+    let result = launch::boot(config, launch::WorkspaceChoice::ExplicitPath);
+    onboarding::reset_vault_state(state);
+    launch::apply_boot(state, result)
+}
+
+fn discover_vault_choices(state: &State) -> Vec<VaultChoice> {
+    let mut choices = Vec::new();
+    let mut seen: std::collections::BTreeSet<(std::path::PathBuf, String)> =
+        std::collections::BTreeSet::new();
+
+    // Include every scope in the currently open vault first.
+    if let Some(vault) = state.vault.as_ref() {
+        let root = vault.root().to_path_buf();
+        let name = vault_name(state);
+        let scopes = launch::list_workspace_scopes(&root);
+        if scopes.is_empty() {
+            let scope = vault.scope().clone();
+            if seen.insert((root.clone(), scope.to_string())) {
+                choices.push(VaultChoice {
+                    vault_name: name,
+                    role: "current".to_owned(),
+                    root,
+                    scope,
+                    document_count: 0,
+                });
+            }
+        } else {
+            for (scope, count) in scopes {
+                if seen.insert((root.clone(), scope.to_string())) {
+                    choices.push(VaultChoice {
+                        vault_name: name.clone(),
+                        role: "current".to_owned(),
+                        root: root.clone(),
+                        scope,
+                        document_count: count,
+                    });
+                }
+            }
+        }
+    }
+
+    // Include every available vault and scope listed in ~/.config/mneme/vaults.json.
+    let atlas = load_default_atlas();
+    for entry in atlas.vaults {
+        let role = entry.role.unwrap_or_else(|| "atlas".to_owned());
+        let scopes = launch::list_workspace_scopes(&entry.path);
+        for (scope, count) in scopes {
+            if seen.insert((entry.path.clone(), scope.to_string())) {
+                choices.push(VaultChoice {
+                    vault_name: entry.name.clone(),
+                    role: role.clone(),
+                    root: entry.path.clone(),
+                    scope,
+                    document_count: count,
+                });
+            }
+        }
+    }
+    choices
+}
+
+pub(super) fn vault_switcher_overlay(state: &State) -> Option<iced::Element<'_, Message>> {
+    if !state.explore.switcher_open {
+        return None;
+    }
+    let active_root = state.vault.as_ref().map(|v| v.root().to_path_buf());
+    let active_scope = state.vault.as_ref().map(|v| v.scope().clone());
+
+    let mut list = iced::widget::column![].spacing(mneme_desktop::design::SPACE_XS);
+    if state.explore.vault_choices.is_empty() {
+        list = list.push(
+            iced::widget::text("No vaults configured in ~/.config/mneme/vaults.json")
+                .size(mneme_desktop::design::TEXT_SM)
+                .style(mneme_desktop::design::muted_text),
+        );
+    } else {
+        for choice in &state.explore.vault_choices {
+            let is_active = active_root.as_deref() == Some(choice.root.as_path())
+                && active_scope.as_ref() == Some(&choice.scope);
+            let mut row = iced::widget::row![
+                iced::widget::text(format!("{} · {}", choice.vault_name, choice.scope))
+                    .size(mneme_desktop::design::TEXT_SM)
+                    .width(iced::Length::Fill),
+                iced_widgets::badge::pill_themed(
+                    format!("{} docs", choice.document_count),
+                    if choice.document_count > 0 {
+                        iced_widgets::badge::BadgeTone::Accent
+                    } else {
+                        iced_widgets::badge::BadgeTone::Neutral
+                    },
+                ),
+            ]
+            .spacing(mneme_desktop::design::SPACE_XS)
+            .align_y(iced::Alignment::Center);
+            if is_active {
+                row = row.push(iced_widgets::badge::pill_themed(
+                    "active",
+                    iced_widgets::badge::BadgeTone::Positive,
+                ));
+            }
+            let btn = iced::widget::button(row)
+                .width(iced::Length::Fill)
+                .padding([6, 10])
+                .style(if is_active {
+                    mneme_desktop::design::primary_button
+                } else {
+                    mneme_desktop::design::secondary_button
+                })
+                .on_press(Message::SwitchVault {
+                    root: choice.root.clone(),
+                    scope: choice.scope.clone(),
+                    document: None,
+                });
+            list = list.push(btn);
+        }
+    }
+
+    let header = iced::widget::row![
+        iced::widget::text("Switch Vault & Scope")
+            .size(mneme_desktop::design::TEXT_MD)
+            .font(views::bold_font())
+            .width(iced::Length::Fill),
+        iced::widget::button(iced::widget::text("Close").size(mneme_desktop::design::TEXT_XS))
+            .padding([3, 8])
+            .style(mneme_desktop::design::secondary_button)
+            .on_press(Message::ToggleVaultSwitcher),
+    ]
+    .align_y(iced::Alignment::Center);
+
+    let card = iced::widget::container(
+        iced::widget::column![
+            header,
+            iced::widget::text(
+                "Loaded from ~/.config/mneme/vaults.json and active workspace scopes."
+            )
+            .size(mneme_desktop::design::TEXT_XS)
+            .style(mneme_desktop::design::muted_text),
+            iced::widget::scrollable(list)
+                .style(mneme_desktop::design::scrollable_style)
+                .height(iced::Length::Shrink),
+        ]
+        .spacing(mneme_desktop::design::SPACE_SM)
+        .padding(mneme_desktop::design::SPACE_MD),
+    )
+    .width(iced::Length::Fixed(520.0))
+    .max_height(420.0)
+    .style(mneme_desktop::design::card);
+
+    Some(
+        iced::widget::container(card)
+            .width(iced::Length::Fill)
+            .height(iced::Length::Fill)
+            .padding(iced::Padding {
+                top: 52.0,
+                right: 16.0,
+                bottom: 16.0,
+                left: 16.0,
+            })
+            .into(),
+    )
 }
 
 pub(super) fn ensure_loaded(state: &mut State) {
@@ -67,6 +261,25 @@ pub(super) fn update(state: &mut State, event: ExploreEvent) -> iced::Task<Messa
                 && state.notes.iter().any(|note| note.document == id)
             {
                 return super::open_note(state, id);
+            }
+            if let Some(peer) = load_default_atlas()
+                .vaults
+                .into_iter()
+                .find(|entry| entry.name == vault)
+            {
+                let target_scope = state
+                    .explore
+                    .vm
+                    .resonance
+                    .matches
+                    .iter()
+                    .find(|m| m.vault == vault && m.record_id == record_id)
+                    .and_then(|m| super::parse_scope(&m.scope).ok())
+                    .or_else(|| launch::detect_default_scope(&peer.path, false).ok());
+                if let Some(scope) = target_scope {
+                    let doc = mneme_core::RecordId::from_hex(&record_id).ok();
+                    return switch_vault(state, peer.path, scope, doc);
+                }
             }
             state.explore.vm.status_banner = Some(format!(
                 "Added peer resonance [{vault}] {path} to Memex trail"
@@ -668,5 +881,37 @@ fn crystallize_current_trail(state: &mut State) {
         Err(error) => {
             state.explore.vm.trail.status_note = Some(error.to_string());
         }
+    }
+}
+
+#[cfg(test)]
+mod switcher_tests {
+    use super::*;
+
+    #[test]
+    fn detect_default_scope_picks_populated_scope_when_user_default_is_empty() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let rsi = super::super::parse_scope("project:rsi-lab").expect("scope");
+        let vault =
+            mneme_desktop::notes::Vault::ensure(dir.path(), "tester", rsi.clone()).expect("vault");
+        vault
+            .create_note("Hello RSI", mneme_notes::Format::AsciiDoc)
+            .expect("save");
+        let detected = launch::detect_default_scope(dir.path(), false).expect("detect");
+        assert_eq!(detected, rsi);
+    }
+
+    #[test]
+    fn detect_default_scope_keeps_user_default_when_populated() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let default_scope = super::super::parse_scope("user:default").expect("scope");
+        let vault =
+            mneme_desktop::notes::Vault::ensure(dir.path(), "tester", default_scope.clone())
+                .expect("vault");
+        vault
+            .create_note("Hello Default", mneme_notes::Format::AsciiDoc)
+            .expect("save");
+        let detected = launch::detect_default_scope(dir.path(), false).expect("detect");
+        assert_eq!(detected, default_scope);
     }
 }

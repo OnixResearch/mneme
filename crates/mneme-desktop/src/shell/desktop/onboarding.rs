@@ -432,7 +432,7 @@ fn refuse_default(state: &mut State) -> iced::Task<Message> {
 
 /// Re-create every vault-scoped field. Only the window and process-wide
 /// configuration carry across, not tabs, drafts, job IDs, or cache contents.
-fn reset_vault_state(state: &mut State) {
+pub(super) fn reset_vault_state(state: &mut State) {
     let mut next = State {
         dark: state.dark,
         zoom: state.zoom,

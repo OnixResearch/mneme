@@ -357,6 +357,15 @@ pub(super) fn update_other(state: &mut State, message: Message) -> iced::Task<Me
     match message {
         Message::Direction(action) => direction::update(state, action),
         Message::Explore(event) => explore::update(state, event),
+        Message::ToggleVaultSwitcher => {
+            explore::toggle_switcher(state);
+            iced::Task::none()
+        }
+        Message::SwitchVault {
+            root,
+            scope,
+            document,
+        } => explore::switch_vault(state, root, scope, document),
         Message::Epistemics(action) => views::epistemics::update(state, action),
         Message::P2pSync(action) => views::sync::update(state, action),
         Message::FolderOpen(_)
