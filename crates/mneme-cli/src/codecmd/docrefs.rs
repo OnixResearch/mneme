@@ -641,4 +641,3 @@ fn is_code_symbol_token(token: &str) -> bool {
         || token.contains("::")
         || treesitter::LanguageKind::is_doc_symbol_token(token)
 }
-

@@ -1,7 +1,9 @@
 //! Repository indexing orchestration, incremental diff planning, and tombstone retention.
 
 use super::docrefs::{DocScopeFilter, link_document_symbol_refs, parse_doc_scope_filters};
-use super::emit::{apply_scip_overlay, emit_parsed_file, reconcile_relation_drafts, tombstone_stale_relations};
+use super::emit::{
+    apply_scip_overlay, emit_parsed_file, reconcile_relation_drafts, tombstone_stale_relations,
+};
 use super::payloads::{build_repo_payload, indexed_symbol_from_envelope, symbol_record_id};
 use super::state::{ExistingRepoState, collect_existing_state_indexed};
 use super::{CommitMode, IndexMode, IndexRequest, git, oracle, treesitter};
@@ -431,7 +433,8 @@ pub(super) struct IndexAccum {
     pub(super) drafts: Vec<mneme_store::RecordDraft>,
     pub(super) source_blobs: Vec<mneme_store::SourceBlobDraft>,
     pub(super) staged_digests: std::collections::BTreeSet<mneme_core::ContentDigest>,
-    pub(super) desired_relations: std::collections::BTreeMap<mneme_core::RecordId, mneme_core::Payload>,
+    pub(super) desired_relations:
+        std::collections::BTreeMap<mneme_core::RecordId, mneme_core::Payload>,
     pub(super) replaced_file_origins: std::collections::BTreeSet<String>,
     pub(super) tombstones: std::collections::BTreeMap<
         mneme_core::RecordId,
@@ -617,7 +620,6 @@ fn tracked_file_count(inputs: &IndexInputs) -> Result<usize, crate::CliError> {
         .map_err(crate::CliError::Message)?;
     Ok(tracked.len())
 }
-
 
 fn build_repo_update(
     plan: &IndexPlan<'_>,

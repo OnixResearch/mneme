@@ -8,7 +8,7 @@
     # Public engine source is fetched during flake evaluation and content-pinned
     # by flake.lock. Cargo uses the same immutable Git revision.
     mnemeCore = {
-      url = "git+https://github.com/OnixResearch/mneme-core.git?rev=5f1b20b1a5f849184ed4da90f220c916df672bab";
+      url = "git+https://github.com/OnixResearch/mneme-core.git?rev=cf19c9034ed73dd5f23c5b9aa15147ba17fba67a";
       flake = false;
     };
     crane.url = "github:ipetkov/crane";
@@ -587,6 +587,10 @@
                 ++ nativeUiLibraries
                 ++ nativeAudioLibraries;
                 MNEME_SCRYER_PROLOG = "${pkgs.scryer-prolog}/bin/scryer-prolog";
+                # reqwest's platform verifier refuses to build a client without a
+                # CA root store, even for the loopback S3 test endpoints, and the
+                # build sandbox has no /etc/ssl.
+                SSL_CERT_FILE = "${pkgs.cacert}/etc/ssl/certs/ca-bundle.crt";
                 # A one-shot sandbox build gains nothing from incremental
                 # caches, and line tables keep panic locations: together they
                 # cut the build's disk use several-fold.

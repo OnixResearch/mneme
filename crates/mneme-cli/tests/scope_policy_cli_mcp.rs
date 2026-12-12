@@ -555,13 +555,13 @@ const data = req.input.map((text, index) => {
 process.stdout.write(JSON.stringify({ model: req.model, data }));
 "#,
     )?;
-    let node_bin = std::process::Command::new("which")
-        .arg("node")
-        .output()
-        .ok()
-        .filter(|out| out.status.success())
-        .and_then(|out| String::from_utf8(out.stdout).ok())
-        .map(|s| s.trim().to_owned())
+    let node_bin = std::env::var_os("PATH")
+        .and_then(|paths| {
+            std::env::split_paths(&paths)
+                .map(|dir| dir.join("node"))
+                .find(|candidate| candidate.is_file())
+        })
+        .and_then(|path| path.to_str().map(str::to_owned))
         .ok_or_else(|| fail("node binary not found in PATH"))?;
     let semantic_config = temp.path().join("semantic-config.json");
     std::fs::write(

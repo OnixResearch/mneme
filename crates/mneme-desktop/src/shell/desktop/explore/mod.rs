@@ -726,7 +726,8 @@ fn refresh_frontier(state: &mut State) -> iced::Task<Message> {
     state.explore.vm.frontier.is_loading = true;
     state.explore.vm.frontier.vault_label = active_name.clone();
     state.explore.vm.frontier.scope_label = scope.to_string();
-    state.explore.vm.frontier.status_note = Some("Computing Epistemic Leverage Frontier…".to_owned());
+    state.explore.vm.frontier.status_note =
+        Some("Computing Epistemic Leverage Frontier…".to_owned());
     dispatch_explore(state, move || {
         compute_frontier_payload(root, scope, active_name)
     })
@@ -1124,8 +1125,8 @@ mod switcher_tests {
     fn escape_closes_vault_switcher_and_glass_overlay() {
         let dir = tempfile::tempdir().expect("tempdir");
         let scope = super::super::parse_scope("user:default").expect("scope");
-        let vault =
-            mneme_desktop::notes::Vault::ensure(dir.path(), "tester", scope.clone()).expect("vault");
+        let vault = mneme_desktop::notes::Vault::ensure(dir.path(), "tester", scope.clone())
+            .expect("vault");
         vault
             .create_note("Seed Note", mneme_notes::Format::AsciiDoc)
             .expect("save");
@@ -1154,8 +1155,8 @@ mod switcher_tests {
     fn explore_events_execute_why_not_and_generate_living_atlas() {
         let dir = tempfile::tempdir().expect("tempdir");
         let scope = super::super::parse_scope("user:default").expect("scope");
-        let vault =
-            mneme_desktop::notes::Vault::ensure(dir.path(), "tester", scope.clone()).expect("vault");
+        let vault = mneme_desktop::notes::Vault::ensure(dir.path(), "tester", scope.clone())
+            .expect("vault");
         vault
             .create_note("Seed Note", mneme_notes::Format::AsciiDoc)
             .expect("save");

@@ -10,6 +10,12 @@ use ratcore::breadcrumb::{BreadcrumbItem, BreadcrumbTrail};
 use ratcore::popover::PopoverState;
 use ratcore::timeline_strip::{MarkerTone, TimelineMarker, TimelineSlot, TimelineStrip};
 
+/// Saturating `u32` count of `len` items for display.
+#[allow(unknown_lints, fallible_int_fallback)] // display counts saturate; no on-screen count reaches u32::MAX
+pub(crate) fn display_count(len: usize) -> u32 {
+    u32::try_from(len).unwrap_or(u32::MAX)
+}
+
 /// Top-level Explore workspace tabs.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 #[cfg_attr(dylint_lib = "octet", octet::sealed_enum)]
@@ -858,7 +864,7 @@ impl MemexTrailView {
             .iter()
             .filter(|hop| hop.passage_uri.is_some())
             .count();
-        u32::try_from(count).unwrap_or(u32::MAX)
+        display_count(count)
     }
 
     /// Whether the trail has at least one hop and is not currently crystallizing.

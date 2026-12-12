@@ -395,7 +395,9 @@ pub(super) fn prop_string<'a>(env: &'a mneme_core::RecordEnvelope, key: &str) ->
         .and_then(mneme_core::Value::as_string)
 }
 
-pub(super) fn retained_digest_of(env: &mneme_core::RecordEnvelope) -> Option<mneme_core::ContentDigest> {
+pub(super) fn retained_digest_of(
+    env: &mneme_core::RecordEnvelope,
+) -> Option<mneme_core::ContentDigest> {
     let content = env.payload.get("content").and_then(|val| {
         mneme_core::SourceContent::from_value(val, &mneme_core::Path::root()).ok()
     })?;
@@ -413,4 +415,3 @@ pub(super) fn extract_ref_target(
     let reference = mneme_core::Reference::from_value(val, &mneme_core::Path::root()).ok()?;
     reference.target()
 }
-

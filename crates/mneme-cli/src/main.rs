@@ -29,6 +29,7 @@ mod documentcmd;
 mod entitycmd;
 mod exchangecmd;
 mod federationcmd;
+mod fleettracecmd;
 mod gwcmd;
 mod imagecmd;
 mod implementationcmd;
@@ -1474,20 +1475,20 @@ fn eval(command: EvalCommand) -> Result<std::process::ExitCode, CliError> {
             storage_medium,
             json,
             fail_on_bounds,
-        } => fleet_trace(
+        } => fleettracecmd::fleet_trace(
             &trace,
             report.as_deref(),
             sustained_config.as_deref(),
             &storage_medium,
             if json {
-                FleetTraceOutput::Json
+                fleettracecmd::FleetTraceOutput::Json
             } else {
-                FleetTraceOutput::Human
+                fleettracecmd::FleetTraceOutput::Human
             },
             if fail_on_bounds {
-                BoundsGate::FailOnViolation
+                fleettracecmd::BoundsGate::FailOnViolation
             } else {
-                BoundsGate::ReportOnly
+                fleettracecmd::BoundsGate::ReportOnly
             },
         ),
         EvalCommand::Branching {
@@ -1495,66 +1496,6 @@ fn eval(command: EvalCommand) -> Result<std::process::ExitCode, CliError> {
             fixture,
             report,
         } => branching(&fixtures, &fixture, &report),
-    }
-}
-
-#[cfg_attr(dylint_lib = "octet", octet::sealed_enum)]
-enum FleetTraceOutput {
-    Human,
-    Json,
-}
-
-#[derive(PartialEq, Eq)]
-#[cfg_attr(dylint_lib = "octet", octet::sealed_enum)]
-enum BoundsGate {
-    ReportOnly,
-    FailOnViolation,
-}
-
-/// Analyze a content-free fleet MCP JSONL trace and optionally emit a `#17` workload profile.
-fn fleet_trace(
-    trace_path: &std::path::Path,
-    report_path: Option<&std::path::Path>,
-    sustained_config_path: Option<&std::path::Path>,
-    storage_medium: &str,
-    output: FleetTraceOutput,
-    gate: BoundsGate,
-) -> Result<std::process::ExitCode, CliError> {
-    let records = mneme_eval::fleettrace::read_jsonl_file(trace_path).map_err(CliError::Message)?;
-    let policy = mneme_eval::fleettrace::LatencyPolicy::default_fleet();
-    let analyzed = mneme_eval::fleettrace::analyze(&records, &policy, storage_medium)
-        .map_err(CliError::Message)?;
-
-    if let Some(path) = report_path {
-        let bytes = serde_json::to_vec_pretty(&analyzed)
-            .map_err(|error| CliError::Message(error.to_string()))?;
-        std::fs::write(path, bytes).map_err(|error| {
-            CliError::Message(format!("cannot write {}: {error}", path.display()))
-        })?;
-    }
-    if let Some(path) = sustained_config_path {
-        let bytes = serde_json::to_vec_pretty(&analyzed.workload_profile.sustained_parameters)
-            .map_err(|error| CliError::Message(error.to_string()))?;
-        std::fs::write(path, bytes).map_err(|error| {
-            CliError::Message(format!("cannot write {}: {error}", path.display()))
-        })?;
-    }
-
-    match output {
-        FleetTraceOutput::Json => {
-            let value = serde_json::to_value(&analyzed)
-                .map_err(|error| CliError::Message(error.to_string()))?;
-            print_json(&value)?;
-        }
-        FleetTraceOutput::Human => {
-            write_stdout(&analyzed.render_human())?;
-        }
-    }
-
-    if gate == BoundsGate::FailOnViolation && !analyzed.all_bounds_satisfied {
-        Ok(std::process::ExitCode::FAILURE)
-    } else {
-        Ok(std::process::ExitCode::SUCCESS)
     }
 }
 

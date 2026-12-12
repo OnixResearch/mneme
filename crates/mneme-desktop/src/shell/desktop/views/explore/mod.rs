@@ -161,7 +161,7 @@ fn tab_count(model: &ExploreViewModel, tab: ExploreTab) -> u32 {
         ExploreTab::Weather => model.weather.cells.len(),
         ExploreTab::Trail => model.trail.hops.len(),
     };
-    u32::try_from(raw).unwrap_or(u32::MAX)
+    dto::display_count(raw)
 }
 
 /// Subtle keyboard shortcut legend tailored to the active Explore tab.

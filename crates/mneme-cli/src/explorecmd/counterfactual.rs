@@ -1275,8 +1275,8 @@ mod tests {
     }
 
     #[test]
-    fn counterfactual_blast_radius_classifies_collapse_alt_support_and_decisions(
-    ) -> Result<(), String> {
+    fn counterfactual_blast_radius_classifies_collapse_alt_support_and_decisions()
+    -> Result<(), String> {
         let temp = tempfile::tempdir().map_err(|err| err.to_string())?;
         let root = temp.path().join("vault");
         let mut ws = create_ws(&root)?;

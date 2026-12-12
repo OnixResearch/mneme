@@ -8,7 +8,8 @@ pub(super) struct ExistingRepoState {
     pub(super) files_by_path: std::collections::BTreeMap<String, mneme_core::RecordEnvelope>,
     pub(super) sources_by_path: std::collections::BTreeMap<String, mneme_core::RecordEnvelope>,
     pub(super) symbols_by_file: std::collections::BTreeMap<String, Vec<mneme_core::RecordEnvelope>>,
-    pub(super) relations_by_id: std::collections::BTreeMap<mneme_core::RecordId, mneme_core::RecordEnvelope>,
+    pub(super) relations_by_id:
+        std::collections::BTreeMap<mneme_core::RecordId, mneme_core::RecordEnvelope>,
     pub(super) bound_digests: std::collections::BTreeSet<mneme_core::ContentDigest>,
 }
 
@@ -274,4 +275,3 @@ fn collect_existing_relations(
     }
     Ok(())
 }
-

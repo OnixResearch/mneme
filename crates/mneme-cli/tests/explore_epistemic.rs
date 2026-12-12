@@ -552,15 +552,19 @@ fn why_not_explains_missing_witness_defeater_and_derived_atom() -> Result<(), St
     assert_eq!(defeated["predicate"], "ready_candidate");
     assert_eq!(defeated["derived"], false);
     assert_eq!(defeated["status"], "missing");
-    assert!(!defeated["undefeatedDefeaters"]
-        .as_array()
-        .ok_or_else(|| "undefeatedDefeaters array".to_owned())?
-        .is_empty());
-    assert!(defeated["blockingRules"]
-        .as_array()
-        .ok_or_else(|| "blockingRules array".to_owned())?
-        .iter()
-        .any(|rule| rule["ruleId"] == "rule-ready-candidate"));
+    assert!(
+        !defeated["undefeatedDefeaters"]
+            .as_array()
+            .ok_or_else(|| "undefeatedDefeaters array".to_owned())?
+            .is_empty()
+    );
+    assert!(
+        defeated["blockingRules"]
+            .as_array()
+            .ok_or_else(|| "blockingRules array".to_owned())?
+            .iter()
+            .any(|rule| rule["ruleId"] == "rule-ready-candidate")
+    );
 
     // Case 2: Blocked by missing positive witness `mitigates(e_fix2, e_block)`.
     let missing_witness = counterfactual::compute_why_not(&counterfactual::WhyNotArgs {
@@ -581,10 +585,12 @@ fn why_not_explains_missing_witness_defeater_and_derived_atom() -> Result<(), St
         build_max_rows: None,
     })?;
     assert_eq!(missing_witness["derived"], false);
-    assert!(!missing_witness["missingWitnesses"]
-        .as_array()
-        .ok_or_else(|| "missingWitnesses array".to_owned())?
-        .is_empty());
+    assert!(
+        !missing_witness["missingWitnesses"]
+            .as_array()
+            .ok_or_else(|| "missingWitnesses array".to_owned())?
+            .is_empty()
+    );
 
     // Case 3: Actually derived atom (`retested(e_hyp, e_fix)`) reports derived=true!
     let present = counterfactual::compute_why_not(&counterfactual::WhyNotArgs {

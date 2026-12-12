@@ -9,7 +9,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::PathBuf;
 
-use super::{bounded_usize, len_u32, load_scoped_view_at, open_read_only};
+use super::{bounded_usize, len_u32, len_u64, load_scoped_view_at, open_read_only};
 use crate::model::UiError;
 
 /// Default maximum sampled revisions in one Belief Weather Map strip.
@@ -233,7 +233,7 @@ pub(super) fn sample_sequences(from: u64, to: u64, max_steps: usize) -> (Vec<u64
     let cap = max_steps.max(1);
     let span = to.saturating_sub(from);
     let total = span.saturating_add(1);
-    let cap_u64 = u64::try_from(cap).unwrap_or(u64::MAX);
+    let cap_u64 = len_u64(cap);
     if total <= cap_u64 {
         return ((from..=to).collect(), false);
     }

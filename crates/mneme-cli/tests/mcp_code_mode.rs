@@ -160,7 +160,10 @@ fn default_on_enables_codemode_and_full_catalog_opts_out() {
         .iter()
         .filter_map(|tool| tool["name"].as_str())
         .collect();
-    assert_eq!(default_names, vec!["mneme_search_tools", "mneme_execute_tool"]);
+    assert_eq!(
+        default_names,
+        vec!["mneme_search_tools", "mneme_execute_tool"]
+    );
     let default_bytes = serde_json::to_string(&default_list["result"])
         .expect("default bytes")
         .len();

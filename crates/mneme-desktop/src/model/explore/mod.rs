@@ -231,11 +231,19 @@ pub(super) fn count_u32<T>(iter: impl Iterator<Item = T>) -> u32 {
 }
 
 /// Saturating `u32` conversion of a slice length.
+#[allow(unknown_lints, fallible_int_fallback)] // display counts saturate; no on-screen count reaches u32::MAX
 pub(super) fn len_u32(len: usize) -> u32 {
     u32::try_from(len).unwrap_or(u32::MAX)
 }
 
+/// Saturating `u64` conversion of a byte length.
+#[allow(unknown_lints, fallible_int_fallback)] // usize is at most 64 bits on every supported target
+pub(super) fn len_u64(len: usize) -> u64 {
+    u64::try_from(len).unwrap_or(u64::MAX)
+}
+
 /// Extract a bounded `usize` limit from a `u32` caller bound.
+#[allow(unknown_lints, fallible_int_fallback)] // usize is at least 32 bits on every supported target
 pub(super) fn bounded_usize(value: u32, default: u32, max: u32) -> usize {
     let effective = if value == 0 { default } else { value.min(max) };
     usize::try_from(effective).unwrap_or(usize::MAX)

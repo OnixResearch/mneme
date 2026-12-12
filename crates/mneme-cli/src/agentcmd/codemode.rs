@@ -170,9 +170,7 @@ pub(super) fn resolve_mode(
             parse_env_mode(text)?
         }
     };
-    Ok(cli_override
-        .or(env_mode)
-        .unwrap_or(DiscoveryMode::CodeMode))
+    Ok(cli_override.or(env_mode).unwrap_or(DiscoveryMode::CodeMode))
 }
 
 fn parse_env_mode(raw: &str) -> Result<Option<DiscoveryMode>, crate::CliError> {

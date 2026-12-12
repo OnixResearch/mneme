@@ -155,6 +155,7 @@ pub struct PlatonicReport {
 
 /// Run the Platonic Code Semantics & Cross-Repo Sparks analysis strictly read-only.
 /// Never mutates the workspace or advances its sequence number.
+#[allow(unknown_lints, usize_in_public_api)] // `limit` bounds in-memory result vectors
 pub fn analyze_platonic(
     vault_root: &Path,
     scope: Option<&str>,

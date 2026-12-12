@@ -9,7 +9,7 @@ use super::super::views::explore::dto::{
     BridgeSpark as UiBridgeSpark, CounterfactualImpact, CounterfactualView, FrontierSeverity,
     LivingQueryBlock, LivingQueryStatus, ResonanceKind as UiResonanceKind, ResonanceMatch,
     TensionHotspot as UiTensionHotspot, UnboundGoldItem, VaultAtlasBadge,
-    VaultStatus as UiVaultStatus, WeatherRevisionCell,
+    VaultStatus as UiVaultStatus, WeatherRevisionCell, display_count,
 };
 use mneme_desktop::model::explore as model;
 use std::path::{Path, PathBuf};
@@ -26,7 +26,7 @@ pub(in crate::shell::desktop) enum ExplorePayload {
     Resonance {
         vaults: Vec<VaultAtlasBadge>,
         target_label: String,
-        result: Result<(Vec<ResonanceMatch>, usize), String>,
+        result: Result<(Vec<ResonanceMatch>, u32), String>,
     },
     Frontier {
         vault_label: String,
@@ -151,7 +151,7 @@ pub(super) fn compute_resonance_payload(
                     snippet: hit.snippet,
                 })
                 .collect();
-            (matches, usize::try_from(report.vaults_scanned).unwrap_or(0))
+            (matches, report.vaults_scanned)
         })
         .map_err(|error| error.to_string());
 
@@ -221,7 +221,7 @@ pub(super) fn compute_frontier_payload(
                     title: u.title,
                     path: u.path.unwrap_or_default(),
                     word_count: u.term_count,
-                    candidate_entities: u32::try_from(u.top_terms.len()).unwrap_or(u32::MAX),
+                    candidate_entities: display_count(u.top_terms.len()),
                     detail: u.top_terms.join(", "),
                 })
                 .collect();
@@ -241,10 +241,7 @@ pub(super) fn compute_frontier_payload(
     }
 }
 
-pub(super) fn compute_weather_payload(
-    root: PathBuf,
-    scope: mneme_core::ScopeId,
-) -> ExplorePayload {
+pub(super) fn compute_weather_payload(root: PathBuf, scope: mneme_core::ScopeId) -> ExplorePayload {
     let scope_label = scope.to_string();
     let req = model::WeatherRequest {
         root,
@@ -273,10 +270,10 @@ pub(super) fn compute_weather_payload(
                         committed_at: format_timestamp_ns(step.committed_at_ns),
                         actor: step.actor,
                         active_assertions: step.active_assertions,
-                        ignited: u32::try_from(step.ignited.len()).unwrap_or(u32::MAX),
-                        accepted: u32::try_from(step.promoted.len()).unwrap_or(u32::MAX),
-                        disputed: u32::try_from(step.disputed.len()).unwrap_or(u32::MAX),
-                        retracted: u32::try_from(step.retracted.len()).unwrap_or(u32::MAX),
+                        ignited: display_count(step.ignited.len()),
+                        accepted: display_count(step.promoted.len()),
+                        disputed: display_count(step.disputed.len()),
+                        retracted: display_count(step.retracted.len()),
                         conflict_count: step.conflict_count,
                         highlights,
                     }
@@ -380,7 +377,7 @@ pub(super) fn compute_assume_false_payload(
                 .surviving_with_alt_support
                 .into_iter()
                 .map(|s| {
-                    let roots = u32::try_from(s.surviving_roots.len()).unwrap_or(u32::MAX);
+                    let roots = display_count(s.surviving_roots.len());
                     CounterfactualImpact {
                         record_id: s.record_id.to_hex(),
                         label: format!("{} = {}", s.predicate, s.value),

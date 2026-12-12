@@ -570,12 +570,13 @@ fn dialog_stack<'a>(
     state: &'a State,
     shell: iced::Element<'a, Message>,
 ) -> iced::Element<'a, Message> {
-    let base: iced::Element<'a, Message> = match (navigation::picker_view(state), views::export_dialog(state)) {
-        (Some(picker), Some(export)) => iced::widget::stack![shell, picker, export].into(),
-        (Some(picker), None) => iced::widget::stack![shell, picker].into(),
-        (None, Some(export)) => iced::widget::stack![shell, export].into(),
-        (None, None) => shell,
-    };
+    let base: iced::Element<'a, Message> =
+        match (navigation::picker_view(state), views::export_dialog(state)) {
+            (Some(picker), Some(export)) => iced::widget::stack![shell, picker, export].into(),
+            (Some(picker), None) => iced::widget::stack![shell, picker].into(),
+            (None, Some(export)) => iced::widget::stack![shell, export].into(),
+            (None, None) => shell,
+        };
     match explore::vault_switcher_overlay(state) {
         Some(switcher) => iced::widget::stack![base, switcher].into(),
         None => base,

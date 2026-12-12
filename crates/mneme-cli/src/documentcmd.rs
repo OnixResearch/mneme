@@ -119,7 +119,9 @@ impl ImportArgs {
             ImportMode::DryRun => open_read_only(&self.root),
             ImportMode::Commit => {
                 let mut workspace = open(&self.root)?;
-                workspace.set_reject_mixed_scope_classes(!self.allow_mixed_scope_class);
+                workspace.set_mixed_scope_class_policy(
+                    crate::workspacecmd::mixed_scope_class_policy(self.allow_mixed_scope_class),
+                );
                 Ok(workspace)
             }
         }
@@ -245,7 +247,9 @@ struct BatchCommand {
 fn import_batch(input: BatchCommand) -> Result<std::process::ExitCode, crate::CliError> {
     let expanded = expand_batch_paths(&input.root, &input.paths)?;
     let mut workspace = open(&input.root)?;
-    workspace.set_reject_mixed_scope_classes(!input.allow_mixed_scope_class);
+    workspace.set_mixed_scope_class_policy(crate::workspacecmd::mixed_scope_class_policy(
+        input.allow_mixed_scope_class,
+    ));
     let scope = parse_scope(&input.scope)?;
     let base = workspace.current_revision().map_err(store_error)?;
     let request = batch_request(input, expanded, base, scope);

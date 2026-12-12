@@ -14,8 +14,8 @@ use super::atlas::{
     VaultAtlas, collect_document_metadata, collect_entity_metadata, collect_relation_metadata,
 };
 use super::{
-    bounded_snippet, bounded_usize, extract_terms, len_u32, load_scoped_view_at, open_read_only,
-    read_bounded_source_text,
+    bounded_snippet, bounded_usize, extract_terms, len_u32, len_u64, load_scoped_view_at,
+    open_read_only, read_bounded_source_text,
 };
 use crate::model::UiError;
 use crate::model::views::epistemics::v2;
@@ -460,7 +460,7 @@ fn compute_unbound_gold(
         let source_pin = mneme_core::SourcePin::new(doc.source.source, doc.source.revision);
         let source_text =
             read_bounded_source_text(view, scope, source_pin, max_source_bytes).unwrap_or_default();
-        let source_bytes = u64::try_from(source_text.len()).unwrap_or(u64::MAX);
+        let source_bytes = len_u64(source_text.len());
         let terms = extract_terms(&format!("{}\n{}", doc.title, source_text), 128);
         let term_count = len_u32(terms.len());
         let non_empty_lines = len_u32(

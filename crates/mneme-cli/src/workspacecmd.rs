@@ -113,6 +113,17 @@ fn run_snapshot(root: std::path::PathBuf) -> Result<std::process::ExitCode, crat
     print_json(&snapshot_json(&workspace)?)
 }
 
+/// The mixed-scope-class policy a `--allow-mixed-scope-class` flag selects.
+pub(crate) fn mixed_scope_class_policy(
+    allow_mixed_scope_class: bool,
+) -> mneme_store::MixedScopeClassPolicy {
+    if allow_mixed_scope_class {
+        mneme_store::MixedScopeClassPolicy::Allow
+    } else {
+        mneme_store::MixedScopeClassPolicy::Reject
+    }
+}
+
 fn run_commit(
     root: std::path::PathBuf,
     command: String,
@@ -122,7 +133,7 @@ fn run_commit(
     let command = parse_command(&text)?;
     let mut workspace =
         mneme_store::Workspace::open(&root, workspace_config()).map_err(store_error)?;
-    workspace.set_reject_mixed_scope_classes(!allow_mixed_scope_class);
+    workspace.set_mixed_scope_class_policy(mixed_scope_class_policy(allow_mixed_scope_class));
     let outcome = workspace.commit(command).map_err(store_error)?;
     print_json(&serde_json::json!({
         "revision": outcome.revision.to_hex(),

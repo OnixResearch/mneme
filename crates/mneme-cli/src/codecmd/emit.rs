@@ -653,4 +653,3 @@ fn relation_is_stale(
         || is_to_tomb
         || (is_origin_replaced && !state.desired_relations.contains_key(rel_id))
 }
-

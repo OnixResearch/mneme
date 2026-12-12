@@ -277,7 +277,7 @@ pub fn trail_ribbon<'a>(view: &'a MemexTrailView) -> iced::Element<'a, ExploreEv
             IcedBreadcrumbEvent::Select(abs_idx) => {
                 let hop_idx = hops
                     .get(abs_idx)
-                    .map_or_else(|| u32::try_from(abs_idx).unwrap_or(0), |hop| hop.index);
+                    .map_or_else(|| super::dto::display_count(abs_idx), |hop| hop.index);
                 ExploreEvent::TrailJumpHop(hop_idx)
             }
             IcedBreadcrumbEvent::Action => ExploreEvent::TrailCrystallize,
