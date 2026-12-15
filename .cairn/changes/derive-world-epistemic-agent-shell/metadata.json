@@ -1,0 +1,18 @@
+{
+  "depends_on": [
+    "add-columnar-interned-datalog",
+    "add-molten-system-extension-host",
+    "add-persistent-hybrid-recall",
+    "adopt-molten-fabric-sync-dataspace-and-wasm",
+    "evaluate-molten-prolly-world-storage-convergence"
+  ],
+  "groups": [
+    "derive-world",
+    "wave-13"
+  ],
+  "workflow_profile": {
+    "id": "spec-driven",
+    "source": "change_create",
+    "version": 1
+  }
+}
