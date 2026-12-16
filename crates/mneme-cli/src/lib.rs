@@ -9,6 +9,7 @@
 
 pub mod branches;
 pub mod dsl;
+pub mod epistemic_diff;
 pub mod explorecmd;
 pub mod globalworkspace;
 #[path = "agentcmd/trace.rs"]
