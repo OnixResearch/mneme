@@ -703,7 +703,8 @@ fn parse_rats_identity(flake: &str) -> Result<(String, String), String> {
 const RATS_PIN_COUNT: &str = "flake.nix must declare exactly one pinned Rats source";
 
 fn is_rats_input(line: &str) -> bool {
-    line.contains("url = \"ssh://git@github.com/brittonr/rats.git\"")
+    line.contains("url = \"https://github.com/brittonr/rats.git\"")
+        || line.contains("url = \"ssh://git@github.com/brittonr/rats.git\"")
 }
 
 fn rats_pin_fields<'a>(lines: impl Iterator<Item = &'a str>) -> Result<(&'a str, &'a str), String> {

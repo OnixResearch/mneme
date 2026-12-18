@@ -29,9 +29,9 @@ claim linked to its sources, time, scope, and revision.
    See [typed MCP tools](docs/api-evaluation.md#typed-mcp-operation-tools).
 
 <!-- BEGIN GENERATED:STATUS -->
-**Status: capture qualification in progress.** [`docs/plan.json`](docs/plan.json) tracks 93 changes (76 product capabilities and 17 tooling capabilities), keeping the 88 implemented and archived changes separate from the 5 active capture changes. Engine pin: [`OnixResearch/mneme-core@6c18d6bf`](https://github.com/OnixResearch/mneme-core) (updated via `just pin-core <rev>`).
+**Status: capture qualification in progress.** [`docs/plan.json`](docs/plan.json) tracks 93 changes (76 product capabilities and 17 tooling capabilities), keeping the 88 implemented and archived changes separate from the 5 active capture changes. Engine pin: [`OnixResearch/mneme-core@cf19c903`](https://github.com/OnixResearch/mneme-core) (updated via `just pin-core <rev>`).
 
-Latest Wave 18 scaling measurements (2026-12-10, measured on `mneme-core@c04ed08d`; current engine pin is `mneme-core@6c18d6bf`, [details](docs/benchmarks.md)):
+Latest Wave 18 scaling measurements (2026-12-10, measured on `mneme-core@c04ed08d`; current engine pin is `mneme-core@cf19c903`, [details](docs/benchmarks.md)):
 
 | Metric | Wave 18 Observed | Qualification Caveat |
 | --- | --- | --- |
