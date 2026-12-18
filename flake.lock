@@ -58,12 +58,12 @@
         "rev": "e41340bec587b6d049b5cc518ec7db925dde84be",
         "revCount": 13,
         "type": "git",
-        "url": "ssh://git@github.com/OnixResearch/onix-artifact.git"
+        "url": "https://github.com/OnixResearch/onix-artifact.git"
       },
       "original": {
         "rev": "e41340bec587b6d049b5cc518ec7db925dde84be",
         "type": "git",
-        "url": "ssh://git@github.com/OnixResearch/onix-artifact.git"
+        "url": "https://github.com/OnixResearch/onix-artifact.git"
       }
     },
     "cairn": {
@@ -83,13 +83,13 @@
         "rev": "695124d459574ba7aeba6097310d237f393c243c",
         "revCount": 395,
         "type": "git",
-        "url": "ssh://git@github.com/OnixResearch/cairn.git"
+        "url": "https://github.com/OnixResearch/cairn.git"
       },
       "original": {
         "ref": "change/hash-bound-cairn-migration",
         "rev": "695124d459574ba7aeba6097310d237f393c243c",
         "type": "git",
-        "url": "ssh://git@github.com/OnixResearch/cairn.git"
+        "url": "https://github.com/OnixResearch/cairn.git"
       }
     },
     "cairn_2": {
@@ -891,12 +891,12 @@
         "rev": "2bdd581980eef7f6ec8363ffa20ab9f3c798c9ee",
         "revCount": 1279,
         "type": "git",
-        "url": "ssh://git@github.com/OnixResearch/octet"
+        "url": "https://github.com/OnixResearch/octet"
       },
       "original": {
         "rev": "2bdd581980eef7f6ec8363ffa20ab9f3c798c9ee",
         "type": "git",
-        "url": "ssh://git@github.com/OnixResearch/octet"
+        "url": "https://github.com/OnixResearch/octet"
       }
     },
     "pre-commit-hooks": {
@@ -1367,13 +1367,13 @@
         "rev": "7546a78b4eeef8686c6837e187aa12420f4f03bb",
         "revCount": 66,
         "type": "git",
-        "url": "ssh://git@github.com/OnixResearch/valence.git"
+        "url": "https://github.com/OnixResearch/valence.git"
       },
       "original": {
         "ref": "review/source-token-v2-7546a78b",
         "rev": "7546a78b4eeef8686c6837e187aa12420f4f03bb",
         "type": "git",
-        "url": "ssh://git@github.com/OnixResearch/valence.git"
+        "url": "https://github.com/OnixResearch/valence.git"
       }
     }
   },
