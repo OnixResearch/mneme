@@ -2712,14 +2712,11 @@ fn add_optional_total(total: &mut Option<u64>, value: Option<u64>) {
 }
 
 /// Saturate an experiment-local invocation count at the per-job u32 limit.
-#[allow(unknown_lints, unchecked_narrowing)] // the range comparison proves the cast fits
 fn saturating_u32_from_usize(value: usize) -> u32 {
-    if let Ok(limit) = usize::try_from(u32::MAX)
-        && value > limit
-    {
+    let Ok(count) = u32::try_from(value) else {
         return u32::MAX;
-    }
-    value as u32
+    };
+    count
 }
 
 #[cfg(test)]

@@ -816,7 +816,7 @@ fn increment_map(map: &mut BTreeMap<String, u64>, key: &str) {
     *entry = entry.saturating_add(1);
 }
 
-fn ratio(numerator: u64, denominator: u64) -> f64 {
+const fn ratio(numerator: u64, denominator: u64) -> f64 {
     if denominator == 0 {
         0.0
     } else {

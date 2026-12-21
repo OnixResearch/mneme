@@ -1894,17 +1894,10 @@ fn require_equal<T: PartialEq + std::fmt::Display>(
 /// A count wider than `u64` is reported at the maximum instead of wrapping;
 /// collection lengths are bounded far below it.
 fn metric_count(count: usize) -> u64 {
-    let wide = count as u128;
-    if wide > u128::from(u64::MAX) {
+    let Ok(value) = u64::try_from(count) else {
         return u64::MAX;
-    }
-    narrowed_count(wide)
-}
-
-/// Narrow a count whose caller has proved it fits a `u64`.
-#[allow(unknown_lints, unchecked_narrowing)] // metric_count compares against u64::MAX first
-fn narrowed_count(wide: u128) -> u64 {
-    wide as u64
+    };
+    value
 }
 
 /// Check one executed harness case against its authored expectation.

@@ -590,6 +590,7 @@ impl FocusControl {
             Self::ClusterFilter => Some(FocusTarget::ClusterFilter),
             Self::EngineRecallQuery => Some(FocusTarget::RecallQuery),
             Self::AssistantQuery => Some(FocusTarget::AssistantQuery),
+            // All other FocusControl variants are non-text controls without a FocusTarget.
             _ => None,
         }
     }
@@ -1192,6 +1193,8 @@ pub(in crate::shell::desktop) fn claim_focus_key(
                 super::Action::ActivateFocused,
             )))
         }
-        _ => None,
+        iced::keyboard::Key::Named(_)
+        | iced::keyboard::Key::Character(_)
+        | iced::keyboard::Key::Unidentified => None,
     }
 }

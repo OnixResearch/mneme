@@ -244,6 +244,9 @@ fn sample_revisions(
         .map_err(|_| "revision count overflow".to_owned())?;
     let denom = u128::try_from(max_steps_usize.saturating_sub(1))
         .map_err(|_| "step count overflow".to_owned())?;
+    if denom == 0 {
+        return Ok(vec![entries[total.saturating_sub(1)]]);
+    }
     let mut selected = Vec::with_capacity(max_steps_usize);
     for step in 0..max_steps_usize {
         let step_u128 = u128::try_from(step).map_err(|_| "step index overflow".to_owned())?;

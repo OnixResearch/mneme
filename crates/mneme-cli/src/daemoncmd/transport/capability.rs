@@ -18,9 +18,6 @@ const B64_GROUP_CHARS: usize = 4;
 const B64_SHIFT_TOP: u32 = 18;
 const B64_SHIFT_MID_HIGH: u32 = 12;
 const B64_SHIFT_MID_LOW: u32 = 6;
-const BYTE_SHIFT_HIGH: u32 = 16;
-const BYTE_SHIFT_MID: u32 = 8;
-const BYTE_MASK: u32 = 0xff;
 const TWO_PAD_LOW_MASK: u32 = 0x0f;
 const ONE_PAD_LOW_MASK: u32 = 0x03;
 
@@ -295,9 +292,8 @@ fn decode_base64url(input: &str) -> Result<Vec<u8>, String> {
         let d = decode_sextet(chunk[3])?;
         let triple =
             (a << B64_SHIFT_TOP) | (b << B64_SHIFT_MID_HIGH) | (c << B64_SHIFT_MID_LOW) | d;
-        out.push(((triple >> BYTE_SHIFT_HIGH) & BYTE_MASK) as u8);
-        out.push(((triple >> BYTE_SHIFT_MID) & BYTE_MASK) as u8);
-        out.push((triple & BYTE_MASK) as u8);
+        let [_, high, mid, low] = triple.to_be_bytes();
+        out.extend_from_slice(&[high, mid, low]);
     }
     let tail = data
         .get(full_end..)
@@ -309,7 +305,8 @@ fn decode_base64url(input: &str) -> Result<Vec<u8>, String> {
             return Err("non-canonical trailing base64url bits".to_owned());
         }
         let pair = (a << B64_SHIFT_TOP) | (b << B64_SHIFT_MID_HIGH);
-        out.push(((pair >> BYTE_SHIFT_HIGH) & BYTE_MASK) as u8);
+        let [_, high, _, _] = pair.to_be_bytes();
+        out.push(high);
     } else if tail.len() == 3 {
         let a = decode_sextet(tail[0])?;
         let b = decode_sextet(tail[1])?;
@@ -318,8 +315,8 @@ fn decode_base64url(input: &str) -> Result<Vec<u8>, String> {
             return Err("non-canonical trailing base64url bits".to_owned());
         }
         let triple = (a << B64_SHIFT_TOP) | (b << B64_SHIFT_MID_HIGH) | (c << B64_SHIFT_MID_LOW);
-        out.push(((triple >> BYTE_SHIFT_HIGH) & BYTE_MASK) as u8);
-        out.push(((triple >> BYTE_SHIFT_MID) & BYTE_MASK) as u8);
+        let [_, high, mid, _] = triple.to_be_bytes();
+        out.extend_from_slice(&[high, mid]);
     }
     Ok(out)
 }

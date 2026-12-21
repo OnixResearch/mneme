@@ -5,7 +5,6 @@
 //! states. Tokens are derived from the active Iced theme so dark and light stay
 //! readable.
 #![forbid(unsafe_code)]
-#![allow(unknown_lints, explicit_defaults)] // documented boundary allowance
 
 pub mod typeface;
 
@@ -392,12 +391,37 @@ fn border(width: f32, color: iced::Color, radius: f32) -> iced::Border {
     }
 }
 
+const NO_SHADOW: iced::Shadow = iced::Shadow {
+    color: iced::Color::TRANSPARENT,
+    offset: iced::Vector::ZERO,
+    blur_radius: 0.0,
+};
+
+const NO_BORDER: iced::Border = iced::Border {
+    color: iced::Color::TRANSPARENT,
+    width: 0.0,
+    radius: iced::border::Radius {
+        top_left: 0.0,
+        top_right: 0.0,
+        bottom_right: 0.0,
+        bottom_left: 0.0,
+    },
+};
+
+const PLAIN_CONTAINER: iced::widget::container::Style = iced::widget::container::Style {
+    text_color: None,
+    background: None,
+    border: NO_BORDER,
+    shadow: NO_SHADOW,
+    snap: false,
+};
+
 /// The window canvas below the cards.
 pub fn canvas(theme: &iced::Theme) -> iced::widget::container::Style {
     iced::widget::container::Style {
         background: Some(theme.palette().background.into()),
         text_color: Some(theme.palette().text),
-        ..iced::widget::container::Style::default()
+        ..PLAIN_CONTAINER
     }
 }
 
@@ -407,7 +431,7 @@ pub fn card(theme: &iced::Theme) -> iced::widget::container::Style {
         background: Some(surface(theme).into()),
         text_color: Some(theme.palette().text),
         border: border(1.0, border_color(theme), RADIUS_LG),
-        ..iced::widget::container::Style::default()
+        ..PLAIN_CONTAINER
     }
 }
 
@@ -419,7 +443,7 @@ pub fn popover(theme: &iced::Theme) -> iced::widget::container::Style {
         background: Some(theme.palette().background.into()),
         text_color: Some(theme.palette().text),
         border: border(1.0, theme.palette().primary, RADIUS_LG),
-        ..iced::widget::container::Style::default()
+        ..PLAIN_CONTAINER
     }
 }
 
@@ -432,7 +456,7 @@ pub fn brand_dot(theme: &iced::Theme) -> iced::widget::container::Style {
             width: 0.0,
             radius: 3.0.into(),
         },
-        ..iced::widget::container::Style::default()
+        ..PLAIN_CONTAINER
     }
 }
 
@@ -442,7 +466,7 @@ pub fn header(theme: &iced::Theme) -> iced::widget::container::Style {
         background: Some(surface(theme).into()),
         text_color: Some(theme.palette().text),
         border: border(1.0, border_color(theme), RADIUS_MD),
-        ..iced::widget::container::Style::default()
+        ..PLAIN_CONTAINER
     }
 }
 
@@ -452,7 +476,7 @@ pub fn raised_surface(theme: &iced::Theme) -> iced::widget::container::Style {
         background: Some(raised(theme).into()),
         text_color: Some(theme.palette().text),
         border: border(1.0, border_color(theme), RADIUS_SM),
-        ..iced::widget::container::Style::default()
+        ..PLAIN_CONTAINER
     }
 }
 
@@ -465,7 +489,7 @@ pub fn quote(theme: &iced::Theme) -> iced::widget::container::Style {
             width: 3.0,
             radius: RADIUS_SM.into(),
         },
-        ..iced::widget::container::Style::default()
+        ..PLAIN_CONTAINER
     }
 }
 
@@ -480,7 +504,7 @@ pub fn admonition(theme: &iced::Theme) -> iced::widget::container::Style {
             mix(warning, theme.palette().background, 0.55),
             RADIUS_SM,
         ),
-        ..iced::widget::container::Style::default()
+        ..PLAIN_CONTAINER
     }
 }
 
@@ -488,7 +512,7 @@ pub fn admonition(theme: &iced::Theme) -> iced::widget::container::Style {
 pub fn rule(theme: &iced::Theme) -> iced::widget::container::Style {
     iced::widget::container::Style {
         background: Some(border_color(theme).into()),
-        ..iced::widget::container::Style::default()
+        ..PLAIN_CONTAINER
     }
 }
 
@@ -500,7 +524,7 @@ pub fn table_cell(theme: &iced::Theme) -> iced::widget::container::Style {
             width: 1.0,
             radius: 0.0.into(),
         },
-        ..iced::widget::container::Style::default()
+        ..PLAIN_CONTAINER
     }
 }
 
@@ -524,7 +548,7 @@ pub fn primary_button(
             theme.palette().background
         },
         border: border(0.0, iced::Color::TRANSPARENT, RADIUS_SM),
-        shadow: iced::Shadow::default(),
+        shadow: NO_SHADOW,
         snap: true,
     }
 }
@@ -549,7 +573,7 @@ pub fn danger_button(
             theme.palette().background
         },
         border: border(0.0, iced::Color::TRANSPARENT, RADIUS_SM),
-        shadow: iced::Shadow::default(),
+        shadow: NO_SHADOW,
         snap: true,
     }
 }
@@ -572,7 +596,7 @@ pub fn secondary_button(
         background: background.map(Into::into),
         text_color,
         border: border(1.0, border_color(theme), RADIUS_SM),
-        shadow: iced::Shadow::default(),
+        shadow: NO_SHADOW,
         snap: true,
     }
 }
@@ -595,7 +619,7 @@ pub fn ghost_button(
         background: background.map(Into::into),
         text_color,
         border: border(0.0, iced::Color::TRANSPARENT, RADIUS_SM),
-        shadow: iced::Shadow::default(),
+        shadow: NO_SHADOW,
         snap: true,
     }
 }
@@ -656,7 +680,7 @@ pub fn selectable(
             } else {
                 border(0.0, iced::Color::TRANSPARENT, RADIUS_SM)
             },
-            shadow: iced::Shadow::default(),
+            shadow: NO_SHADOW,
             snap: true,
         }
     }
@@ -695,7 +719,7 @@ pub fn badge_style(theme: &iced::Theme, role: Role) -> iced::widget::container::
             width: 1.0,
             radius: 8.0.into(),
         },
-        ..iced::widget::container::Style::default()
+        ..PLAIN_CONTAINER
     }
 }
 
@@ -789,7 +813,7 @@ pub fn scrollable_style(
     };
     let rail = iced::widget::scrollable::Rail {
         background: None,
-        border: iced::Border::default(),
+        border: NO_BORDER,
         scroller: iced::widget::scrollable::Scroller {
             background: scroller_color.into(),
             border: iced::Border {
@@ -800,14 +824,14 @@ pub fn scrollable_style(
         },
     };
     iced::widget::scrollable::Style {
-        container: iced::widget::container::Style::default(),
+        container: PLAIN_CONTAINER,
         vertical_rail: rail,
         horizontal_rail: rail,
         gap: None,
         auto_scroll: iced::widget::scrollable::AutoScroll {
             background: surface(theme).into(),
             border: border(1.0, border_color(theme), RADIUS_SM),
-            shadow: iced::Shadow::default(),
+            shadow: NO_SHADOW,
             icon: muted(theme),
         },
     }

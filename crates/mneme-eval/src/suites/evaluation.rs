@@ -380,12 +380,8 @@ pub(crate) fn measure<T>(run: impl FnOnce() -> T) -> (T, u64) {
     let value = run();
     // A measurement past the counter is reported at the counter maximum: every
     // threshold the summary compares it against is far below that.
-    let millis = started.elapsed().as_millis();
-    #[allow(unknown_lints, unchecked_narrowing)] // guarded by the explicit `u64::MAX` comparison
-    let elapsed = if millis >= u128::from(u64::MAX) {
-        u64::MAX
-    } else {
-        millis as u64
+    let Ok(elapsed) = u64::try_from(started.elapsed().as_millis()) else {
+        return (value, u64::MAX);
     };
     (value, elapsed)
 }

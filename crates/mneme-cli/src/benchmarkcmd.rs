@@ -172,6 +172,7 @@ fn invalidate(report: &std::path::Path) -> Result<(), crate::CliError> {
 struct Progress {
     benchmark: &'static str,
     printed: usize,
+    stderr_closed: bool,
 }
 
 impl Progress {
@@ -179,15 +180,23 @@ impl Progress {
         Progress {
             benchmark,
             printed: 0,
+            stderr_closed: false,
         }
     }
 
-    #[allow(unknown_lints, ignored_result)] // progress is advisory; a closed stderr must not stop the run
     fn update(&mut self, done: usize, total: usize) {
+        if self.stderr_closed {
+            return;
+        }
         let tenth = done.saturating_mul(10).checked_div(total).unwrap_or(10);
         if tenth > self.printed || done == total {
             self.printed = tenth;
-            let _ = crate::write_stderr(&format!("{}: {done}/{total} queries\n", self.benchmark));
+            // Progress is advisory; stop writing if stderr closes.
+            if crate::write_stderr(&format!("{}: {done}/{total} queries\n", self.benchmark))
+                .is_err()
+            {
+                self.stderr_closed = true;
+            }
         }
     }
 }

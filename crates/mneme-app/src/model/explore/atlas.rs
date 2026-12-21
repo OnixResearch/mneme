@@ -818,7 +818,9 @@ fn score_lexical_overlap(
             .min(8)
             .saturating_add(doc_len / 24)
             .saturating_add(1);
-        total = total.saturating_add(tf_num / denom);
+        if let Some(term_score) = tf_num.checked_div(denom) {
+            total = total.saturating_add(term_score);
+        }
         push_bounded(shared_out, term.clone(), MAX_SHARED_TERMS);
     }
     total

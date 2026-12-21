@@ -2828,7 +2828,7 @@ fn list_window_coverage(case: &crate::cases::Case) -> Result<(), String> {
     let expectation: ListWindowExpectation = decode(case)?;
     let row_height = expectation.row_height;
     let rows = expectation.rows;
-    #[allow(unknown_lints, unchecked_narrowing, platform_dependent_cast)] // small row counts
+    #[allow(unknown_lints, platform_dependent_cast)] // small row counts
     let extent = |count: usize| count as f32 * row_height;
     let total = extent(rows);
     let visible_rows = (expectation.viewport_height / row_height).ceil();

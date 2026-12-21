@@ -220,7 +220,7 @@ impl Fixture {
         self.pin(id(byte))
     }
 
-    pub fn claim(
+    pub(super) fn claim(
         &mut self,
         byte: u8,
         text: &str,

@@ -356,8 +356,10 @@ pub fn elapsed_us(start_nanos: i128) -> u64 {
     if diff <= 0 {
         return 0;
     }
-    let micros = (diff / NANOS_PER_MICRO).clamp(0, i128::from(u64::MAX));
-    micros as u64
+    let Ok(micros) = u64::try_from(diff / NANOS_PER_MICRO) else {
+        return u64::MAX;
+    };
+    micros
 }
 
 /// Format a scope label according to [`ScopeLabelPolicy`].
@@ -552,7 +554,10 @@ fn extract_command_tool_request(
             serde_json::Value::Object(_) => serde_json::to_string(doc)
                 .ok()
                 .and_then(|text| mneme_core::decode_document(&text).ok()),
-            _ => None,
+            serde_json::Value::Null
+            | serde_json::Value::Bool(_)
+            | serde_json::Value::Number(_)
+            | serde_json::Value::Array(_) => None,
         });
 
     let Some(doc) = doc_value else {
@@ -956,59 +961,73 @@ fn bytes_to_hex_if_id(bytes: &[u8]) -> Option<String> {
     Some(out)
 }
 
-fn collect_preserves_id_fields(value: &mneme_core::Value, out: &mut Vec<String>, depth: u8) {
-    if depth >= MAX_WALK_DEPTH || out.len() >= usize::from(MAX_CITED_IDS) {
-        return;
+enum PreservesWalkFrame<'a> {
+    Fields(&'a mneme_core::Value, u8),
+    IdValue(&'a mneme_core::Value, u8),
+}
+
+fn collect_preserves_id_fields(root: &mneme_core::Value, out: &mut Vec<String>, root_depth: u8) {
+    let mut stack = vec![PreservesWalkFrame::Fields(root, root_depth)];
+    while let Some(frame) = stack.pop() {
+        if out.len() >= usize::from(MAX_CITED_IDS) {
+            return;
+        }
+        match frame {
+            PreservesWalkFrame::Fields(value, depth) if depth < MAX_WALK_DEPTH => {
+                push_preserves_field_children(value, depth.saturating_add(1), &mut stack);
+            }
+            PreservesWalkFrame::IdValue(value, depth) if depth < MAX_WALK_DEPTH => {
+                visit_preserves_id_value(value, depth.saturating_add(1), out, &mut stack);
+            }
+            PreservesWalkFrame::Fields(..) | PreservesWalkFrame::IdValue(..) => {}
+        }
     }
+}
+
+fn push_preserves_field_children<'a>(
+    value: &'a mneme_core::Value,
+    next_depth: u8,
+    stack: &mut Vec<PreservesWalkFrame<'a>>,
+) {
     match value {
         mneme_core::Value::Dictionary(entries) => {
-            for (key, val) in entries {
-                if out.len() >= usize::from(MAX_CITED_IDS) {
-                    return;
-                }
+            for (key, val) in entries.iter().rev() {
                 let key_name = key
                     .as_symbol()
                     .map(mneme_core::Symbol::as_str)
                     .or_else(|| key.as_string());
                 if key_name.is_some_and(is_id_field_name) {
-                    collect_preserves_id_value(val, out, depth.saturating_add(1));
+                    stack.push(PreservesWalkFrame::IdValue(val, next_depth));
                 } else {
-                    collect_preserves_id_fields(val, out, depth.saturating_add(1));
+                    stack.push(PreservesWalkFrame::Fields(val, next_depth));
                 }
             }
         }
         mneme_core::Value::Sequence(items) => {
-            for item in items {
-                if out.len() >= usize::from(MAX_CITED_IDS) {
-                    return;
-                }
-                collect_preserves_id_fields(item, out, depth.saturating_add(1));
+            for item in items.iter().rev() {
+                stack.push(PreservesWalkFrame::Fields(item, next_depth));
             }
         }
         mneme_core::Value::Set(items) => {
-            for item in items {
-                if out.len() >= usize::from(MAX_CITED_IDS) {
-                    return;
-                }
-                collect_preserves_id_fields(item, out, depth.saturating_add(1));
+            for item in items.iter().rev() {
+                stack.push(PreservesWalkFrame::Fields(item, next_depth));
             }
         }
         mneme_core::Value::Record(record) => {
-            for field in record.fields() {
-                if out.len() >= usize::from(MAX_CITED_IDS) {
-                    return;
-                }
-                collect_preserves_id_fields(field, out, depth.saturating_add(1));
+            for field in record.fields().iter().rev() {
+                stack.push(PreservesWalkFrame::Fields(field, next_depth));
             }
         }
         _ => {}
     }
 }
 
-fn collect_preserves_id_value(value: &mneme_core::Value, out: &mut Vec<String>, depth: u8) {
-    if depth >= MAX_WALK_DEPTH || out.len() >= usize::from(MAX_CITED_IDS) {
-        return;
-    }
+fn visit_preserves_id_value<'a>(
+    value: &'a mneme_core::Value,
+    next_depth: u8,
+    out: &mut Vec<String>,
+    stack: &mut Vec<PreservesWalkFrame<'a>>,
+) {
     match value {
         mneme_core::Value::String(text) => push_if_valid_id(text, out),
         mneme_core::Value::ByteString(bytes) => {
@@ -1017,77 +1036,89 @@ fn collect_preserves_id_value(value: &mneme_core::Value, out: &mut Vec<String>, 
             }
         }
         mneme_core::Value::Sequence(items) => {
-            for item in items {
-                collect_preserves_id_value(item, out, depth.saturating_add(1));
+            for item in items.iter().rev() {
+                stack.push(PreservesWalkFrame::IdValue(item, next_depth));
             }
         }
         mneme_core::Value::Set(items) => {
-            for item in items {
-                collect_preserves_id_value(item, out, depth.saturating_add(1));
+            for item in items.iter().rev() {
+                stack.push(PreservesWalkFrame::IdValue(item, next_depth));
             }
         }
         mneme_core::Value::Dictionary(_) | mneme_core::Value::Record(_) => {
-            collect_preserves_id_fields(value, out, depth.saturating_add(1));
+            stack.push(PreservesWalkFrame::Fields(value, next_depth));
         }
         _ => {}
     }
 }
 
 fn collect_json_id_fields(
-    object: &serde_json::Map<String, serde_json::Value>,
+    root: &serde_json::Map<String, serde_json::Value>,
     out: &mut Vec<String>,
-    depth: u8,
+    root_depth: u8,
 ) {
-    if depth >= MAX_WALK_DEPTH || out.len() >= usize::from(MAX_CITED_IDS) {
-        return;
+    enum Frame<'a> {
+        Fields(&'a serde_json::Map<String, serde_json::Value>, u8),
+        Walk(&'a serde_json::Value, u8),
+        IdValue(&'a serde_json::Value, u8),
     }
-    for (key, value) in object {
+
+    let mut stack = vec![Frame::Fields(root, root_depth)];
+    while let Some(frame) = stack.pop() {
         if out.len() >= usize::from(MAX_CITED_IDS) {
             return;
         }
-        if is_id_field_name(key) {
-            collect_json_id_value(value, out, depth.saturating_add(1));
-        } else {
-            walk_json_value(value, out, depth.saturating_add(1));
-        }
-    }
-}
-
-fn walk_json_value(value: &serde_json::Value, out: &mut Vec<String>, depth: u8) {
-    if depth >= MAX_WALK_DEPTH || out.len() >= usize::from(MAX_CITED_IDS) {
-        return;
-    }
-    match value {
-        serde_json::Value::Object(map) => {
-            collect_json_id_fields(map, out, depth.saturating_add(1));
-        }
-        serde_json::Value::Array(items) => {
-            for item in items {
-                if out.len() >= usize::from(MAX_CITED_IDS) {
-                    return;
+        match frame {
+            Frame::Fields(object, depth) => {
+                if depth >= MAX_WALK_DEPTH {
+                    continue;
                 }
-                walk_json_value(item, out, depth.saturating_add(1));
+                let next_depth = depth.saturating_add(1);
+                let entries: Vec<(&String, &serde_json::Value)> = object.iter().collect();
+                for (key, value) in entries.into_iter().rev() {
+                    if is_id_field_name(key) {
+                        stack.push(Frame::IdValue(value, next_depth));
+                    } else {
+                        stack.push(Frame::Walk(value, next_depth));
+                    }
+                }
+            }
+            Frame::Walk(value, depth) => {
+                if depth >= MAX_WALK_DEPTH {
+                    continue;
+                }
+                let next_depth = depth.saturating_add(1);
+                match value {
+                    serde_json::Value::Object(map) => {
+                        stack.push(Frame::Fields(map, next_depth));
+                    }
+                    serde_json::Value::Array(items) => {
+                        for item in items.iter().rev() {
+                            stack.push(Frame::Walk(item, next_depth));
+                        }
+                    }
+                    _ => {}
+                }
+            }
+            Frame::IdValue(value, depth) => {
+                if depth >= MAX_WALK_DEPTH {
+                    continue;
+                }
+                let next_depth = depth.saturating_add(1);
+                match value {
+                    serde_json::Value::String(text) => push_if_valid_id(text, out),
+                    serde_json::Value::Array(items) => {
+                        for item in items.iter().rev() {
+                            stack.push(Frame::IdValue(item, next_depth));
+                        }
+                    }
+                    serde_json::Value::Object(map) => {
+                        stack.push(Frame::Fields(map, next_depth));
+                    }
+                    _ => {}
+                }
             }
         }
-        _ => {}
-    }
-}
-
-fn collect_json_id_value(value: &serde_json::Value, out: &mut Vec<String>, depth: u8) {
-    if depth >= MAX_WALK_DEPTH || out.len() >= usize::from(MAX_CITED_IDS) {
-        return;
-    }
-    match value {
-        serde_json::Value::String(text) => push_if_valid_id(text, out),
-        serde_json::Value::Array(items) => {
-            for item in items {
-                collect_json_id_value(item, out, depth.saturating_add(1));
-            }
-        }
-        serde_json::Value::Object(map) => {
-            collect_json_id_fields(map, out, depth.saturating_add(1));
-        }
-        _ => {}
     }
 }
 
@@ -1340,14 +1371,14 @@ mod tests {
             "id": 1,
             "result": { "content": [{ "type": "text", "text": "{}" }], "isError": false }
         });
-        let iterations = 500u64;
+        const ITERATIONS: u64 = 500;
         let start = monotonic_nanos();
-        for _ in 0..iterations {
+        for _ in 0..ITERATIONS {
             logger.record_exchange(Some(&req), Some(&resp), None, 1_000);
         }
         let total_us = elapsed_us(start);
-        let mean_us = total_us / iterations;
-        assert_eq!(logger.written_count(), iterations);
+        let mean_us = total_us / ITERATIONS;
+        assert_eq!(logger.written_count(), ITERATIONS);
         // Mean overhead per traced MCP call must remain well under 2ms even on loaded CI hosts.
         assert!(
             mean_us < 2_000,

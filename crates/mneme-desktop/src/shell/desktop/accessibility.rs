@@ -185,6 +185,7 @@ fn text_input_focus_for(message: &Message) -> Option<FocusControl> {
         Message::P2pSync(views::sync::Action::ImportLabelInput(_)) => {
             Some(FocusControl::SyncLabelInput)
         }
+        // Non-text desktop messages do not target a tracked text input control.
         _ => None,
     }
 }

@@ -182,8 +182,6 @@ fn read(
     Ok(pixels)
 }
 
-// image::Limits is #[non_exhaustive]: it can only be built from its default.
-#[allow(unknown_lints, explicit_defaults)]
 fn decode(page: mneme_desktop::model::media::pages::PageImage) -> Result<Pixels, String> {
     if !page.is_rendered {
         // Admission and recognition apply EXIF exactly once. Use that same
@@ -206,7 +204,7 @@ fn decode(page: mneme_desktop::model::media::pages::PageImage) -> Result<Pixels,
     let mut reader = image::ImageReader::new(std::io::Cursor::new(page.bytes))
         .with_guessed_format()
         .map_err(|error| error.to_string())?;
-    let mut limits = image::Limits::default();
+    let mut limits = image::Limits::no_limits();
     limits.max_image_width = Some(8192);
     limits.max_image_height = Some(8192);
     limits.max_alloc = Some(128 * 1024 * 1024);

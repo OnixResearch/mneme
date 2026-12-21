@@ -11,9 +11,11 @@ use ratcore::popover::PopoverState;
 use ratcore::timeline_strip::{MarkerTone, TimelineMarker, TimelineSlot, TimelineStrip};
 
 /// Saturating `u32` count of `len` items for display.
-#[allow(unknown_lints, fallible_int_fallback)] // display counts saturate; no on-screen count reaches u32::MAX
 pub(crate) fn display_count(len: usize) -> u32 {
-    u32::try_from(len).unwrap_or(u32::MAX)
+    let Ok(count) = u32::try_from(len) else {
+        return u32::MAX;
+    };
+    count
 }
 
 /// Top-level Explore workspace tabs.

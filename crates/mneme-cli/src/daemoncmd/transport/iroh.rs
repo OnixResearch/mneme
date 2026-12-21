@@ -69,6 +69,7 @@ pub(super) struct Endpoint {
     pub(super) relay_urls: Vec<String>,
     pub(super) ticket: String,
     _shutdown: std::sync::mpsc::SyncSender<()>,
+    _thread: std::thread::JoinHandle<()>,
 }
 
 impl Endpoint {
@@ -243,7 +244,7 @@ pub(super) fn start(
         std::sync::mpsc::sync_channel::<Result<BoundMeta, super::DaemonError>>(1);
     let (shutdown_tx, shutdown_rx) = std::sync::mpsc::sync_channel::<()>(1);
     let coordinator = std::sync::Arc::clone(coordinator);
-    std::thread::Builder::new()
+    let thread = std::thread::Builder::new()
         .name("mnemed-iroh".to_owned())
         .spawn(move || run_server_thread(coordinator, config, ready_tx, shutdown_rx))
         .map_err(|error| super::DaemonError::new(format!("start Iroh runtime thread: {error}")))?;
@@ -257,6 +258,7 @@ pub(super) fn start(
         relay_urls: meta.relay_urls,
         ticket: meta.ticket,
         _shutdown: shutdown_tx,
+        _thread: thread,
     }))
 }
 
@@ -381,8 +383,10 @@ impl iroh::protocol::ProtocolHandler for McpHttpHandler {
         let stream_slots =
             std::sync::Arc::new(tokio::sync::Semaphore::new(MAX_CONCURRENT_STREAMS_PER_CONN));
         let mut total_streams: u64 = 0;
+        let mut stream_tasks = tokio::task::JoinSet::new();
 
         loop {
+            while stream_tasks.try_join_next().is_some() {}
             let accepted =
                 tokio::time::timeout(IDLE_CONNECTION_TIMEOUT, connection.accept_bi()).await;
             let (mut send, recv) = match accepted {
@@ -412,11 +416,12 @@ impl iroh::protocol::ProtocolHandler for McpHttpHandler {
                 continue;
             };
             let handler = self.clone();
-            tokio::spawn(async move {
+            stream_tasks.spawn(async move {
                 let _stream_permit = stream_permit;
                 handler.handle_stream(remote, send, recv).await;
             });
         }
+        while stream_tasks.join_next().await.is_some() {}
         drop(conn_permit);
         Ok(())
     }
@@ -950,39 +955,28 @@ async fn cli_proxy(
                 continue;
             }
         };
-        let response = match client.mcp_on(&conn, &message).await {
-            Ok(resp) => resp,
-            Err(_) => match client.open_connection().await {
+        let mut response_result = client.mcp_on(&conn, &message).await;
+        if response_result.is_err() {
+            response_result = match client.open_connection().await {
                 Ok(fresh) => {
                     conn = fresh;
-                    match client.mcp_on(&conn, &message).await {
-                        Ok(resp) => resp,
-                        Err(error) => {
-                            let id = message.get("id").unwrap_or(&serde_json::Value::Null);
-                            let err_frame = super::mcp::error_frame(
-                                id,
-                                super::mcp::INTERNAL_ERROR,
-                                &error.to_string(),
-                            );
-                            if let Err(out_err) = write_stdout_json(&err_frame) {
-                                outcome = Err(out_err);
-                                break;
-                            }
-                            continue;
-                        }
-                    }
+                    client.mcp_on(&conn, &message).await
                 }
-                Err(error) => {
-                    let id = message.get("id").unwrap_or(&serde_json::Value::Null);
-                    let err_frame =
-                        super::mcp::error_frame(id, super::mcp::INTERNAL_ERROR, &error.to_string());
-                    if let Err(out_err) = write_stdout_json(&err_frame) {
-                        outcome = Err(out_err);
-                        break;
-                    }
-                    continue;
+                Err(error) => Err(error),
+            };
+        }
+        let response = match response_result {
+            Ok(resp) => resp,
+            Err(error) => {
+                let id = message.get("id").unwrap_or(&serde_json::Value::Null);
+                let err_frame =
+                    super::mcp::error_frame(id, super::mcp::INTERNAL_ERROR, &error.to_string());
+                if let Err(out_err) = write_stdout_json(&err_frame) {
+                    outcome = Err(out_err);
+                    break;
                 }
-            },
+                continue;
+            }
         };
         if response.status == 202 || response.body.is_empty() {
             continue;

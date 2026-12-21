@@ -10,11 +10,10 @@ use compute::{
     compute_living_atlas_payload, compute_resonance_payload, compute_weather_payload,
     compute_why_not_payload, load_default_atlas, short_hex,
 };
-use mneme_desktop::model::explore as model;
+use mneme_desktop::model;
 use views::explore::dto::{
-    DiffLineKind as UiDiffLineKind, DiffViewMode, ExploreEvent, ExploreTab, ExploreViewModel,
-    GlassCitationOverlay, GlassDiffLine, TrailHopItem, TrailHopKind as UiTrailHopKind,
-    WeatherMapView,
+    self, DiffViewMode, ExploreEvent, ExploreTab, ExploreViewModel, GlassCitationOverlay,
+    GlassDiffLine, TrailHopItem, WeatherMapView,
 };
 
 pub(in crate::shell::desktop) use compute::ExplorePayload;
@@ -351,7 +350,7 @@ pub(super) fn update(state: &mut State, event: ExploreEvent) -> iced::Task<Messa
         } => {
             push_hop(
                 &mut state.explore.vm,
-                UiTrailHopKind::Resonance,
+                dto::TrailHopKind::Resonance,
                 vault.clone(),
                 record_id.clone(),
                 if path.is_empty() {
@@ -397,7 +396,7 @@ pub(super) fn update(state: &mut State, event: ExploreEvent) -> iced::Task<Messa
             let vname = vault_display_name(state);
             push_hop(
                 &mut state.explore.vm,
-                UiTrailHopKind::Assertion,
+                dto::TrailHopKind::Assertion,
                 vname,
                 record_id.clone(),
                 format!("claim {}", short_hex(&record_id)),
@@ -414,7 +413,7 @@ pub(super) fn update(state: &mut State, event: ExploreEvent) -> iced::Task<Messa
             let vname = vault_display_name(state);
             push_hop(
                 &mut state.explore.vm,
-                UiTrailHopKind::Document,
+                dto::TrailHopKind::Document,
                 vname,
                 record_id.clone(),
                 format!("doc {}", short_hex(&record_id)),
@@ -455,7 +454,7 @@ pub(super) fn update(state: &mut State, event: ExploreEvent) -> iced::Task<Messa
                 .map_or_else(|| "cited passage".to_owned(), |g| g.document_title.clone());
             push_hop(
                 &mut state.explore.vm,
-                UiTrailHopKind::Passage,
+                dto::TrailHopKind::Passage,
                 vname,
                 short_hex(&uri).to_owned(),
                 label,
@@ -652,7 +651,7 @@ fn active_document_id(state: &State) -> Option<mneme_core::RecordId> {
 
 fn push_hop(
     vm: &mut ExploreViewModel,
-    kind: UiTrailHopKind,
+    kind: dto::TrailHopKind,
     vault: String,
     target_id: String,
     label: String,
@@ -830,11 +829,11 @@ fn open_glass_citation(state: &mut State, uri: &str) {
     let Some(vault) = state.vault.as_ref() else {
         return;
     };
-    let req = match model::GlassCitationRequest::from_uri(
+    let req = match model::explore::GlassCitationRequest::from_uri(
         vault.root(),
         vault.scope().clone(),
         uri,
-        model::glass::DEFAULT_CONTEXT_LINES,
+        model::explore::glass::DEFAULT_CONTEXT_LINES,
     ) {
         Ok(req) => req,
         Err(error) => {
@@ -842,7 +841,7 @@ fn open_glass_citation(state: &mut State, uri: &str) {
             return;
         }
     };
-    match model::resolve_glass_citation(&req) {
+    match model::explore::resolve_glass_citation(&req) {
         Ok(resolved) => {
             state.explore.vm.glass = Some(GlassCitationOverlay {
                 passage_uri: uri.to_owned(),
@@ -864,9 +863,9 @@ fn open_glass_citation(state: &mut State, uri: &str) {
                     .into_iter()
                     .map(|line| GlassDiffLine {
                         kind: match line.kind {
-                            model::DiffLineKind::Unchanged => UiDiffLineKind::Context,
-                            model::DiffLineKind::Removed => UiDiffLineKind::Removed,
-                            model::DiffLineKind::Added => UiDiffLineKind::Added,
+                            model::explore::DiffLineKind::Unchanged => dto::DiffLineKind::Context,
+                            model::explore::DiffLineKind::Removed => dto::DiffLineKind::Removed,
+                            model::explore::DiffLineKind::Added => dto::DiffLineKind::Added,
                         },
                         old_line: None,
                         new_line: None,
@@ -901,7 +900,7 @@ fn open_bridge_spark(
     };
     push_hop(
         &mut state.explore.vm,
-        UiTrailHopKind::Entity,
+        dto::TrailHopKind::Entity,
         spark.right_vault.clone(),
         spark.id.clone(),
         format!(
@@ -1037,7 +1036,7 @@ fn crystallize_current_trail(state: &mut State) {
     } else {
         state.explore.vm.trail.trail_name.trim()
     };
-    let mut trail = match model::MemexTrail::new(trail_name, vault.scope(), "session") {
+    let mut trail = match model::explore::MemexTrail::new(trail_name, vault.scope(), "session") {
         Ok(trail) => trail,
         Err(error) => {
             state.explore.vm.trail.status_note = Some(error.to_string());
@@ -1046,14 +1045,14 @@ fn crystallize_current_trail(state: &mut State) {
     };
     for hop in &state.explore.vm.trail.hops {
         let kind = match hop.kind {
-            UiTrailHopKind::Document => model::TrailHopKind::Document,
-            UiTrailHopKind::Passage => model::TrailHopKind::Passage,
-            UiTrailHopKind::Entity => model::TrailHopKind::Entity,
-            UiTrailHopKind::Assertion => model::TrailHopKind::Assertion,
-            UiTrailHopKind::Counterfactual => model::TrailHopKind::Counterfactual,
-            UiTrailHopKind::Resonance => model::TrailHopKind::Resonance,
+            dto::TrailHopKind::Document => model::explore::TrailHopKind::Document,
+            dto::TrailHopKind::Passage => model::explore::TrailHopKind::Passage,
+            dto::TrailHopKind::Entity => model::explore::TrailHopKind::Entity,
+            dto::TrailHopKind::Assertion => model::explore::TrailHopKind::Assertion,
+            dto::TrailHopKind::Counterfactual => model::explore::TrailHopKind::Counterfactual,
+            dto::TrailHopKind::Resonance => model::explore::TrailHopKind::Resonance,
         };
-        if let Err(error) = trail.record_hop(model::NewTrailHop {
+        if let Err(error) = trail.record_hop(model::explore::NewTrailHop {
             at: hop.recorded_at.clone(),
             kind,
             vault: hop.vault.clone(),
@@ -1074,7 +1073,7 @@ fn crystallize_current_trail(state: &mut State) {
         .trim()
         .to_owned();
     let question_opt = (!question.is_empty()).then_some(question.as_str());
-    match model::crystallize_trail(vault, &trail, question_opt) {
+    match model::explore::crystallize_trail(vault, &trail, question_opt) {
         Ok(result) => {
             let research_hex = result.saved.id;
             state.explore.vm.trail.last_crystallized_id = Some(research_hex.clone());

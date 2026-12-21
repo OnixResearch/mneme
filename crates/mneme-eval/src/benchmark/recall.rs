@@ -149,10 +149,13 @@ impl Scene {
 }
 
 /// Build the scene's index with an untimed first call.
-#[allow(unknown_lints, ignored_result)] // only the index is kept; a refusal reappears on the timed call
 fn warm(service: &mut mneme_recall::Service<'_>, request: &Template, queries: &[&str]) {
-    if let Some(first) = queries.first() {
-        let _ = service.recall(request.build(first, Configuration::Fused));
+    if let Some(first) = queries.first()
+        && service
+            .recall(request.build(first, Configuration::Fused))
+            .is_err()
+    {
+        // Only the index is kept; a refusal reappears on the timed call.
     }
 }
 

@@ -17,12 +17,10 @@ pub(super) fn has_passed(deadline: std::time::Instant) -> bool {
 
 /// Whole microseconds since `started`. A measurement past the `u64` counter,
 /// about 584,000 years, is reported at the counter maximum.
-#[allow(unknown_lints, ambient_clock, unchecked_narrowing)] // measurement boundary; the cast is guarded by the `u64::MAX` comparison
+#[allow(unknown_lints, ambient_clock)] // measurement boundary
 pub(super) fn micros_since(started: std::time::Instant) -> u64 {
-    let micros = started.elapsed().as_micros();
-    if micros >= u128::from(u64::MAX) {
-        u64::MAX
-    } else {
-        micros as u64
-    }
+    let Ok(micros) = u64::try_from(started.elapsed().as_micros()) else {
+        return u64::MAX;
+    };
+    micros
 }

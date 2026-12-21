@@ -539,12 +539,10 @@ fn parse_atom_json_term(item: &serde_json::Value) -> Result<mneme_core::Value, c
 }
 
 fn parse_atom_text_terms(inner: &str) -> Result<Vec<mneme_core::Value>, crate::CliError> {
-    let segments = split_atom_text_terms(inner)?;
-    let mut terms = Vec::with_capacity(segments.len());
-    for raw in segments {
-        terms.push(parse_atom_text_term(raw)?);
-    }
-    Ok(terms)
+    split_atom_text_terms(inner)?
+        .into_iter()
+        .map(parse_atom_text_term)
+        .collect()
 }
 
 /// Split comma-separated atom terms, validating quotes and JSON braces first.
@@ -571,7 +569,8 @@ fn split_atom_text_terms(inner: &str) -> Result<Vec<&str>, crate::CliError> {
             }
             ',' if !is_in_quotes && brace_depth == 0 => {
                 debug_assert!(start <= offset);
-                debug_assert!(trimmed.is_char_boundary(start) && trimmed.is_char_boundary(offset));
+                debug_assert!(trimmed.is_char_boundary(start));
+                debug_assert!(trimmed.is_char_boundary(offset));
                 segments.push(&trimmed[start..offset]);
                 start = offset.saturating_add(ch.len_utf8());
             }

@@ -492,7 +492,8 @@ impl Arena {
         debug_assert_ne!(a_id, b_id);
         let node_a = self.release(a_id);
         let node_b = self.release(b_id);
-        debug_assert!(node_a.agent != Agent::Free && node_b.agent != Agent::Free);
+        debug_assert!(node_a.agent != Agent::Free);
+        debug_assert!(node_b.agent != Agent::Free);
         match (node_a.agent, node_b.agent) {
             (Agent::Era, other) => self.interact_era(other, node_b.ports),
             (other, Agent::Era) => self.interact_era(other, node_a.ports),
@@ -1232,7 +1233,8 @@ fn measure_scenario_gate_point(
         config,
     };
     collect_gate_samples(&workload, spec.repetitions, samples)?;
-    debug_assert!(!samples.dag_samples_ns.is_empty() && !samples.inet_samples_ns.is_empty());
+    debug_assert!(!samples.dag_samples_ns.is_empty());
+    debug_assert!(!samples.inet_samples_ns.is_empty());
     let arms = GateArms {
         dag_samples_ns: &samples.dag_samples_ns,
         inet_samples_ns: &samples.inet_samples_ns,

@@ -282,7 +282,7 @@ async fn serve_until_stopped(prepared: PreparedServer) -> Result<(), crate::CliE
         "maxPeersPerResponse": max_peers_per_response,
     });
     if let Some(path) = ready_file.as_deref() {
-        super::write_ready_file(path, &ready)?;
+        super::write_ready_file(path, &ready, getrandom::fill)?;
     }
     crate::write_stdout(&format!("{ready}\n"))?;
     super::wait_for_stop(max_seconds).await?;

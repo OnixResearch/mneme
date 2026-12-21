@@ -707,13 +707,7 @@ fn parse_worksheet(bytes: &[u8], shared_strings: &[String]) -> Result<Vec<Vec<St
                 }
                 "row" if in_row => {
                     in_row = false;
-                    if let Some(&max_col) = row_cells.keys().next_back() {
-                        let mut dense = vec![String::new(); max_col.saturating_add(1)];
-                        for (col, val) in std::mem::take(&mut row_cells) {
-                            if let Some(slot) = dense.get_mut(col) {
-                                *slot = val;
-                            }
-                        }
+                    if let Some(dense) = finalize_dense_row(&mut row_cells) {
                         rows.push(dense);
                     }
                 }
@@ -730,6 +724,17 @@ fn parse_worksheet(bytes: &[u8], shared_strings: &[String]) -> Result<Vec<Vec<St
         }
     }
     Ok(rows)
+}
+
+fn finalize_dense_row(row_cells: &mut BTreeMap<usize, String>) -> Option<Vec<String>> {
+    let &max_col = row_cells.keys().next_back()?;
+    let mut dense = vec![String::new(); max_col.saturating_add(1)];
+    for (col, val) in std::mem::take(row_cells) {
+        if let Some(slot) = dense.get_mut(col) {
+            *slot = val;
+        }
+    }
+    Some(dense)
 }
 
 fn resolve_cell_value(

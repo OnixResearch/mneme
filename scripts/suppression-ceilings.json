@@ -2,47 +2,8 @@
   "format": "mneme.suppression-ceilings",
   "version": 1,
   "ceilings": {
-    "crates/mneme-cli/src/benchmarkcmd.rs": {
-      "ignored_result": 1
-    },
-    "crates/mneme-cli/src/implementationcmd/verify.rs": {
-      "unchecked_narrowing": 1
-    },
     "crates/mneme-cli/src/main.rs": {
       "ignored_result": 2
-    },
-    "crates/mneme-desktop/src/design.rs": {
-      "explicit_defaults": 1
-    },
-    "crates/mneme-desktop/src/shell/desktop/editing/pages/preview.rs": {
-      "explicit_defaults": 1
-    },
-    "crates/mneme-eval/src/benchmark/mod.rs": {
-      "unchecked_narrowing": 1
-    },
-    "crates/mneme-eval/src/benchmark/recall.rs": {
-      "ignored_result": 1
-    },
-    "crates/mneme-eval/src/execution.rs": {
-      "unchecked_narrowing": 1
-    },
-    "crates/mneme-eval/src/inet/clock.rs": {
-      "unchecked_narrowing": 1
-    },
-    "crates/mneme-eval/src/reader/experiment/consolidation.rs": {
-      "unchecked_narrowing": 1
-    },
-    "crates/mneme-eval/src/reader/experiment/measure.rs": {
-      "unchecked_narrowing": 2
-    },
-    "crates/mneme-eval/src/suites/evaluation.rs": {
-      "unchecked_narrowing": 1
-    },
-    "crates/mneme-eval/src/suites/ui.rs": {
-      "unchecked_narrowing": 1
-    },
-    "crates/mneme-notes/src/listing.rs": {
-      "unchecked_narrowing": 2
     }
   }
 }
