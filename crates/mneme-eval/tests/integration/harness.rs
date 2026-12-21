@@ -1656,3 +1656,211 @@ fn external_adapters_pin_a_reader_exactly_for_answer_runs() {
         "unknown adapter keys are refused instead of silently dropped"
     );
 }
+
+#[test]
+fn parallel_jobs_produces_bit_identical_deterministic_report() {
+    let root = scratch("parallel-parity");
+    write(
+        &root,
+        "manifest.json",
+        &manifest_with(
+            r#"{"id": "transport", "suite": "typed-records/transport", "path": "typed-records/transport.json"},
+               {"id": "schema", "suite": "typed-records/schema", "path": "typed-records/schema.json"},
+               {"id": "canonical", "suite": "typed-records/canonical", "path": "typed-records/canonical.json"},
+               {"id": "identity", "suite": "typed-records/identity", "path": "typed-records/identity.json"},
+               {"id": "time", "suite": "typed-records/time", "path": "typed-records/time.json"},
+               {"id": "evolution", "suite": "typed-records/evolution", "path": "typed-records/evolution.json"},
+               {"id": "launcher", "suite": "ui/launcher", "path": "ui/launcher.json"}"#,
+        ),
+    );
+    for file in [
+        "typed-records/transport.json",
+        "typed-records/schema.json",
+        "typed-records/canonical.json",
+        "typed-records/identity.json",
+        "typed-records/time.json",
+        "typed-records/evolution.json",
+        "ui/launcher.json",
+    ] {
+        copy_fixture(&root, file);
+    }
+    copy_fixture_directory(&root, "typed-records/records");
+    write(
+        &root,
+        "required.json",
+        &required_for(
+            &root,
+            r#"{
+              "capability": "typed-records",
+              "change": "add-preserves-record-model",
+              "suites": [
+                "typed-records/transport",
+                "typed-records/schema",
+                "typed-records/canonical",
+                "typed-records/identity",
+                "typed-records/time",
+                "typed-records/evolution"
+              ]
+            },
+            {
+              "capability": "desktop-launcher",
+              "change": "add-ui-evaluation",
+              "suites": ["ui/launcher"]
+            }"#,
+        ),
+    );
+    let required = read_required(&root);
+    let timestamp = Some("2026-12-21T00:00:00Z".to_owned());
+
+    let baseline =
+        mneme_eval::entry::run(&root, &required, timestamp.clone()).expect("baseline sequential");
+    let seq = mneme_eval::run_with_options(
+        &root,
+        &required,
+        timestamp.clone(),
+        &mneme_eval::RunOptions {
+            suite_filters: Vec::new(),
+            jobs: 1,
+        },
+    )
+    .expect("jobs=1");
+    let par4 = mneme_eval::run_with_options(
+        &root,
+        &required,
+        timestamp.clone(),
+        &mneme_eval::RunOptions {
+            suite_filters: Vec::new(),
+            jobs: 4,
+        },
+    )
+    .expect("jobs=4");
+    let par8 = mneme_eval::run_with_options(
+        &root,
+        &required,
+        timestamp,
+        &mneme_eval::RunOptions {
+            suite_filters: Vec::new(),
+            jobs: 8,
+        },
+    )
+    .expect("jobs=8");
+
+    assert!(baseline.satisfied);
+    let baseline_json = serde_json::to_string_pretty(&baseline).expect("baseline json");
+    assert_eq!(
+        serde_json::to_string_pretty(&seq).expect("seq json"),
+        baseline_json
+    );
+    assert_eq!(
+        serde_json::to_string_pretty(&par4).expect("par4 json"),
+        baseline_json
+    );
+    assert_eq!(
+        serde_json::to_string_pretty(&par8).expect("par8 json"),
+        baseline_json
+    );
+}
+
+#[test]
+fn suite_filters_scope_required_capabilities_and_fail_closed() {
+    let root = scratch("suite-filter");
+    write(
+        &root,
+        "manifest.json",
+        &manifest_with(
+            r#"{"id": "transport", "suite": "typed-records/transport", "path": "typed-records/transport.json"},
+               {"id": "launcher", "suite": "ui/launcher", "path": "ui/launcher.json"}"#,
+        ),
+    );
+    copy_fixture(&root, "typed-records/transport.json");
+    copy_fixture(&root, "ui/launcher.json");
+    write(
+        &root,
+        "required.json",
+        &required_for(
+            &root,
+            r#"{
+              "capability": "typed-records",
+              "change": "add-preserves-record-model",
+              "suites": ["typed-records/transport"]
+            },
+            {
+              "capability": "desktop-launcher",
+              "change": "add-ui-evaluation",
+              "suites": ["ui/launcher"]
+            },
+            {
+              "capability": "workspace-transactions",
+              "change": "add-canonical-workspace",
+              "suites": ["workspace/no-such-runner"]
+            }"#,
+        ),
+    );
+    let required = read_required(&root);
+
+    let filtered = mneme_eval::run_with_options(
+        &root,
+        &required,
+        None,
+        &mneme_eval::RunOptions {
+            suite_filters: vec!["typed-records".to_owned()],
+            jobs: 2,
+        },
+    )
+    .expect("filtered typed-records run");
+    assert!(filtered.satisfied);
+    assert_eq!(filtered.suites.len(), 1);
+    assert_eq!(filtered.suites[0].id, "typed-records/transport");
+    assert_eq!(filtered.capabilities.len(), 1);
+    assert_eq!(filtered.capabilities[0].capability, "typed-records");
+
+    let multi = mneme_eval::run_with_options(
+        &root,
+        &required,
+        None,
+        &mneme_eval::RunOptions {
+            suite_filters: vec!["launcher".to_owned(), "transport".to_owned()],
+            jobs: 2,
+        },
+    )
+    .expect("repeatable suite filters");
+    assert!(multi.satisfied);
+    let ids: Vec<&str> = multi.suites.iter().map(|suite| suite.id.as_str()).collect();
+    assert_eq!(ids, vec!["typed-records/transport", "ui/launcher"]);
+
+    let unmatched = mneme_eval::run_with_options(
+        &root,
+        &required,
+        None,
+        &mneme_eval::RunOptions {
+            suite_filters: vec!["no-such-suite-pattern".to_owned()],
+            jobs: 1,
+        },
+    )
+    .expect_err("unmatched filter fails closed");
+    assert!(unmatched.to_string().contains("no suites matched"));
+
+    let empty_filter = mneme_eval::run_with_options(
+        &root,
+        &required,
+        None,
+        &mneme_eval::RunOptions {
+            suite_filters: vec!["   ".to_owned()],
+            jobs: 1,
+        },
+    )
+    .expect_err("empty filter fails closed");
+    assert!(empty_filter.to_string().contains("must not be empty"));
+
+    let zero_jobs = mneme_eval::run_with_options(
+        &root,
+        &required,
+        None,
+        &mneme_eval::RunOptions {
+            suite_filters: Vec::new(),
+            jobs: 0,
+        },
+    )
+    .expect_err("jobs=0 fails closed");
+    assert!(zero_jobs.to_string().contains("at least 1"));
+}

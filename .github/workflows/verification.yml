@@ -1,14 +1,16 @@
 name: Verification
 
 # The specifications and PR fast checks (including mneme-notes Rust tests)
-# always run without a Rats deploy key.
+# always run without a Rats checkout.
 # The headless Rust fast lane runs on pull requests, pushes, and manual
-# dispatches whenever MNEME_RATS_DEPLOY_KEY is configured (`mneme-cli` and
-# `mneme-eval` currently depend on `mneme-desktop` -> private `vendor/rats`).
-# The ten-gate completion controller runs on main only when that read-only Rats
-# deploy key is configured. See docs/hosted-verification.md for the subset,
-# administrator setup, and public input rewrites. Every action is pinned by
-# commit SHA.
+# dispatches using headless default features (`mneme-notes`, `mneme-app`,
+# `mneme-cli`, `mneme-eval` without `desktop-ui`, so `mneme-desktop`, `iced`,
+# and Rats crates are never compiled; the pinned public HTTPS `vendor/rats`
+# checkout is materialized only so Cargo can parse workspace member
+# `crates/mneme-desktop/Cargo.toml` during workspace resolution).
+# The ten-gate completion controller runs on main. See
+# docs/hosted-verification.md for the subset, administrator setup, and public
+# input rewrites. Every action is pinned by commit SHA.
 on:
   push:
     branches:
@@ -128,14 +130,26 @@ jobs:
           octet_bin="$(nix eval --no-update-lock-file --raw .#apps.x86_64-linux.octet-guard.program)"
           test -x "$octet_bin"
           "$octet_bin" guard --changed-only --diff-base "$BASE_SHA" --fail-on-errors
+      - name: Run Vein seams ratchet on PR-changed Rust files
+        if: github.event_name == 'pull_request'
+        env:
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+        run: |
+          octet_bin="$(nix eval --no-update-lock-file --raw .#apps.x86_64-linux.octet-guard.program)"
+          test -x "$octet_bin"
+          "$octet_bin" seams --changed-only --diff-base "$BASE_SHA" .
       - name: Remove temporary git config
         if: always()
         run: rm -f "$RUNNER_TEMP/mneme_gitconfig"
 
   headless_rust:
     name: Headless Rust fast lane
-    # `mneme-cli` and `mneme-eval` depend on `mneme-desktop` -> `vendor/rats`,
-    # so this fast lane materializes the pinned public Rats checkout over HTTPS.
+    # Runs headless default features on `mneme-notes`, `mneme-app`, `mneme-cli`,
+    # and `mneme-eval` (without `desktop-ui`, so `mneme-desktop`, `iced`,
+    # `iced-widgets`, and `ratcore` are never compiled). The lightweight public
+    # HTTPS `vendor/rats` checkout is materialized solely because Cargo requires
+    # workspace member `crates/mneme-desktop/Cargo.toml`'s path targets on disk
+    # during workspace manifest resolution.
     runs-on: ubuntu-24.04
     timeout-minutes: 90
     env:
@@ -188,10 +202,10 @@ jobs:
           GIT_TERMINAL_PROMPT=0
           bash -euo pipefail -c '
             cargo fmt -p mneme-notes -p mneme-app -p mneme-cli -p mneme-eval -- --check
-            cargo clippy --locked -p mneme-notes -p mneme-app -p mneme-cli -p mneme-eval --all-targets --all-features -- -D warnings
+            cargo clippy --locked -p mneme-notes -p mneme-app -p mneme-cli -p mneme-eval --all-targets -- -D warnings
             cargo nextest run --locked -p mneme-notes -p mneme-app -p mneme-cli -p mneme-eval
             cargo test --locked --doc -p mneme-notes -p mneme-app -p mneme-cli -p mneme-eval
-            cargo-octet check --cache -p mneme-notes -p mneme-app -p mneme-cli -p mneme-eval -- --all-targets --all-features --ignore-rust-version
+            cargo-octet check --cache -p mneme-notes -p mneme-app -p mneme-cli -p mneme-eval -- --all-targets --ignore-rust-version
           '
       - name: Remove temporary git config
         if: always()
