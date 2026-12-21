@@ -1,12 +1,14 @@
 #!/usr/bin/env node
-// Atomically pin OnixResearch/mneme-core to one exact commit revision across all 5 files:
+// Atomically pin OnixResearch/mneme-core to one exact commit revision across all 5 pin files
+// plus the content-bound kernel traceability pilot receipt:
 //   1. Cargo.toml (all 12 workspace engine crates)
 //   2. Cargo.lock
 //   3. crates/mneme-android/Cargo.lock
 //   4. flake.nix (mnemeCore.url and coreCargoSource)
 //   5. flake.lock (mnemeCore input)
+//   6. .cairn/traceability/pilot-receipt.json (regenerated when pilot manifest exists)
 import { spawnSync } from 'node:child_process';
-import { readFile, writeFile } from 'node:fs/promises';
+import { access, readFile, writeFile } from 'node:fs/promises';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import {
@@ -23,6 +25,9 @@ const PIN_FILES = [
   'flake.nix',
   'flake.lock',
 ];
+const TRACEABILITY_MANIFEST_REL = '.cairn/traceability/pilot-manifest.json';
+const TRACEABILITY_RECEIPT_REL = '.cairn/traceability/pilot-receipt.json';
+const TRACEABILITY_SCRIPT_REL = 'scripts/verify-traceability-pilot.mjs';
 
 function run(label, command, args, cwd = root) {
   const result = spawnSync(command, args, {
@@ -97,6 +102,15 @@ function updateFlakeNix(text, revision) {
   return updated;
 }
 
+async function exists(relPath) {
+  try {
+    await access(path.join(root, relPath));
+    return true;
+  } catch {
+    return false;
+  }
+}
+
 async function main() {
   const targetRev = resolveFullRevision(process.argv[2]);
   console.log(`Pinning OnixResearch/mneme-core to ${targetRev} (${CORE_REPO_URL}) across 5 files...`);
@@ -104,6 +118,11 @@ async function main() {
   const backups = new Map();
   for (const rel of PIN_FILES) {
     backups.set(rel, await readFile(path.join(root, rel), 'utf8'));
+  }
+  const hasTraceabilityPilot = (await exists(TRACEABILITY_MANIFEST_REL)) && (await exists(TRACEABILITY_SCRIPT_REL));
+  const hadTraceabilityReceipt = hasTraceabilityPilot && (await exists(TRACEABILITY_RECEIPT_REL));
+  if (hadTraceabilityReceipt) {
+    backups.set(TRACEABILITY_RECEIPT_REL, await readFile(path.join(root, TRACEABILITY_RECEIPT_REL), 'utf8'));
   }
 
   try {
@@ -137,8 +156,18 @@ async function main() {
       throw new Error(`Pinned revision mismatch: expected ${targetRev}, verified ${verified.revision}`);
     }
     console.log(`Verified all 5 core pin files match ${verified.revision} (narHash: ${verified.narHash}).`);
+
+    // 6. Regenerate the committed kernel traceability pilot receipt so it stays in lockstep.
+    if (hasTraceabilityPilot) {
+      const receiptOut = run(
+        'regenerate kernel traceability pilot receipt',
+        process.execPath,
+        [TRACEABILITY_SCRIPT_REL, 'generate', '--format', 'human'],
+      ).trim();
+      console.log(`  [traceability] ${receiptOut}`);
+    }
   } catch (error) {
-    console.error(`Pinning failed; restoring all 5 pin files to prior state: ${error.message}`);
+    console.error(`Pinning failed; restoring backed-up pin files to prior state: ${error.message}`);
     for (const [rel, content] of backups) {
       await writeFile(path.join(root, rel), content, 'utf8');
     }

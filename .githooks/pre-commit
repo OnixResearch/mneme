@@ -1,19 +1,62 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-# Fast (<30ms) Tier-0 Octet guard + Vein seams check on staged/changed files.
+# Fast (<300ms) staged-only multi-gate pre-commit hook:
+#   1. Reject forbidden npm/JS package manifests and lockfiles in staged files.
+#   2. Check `rustfmt --edition 2024 --check` on staged `.rs` files (if any).
+#   3. Run `node scripts/openspec.mjs validate --all --strict --no-interactive`
+#      when any staged file touches `openspec/`.
+#   4. Run Tier-0 `cargo-octet guard` + Vein `cargo-octet seams` (if installed).
 # Enabled locally via `just install-hooks` (`git config core.hooksPath .githooks`).
-if ! command -v cargo-octet >/dev/null 2>&1; then
-  exit 0
+
+staged_rs=()
+forbidden_manifests=()
+touches_openspec=0
+
+while IFS= read -r -d '' file; do
+  base="${file##*/}"
+  case "$base" in
+    package.json|package-lock.json|yarn.lock|pnpm-lock.yaml|bun.lock|bun.lockb|npm-shrinkwrap.json)
+      forbidden_manifests+=("$file")
+      ;;
+  esac
+  if [[ "$file" == openspec/* ]]; then
+    touches_openspec=1
+  fi
+  if [[ "$file" == *.rs && "$file" != vendor/* && -f "$file" ]]; then
+    staged_rs+=("$file")
+  fi
+done < <(git diff --cached --name-only --diff-filter=ACMR -z)
+
+# Also trigger OpenSpec validation if a staged deletion touches `openspec/`.
+if [ "$touches_openspec" -eq 0 ] && [ -n "$(git diff --cached --name-only --diff-filter=D -- openspec/)" ]; then
+  touches_openspec=1
 fi
 
-guard_args=(guard --changed-only --fail-on-errors)
-daemon_socket="${MNEME_OCTET_DAEMON_SOCKET:-.runtime/octet-daemon.sock}"
-if [ -S "$daemon_socket" ]; then
-  guard_args+=(--daemon-socket "$daemon_socket")
+if [ "${#forbidden_manifests[@]}" -gt 0 ]; then
+  for manifest in "${forbidden_manifests[@]}"; do
+    echo "pre-commit: $manifest: npm/JavaScript package manifests and lockfiles are forbidden; planning tooling and thin SDKs use Node 22+ stdlib with zero npm dependencies" >&2
+  done
+  exit 1
 fi
 
-cargo-octet "${guard_args[@]}"
-if git rev-parse --verify HEAD >/dev/null 2>&1; then
-  cargo-octet seams --changed-only --diff-base HEAD .
+if [ "${#staged_rs[@]}" -gt 0 ] && command -v rustfmt >/dev/null 2>&1; then
+  rustfmt --edition 2024 --check "${staged_rs[@]}"
+fi
+
+if [ "$touches_openspec" -eq 1 ] && [ -f scripts/openspec.mjs ] && command -v node >/dev/null 2>&1; then
+  node scripts/openspec.mjs validate --all --strict --no-interactive
+fi
+
+if command -v cargo-octet >/dev/null 2>&1; then
+  guard_args=(guard --changed-only --fail-on-errors)
+  daemon_socket="${MNEME_OCTET_DAEMON_SOCKET:-.runtime/octet-daemon.sock}"
+  if [ -S "$daemon_socket" ]; then
+    guard_args+=(--daemon-socket "$daemon_socket")
+  fi
+
+  cargo-octet "${guard_args[@]}"
+  if git rev-parse --verify HEAD >/dev/null 2>&1; then
+    cargo-octet seams --changed-only --diff-base HEAD .
+  fi
 fi

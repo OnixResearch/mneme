@@ -25,6 +25,17 @@ rust-test:
 test-fast *args:
     cargo nextest run --locked --workspace --all-features {{args}}
 
+# Build `mneme` and `mnemed` and run the Python and TypeScript SDK test suites.
+test-sdks:
+    #!/usr/bin/env bash
+    set -euo pipefail
+    cargo build --locked -p mneme-cli --bin mneme --bin mnemed
+    target_dir="${CARGO_TARGET_DIR:-$PWD/target}"
+    export MNEME_BIN="${MNEME_BIN:-$target_dir/debug/mneme}"
+    export MNEMED_BIN="${MNEMED_BIN:-$target_dir/debug/mnemed}"
+    python3 -m unittest discover -s sdks/python/tests -v
+    node --test sdks/typescript/tests/sdk.test.mts
+
 # Fast Tier-0 pure-syn guard (<10ms per file, zero rustc/dylint) over specified
 # paths or git-changed/untracked `.rs`/`.ncl`/`.nssa` files relative to HEAD.
 [positional-arguments]
@@ -51,7 +62,7 @@ daemon socket=".runtime/octet-daemon.sock":
     mkdir -p "$(dirname "{{socket}}")"
     exec cargo-octet daemon --socket "{{socket}}" --repo .
 
-# Install the tracked `.githooks/` hooks (including the `<30ms` Tier-0 pre-commit hook).
+# Install the tracked `.githooks/` hooks (including the `<300ms` staged-only multi-gate pre-commit hook).
 install-hooks:
     git config core.hooksPath .githooks
     test -x .githooks/pre-commit
@@ -73,7 +84,8 @@ proofs:
     node scripts/verify-core-dependency.mjs proofs
 
 # Atomically pin OnixResearch/mneme-core across Cargo.toml, Cargo.lock,
-# crates/mneme-android/Cargo.lock, flake.nix, and flake.lock.
+# crates/mneme-android/Cargo.lock, flake.nix, flake.lock, and the kernel
+# traceability pilot receipt.
 pin-core rev:
     node scripts/pin-core.mjs {{rev}}
 
