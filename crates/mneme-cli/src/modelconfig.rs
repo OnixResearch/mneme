@@ -234,6 +234,7 @@ pub(crate) fn generative(
 
 #[cfg(all(test, target_os = "linux"))]
 mod tests {
+    // octet-allow: test module; allow expect_used in linux hangup-ignore child test
     #![allow(unknown_lints, no_expect, clippy::expect_used)]
 
     /// Set in the re-executed child that runs with hangup ignored.

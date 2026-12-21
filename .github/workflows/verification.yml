@@ -115,7 +115,7 @@ jobs:
           git config --file "$config" --add url."https://github.com/OnixResearch/".insteadOf "git+ssh://git@github.com/OnixResearch/"
           git config --file "$config" --add url."https://github.com/OnixResearch/".insteadOf "git@github.com:OnixResearch/"
           echo "GIT_CONFIG_GLOBAL=$config" >>"$GITHUB_ENV"
-      - name: Run Rats-free Nix Tier-0 guard check over Nickel policy and workflows
+      - name: Run Rats-free zero-dylint Nix Tier-0 guard check
         run: >-
           nix build --no-link --no-update-lock-file --print-build-logs
           .#checks.x86_64-linux.octet-guard
@@ -125,40 +125,9 @@ jobs:
           BASE_SHA: ${{ github.event.pull_request.base.sha }}
         run: |
           git fetch --no-tags --depth=1 origin "$BASE_SHA"
-          mapfile -t changed < <(git diff --name-only --diff-filter=ACMR "$BASE_SHA"...HEAD -- '*.rs' '*.ncl')
-          if [ ${#changed[@]} -eq 0 ]; then
-            echo "octet guard: no changed .rs/.ncl files in PR"
-            exit 0
-          fi
-          octet_bin="$(nix eval --no-update-lock-file --raw .#apps.x86_64-linux.octet.program)"
+          octet_bin="$(nix eval --no-update-lock-file --raw .#apps.x86_64-linux.octet-guard.program)"
           test -x "$octet_bin"
-          status=0
-          for file in "${changed[@]}"; do
-            [ -f "$file" ] || continue
-            case "$file" in
-              *.ncl)
-                if ! "$octet_bin" guard "$file" --fail-on-findings; then
-                  status=1
-                fi
-                ;;
-              */tests/*|*_tests.rs|*/tests.rs)
-                # Skip test modules until upstream `cargo-octet guard` recognizes file-path test modules.
-                continue
-                ;;
-              *.rs)
-                json="$("$octet_bin" guard "$file" --output-format json)"
-                count="$(printf '%s' "$json" | jq '.finding_count')"
-                errors="$(printf '%s' "$json" | jq '[.findings[]? | select(.severity == "error")] | length')"
-                if [ "$count" -gt 0 ]; then
-                  "$octet_bin" guard "$file" || true
-                fi
-                if [ "$errors" -gt 0 ]; then
-                  status=1
-                fi
-                ;;
-            esac
-          done
-          exit "$status"
+          "$octet_bin" guard --changed-only --diff-base "$BASE_SHA" --fail-on-errors
       - name: Remove temporary git config
         if: always()
         run: rm -f "$RUNNER_TEMP/mneme_gitconfig"

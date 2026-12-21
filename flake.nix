@@ -4,7 +4,7 @@
   inputs = {
     # Pinned Octet checked path: lint runner, Dylint library, and its toolchain.
     # Octet remains a development/CI tool; it is not linked into Mneme.
-    octet.url = "git+https://github.com/OnixResearch/octet?rev=1a8d55c0ecb300759f59e737ec48b632ee719030";
+    octet.url = "git+https://github.com/OnixResearch/octet?rev=8d6172241cde716c2c8549a0731c0f0a2c6f4f85";
     # Public engine source is fetched during flake evaluation and content-pinned
     # by flake.lock. Cargo uses the same immutable Git revision.
     mnemeCore = {
@@ -311,6 +311,11 @@
             program = "${octet.packages.${system}.cargo-octet}/bin/cargo-octet";
             meta.description = "Pinned Octet lint runner";
           };
+          octet-guard = {
+            type = "app";
+            program = "${octet.packages.${system}.cargo-octet-guard}/bin/cargo-octet";
+            meta.description = "Lightweight zero-dylint Octet Tier-0 guard/seams/LSP binary";
+          };
         }
       );
 
@@ -353,19 +358,18 @@
             ++ nativeUiLibraries
             ++ nativeAudioLibraries;
           };
-          # Fast Rats-free Tier-0 guard over tracked Nickel policy & workflow files.
+          # Fast Rats-free, zero-dylint Tier-0 guard over Nickel policy/workflows,
+          # pure-core `mneme-notes`, and all workspace Rust error-severity rules.
           octetGuard =
             pkgs.runCommand "mneme-octet-guard-check"
               {
-                nativeBuildInputs = [ octet.packages.${system}.cargo-octet ];
+                nativeBuildInputs = [ octet.packages.${system}.cargo-octet-guard ];
               }
               ''
                 cd ${self}
-                for file in .cairn/*.ncl workflows/*.ncl; do
-                  if [ -f "$file" ]; then
-                    cargo-octet guard "$file" --fail-on-findings
-                  fi
-                done
+                cargo-octet guard .cairn workflows --fail-on-findings
+                cargo-octet guard crates/mneme-notes/src --pure-core --fail-on-findings
+                cargo-octet guard crates --fail-on-errors
                 touch "$out"
               '';
           # Cargo resolves the entire workspace even for `cargo test -p`.

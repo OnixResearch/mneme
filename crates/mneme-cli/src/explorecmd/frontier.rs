@@ -622,6 +622,7 @@ fn collect_cross_scope_entity_sparks(
     }
 }
 
+// octet-allow: internal helper forwarding already-borrowed frontier scan context
 #[allow(clippy::too_many_arguments)]
 fn emit_entity_group_sparks(
     vault_name: &str,

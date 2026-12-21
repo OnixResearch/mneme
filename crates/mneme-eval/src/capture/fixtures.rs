@@ -3,8 +3,7 @@
 /// The acceptance suite these cases belong to.
 const SUITE: &str = "evaluation/capture";
 
-// Decoded once per fixture case and matched immediately; boxing the scored
-// variant would only add an indirection.
+// octet-allow: decoded once per fixture case and matched immediately; boxing would only add indirection
 #[allow(clippy::large_enum_variant)]
 #[derive(serde::Deserialize)]
 #[serde(
