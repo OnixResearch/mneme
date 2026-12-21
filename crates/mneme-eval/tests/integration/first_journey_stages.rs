@@ -1824,7 +1824,7 @@ fn the_gate_requires_one_build_and_protocol() -> Result {
 }
 
 /// The source-tree reading `build.rs` compiles into the provenance fields.
-#[path = "../build/provenance.rs"]
+#[path = "../../build/provenance.rs"]
 mod provenance;
 
 /// Run `git` in the scratch repository at `root`, with no user configuration.

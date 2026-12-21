@@ -2,10 +2,10 @@
 //! - Capability #2: Interactive Counterfactuals ("Assume False" blast radius + "Why Not?")
 //! - Capability #6: Epistemic Time-Lapse (Belief Weather Map)
 
-#[path = "../src/explorecmd/counterfactual.rs"]
+#[path = "../../src/explorecmd/counterfactual.rs"]
 pub mod counterfactual;
 
-#[path = "../src/explorecmd/timelapse.rs"]
+#[path = "../../src/explorecmd/timelapse.rs"]
 pub mod timelapse;
 
 #[test]

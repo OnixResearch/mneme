@@ -3,7 +3,6 @@
 //! - `#68` PageIndex hierarchical tree-navigation recall (`mneme memory tree-nav`)
 //! - `#80` NeurOWL ontology bridge-axiom abduction (`mneme memory abduce-axioms`)
 //! - `#104` ALBI iterative Prolog rule induction (`mneme memory induce-rules`)
-#![cfg_attr(dylint_lib = "octet", feature(register_tool), register_tool(octet))]
 
 type TestResult = Result<(), Box<dyn std::error::Error>>;
 

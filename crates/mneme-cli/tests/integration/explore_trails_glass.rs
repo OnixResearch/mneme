@@ -2,14 +2,13 @@
 //! Atlas Notes), #5 (Zoomable Glass Citations with Source Drift), and
 //! #7 (Memex Trails + One-Click Crystallize).
 
-#![forbid(unsafe_code)]
 #![allow(clippy::expect_used, clippy::unwrap_used)]
 
-#[path = "../src/explorecmd/atlas_note.rs"]
+#[path = "../../src/explorecmd/atlas_note.rs"]
 mod atlas_note;
-#[path = "../src/explorecmd/peek.rs"]
+#[path = "../../src/explorecmd/peek.rs"]
 mod peek;
-#[path = "../src/explorecmd/trail.rs"]
+#[path = "../../src/explorecmd/trail.rs"]
 mod trail;
 
 use std::collections::BTreeMap;

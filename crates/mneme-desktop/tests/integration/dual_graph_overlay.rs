@@ -1,6 +1,5 @@
 //! End-to-end integration tests for the Desktop Graph Explorer Dual-Graph
 //! Coverage Overlay (`OnixResearch/mneme#139`).
-#![forbid(unsafe_code)]
 #![allow(clippy::expect_used)]
 
 use mneme_desktop::model::cluster::surface::{

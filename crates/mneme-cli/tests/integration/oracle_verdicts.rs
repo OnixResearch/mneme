@@ -3,7 +3,6 @@
 //! fixture, its scope isolation, its exclusion of forgotten artifacts, its
 //! authoritative-provenance rule, receipt validation, and derived-label
 //! isolation.
-#![cfg_attr(dylint_lib = "octet", feature(register_tool), register_tool(octet))]
 
 const SCOPE: &str = "project:oracle-lab";
 
