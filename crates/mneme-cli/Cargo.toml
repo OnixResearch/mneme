@@ -16,12 +16,18 @@ path = "src/main.rs"
 name = "mnemed"
 path = "src/bin/mnemed.rs"
 
+[features]
+default = []
+# Enables desktop-UI evaluation suites in `mneme eval` (pulls `mneme-desktop`
+# and `iced` transitively via `mneme-eval/desktop-ui`).
+desktop-ui = ["mneme-eval/desktop-ui"]
+
 [dependencies]
+mneme-app.workspace = true
 mneme-core.workspace = true
 mneme-store.workspace = true
 mneme-memory.workspace = true
 mneme-retention.workspace = true
-mneme-desktop.workspace = true
 mneme-doc.workspace = true
 mneme-eval.workspace = true
 mneme-api.workspace = true
@@ -54,6 +60,9 @@ tree-sitter-typescript.workspace = true
 
 [dev-dependencies]
 ed25519-dalek = "=2.2.0"
+# Temporary dev-only dep until `tests/{cli,direction,explore_trails_glass}.rs`
+# switch their headless `mneme_desktop::{model,notes}` paths to `mneme_app`.
+mneme-desktop.workspace = true
 
 [lints]
 workspace = true

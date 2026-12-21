@@ -5,6 +5,12 @@ version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
 
+[features]
+default = []
+# Enables the 8 desktop-UI acceptance suites (`ui/{render,visual,reach,remember,themes,keys,companion,reading}`)
+# that depend on `mneme-desktop` and `iced`.
+desktop-ui = ["dep:mneme-desktop", "dep:iced"]
+
 [dependencies]
 blake3.workspace = true
 # The epistemic-benchmark command parses its process arguments.
@@ -12,7 +18,9 @@ clap.workspace = true
 ed25519-dalek = "=2.2.0"
 image.workspace = true
 # The phone shell's capture editor takes iced editor actions.
-iced = { git = "https://github.com/ibaryshnikov/iced", rev = "1296490", default-features = false }
+iced = { git = "https://github.com/ibaryshnikov/iced", rev = "1296490", default-features = false, optional = true }
+mneme-app.workspace = true
+mneme-desktop = { workspace = true, optional = true }
 mneme-kernel.workspace = true
 mneme-core.workspace = true
 mneme-store.workspace = true
@@ -24,7 +32,6 @@ mneme-datalog.workspace = true
 mneme-recall.workspace = true
 mneme-api.workspace = true
 mneme-doc.workspace = true
-mneme-desktop.workspace = true
 mneme-notes.workspace = true
 rustix = { workspace = true, features = ["fs"] }
 serde.workspace = true
@@ -32,6 +39,11 @@ serde_json.workspace = true
 sha2.workspace = true
 tempfile.workspace = true
 wat.workspace = true
+
+[dev-dependencies]
+# Temporary dev-only dep until `tests/first_journey_stages.rs` switches its
+# 3 headless `mneme_desktop::{model,notes}` references to `mneme_app`.
+mneme-desktop.workspace = true
 
 [build-dependencies]
 blake3.workspace = true

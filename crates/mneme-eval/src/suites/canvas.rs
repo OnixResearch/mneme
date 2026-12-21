@@ -44,8 +44,8 @@ fn run_case(case: &crate::cases::Case) -> Result<(), String> {
     }
 }
 
-fn empty_document() -> mneme_desktop::model::canvas::Document {
-    mneme_desktop::model::canvas::Document {
+fn empty_document() -> mneme_app::model::canvas::Document {
+    mneme_app::model::canvas::Document {
         nodes: Vec::new(),
         edges: Vec::new(),
         extra: std::collections::BTreeMap::new(),
@@ -63,7 +63,7 @@ pub fn run(
 fn round_trip_case(case: &crate::cases::Case) -> Result<(), String> {
     let expected: RoundTripExpectation = super::ui::decode(case)?;
     let source = serde_json::to_vec(&expected.document).map_err(|error| error.to_string())?;
-    let document = mneme_desktop::model::canvas::Document::parse(&source)?;
+    let document = mneme_app::model::canvas::Document::parse(&source)?;
     let saved = document.to_json()?;
     let actual: serde_json::Value =
         serde_json::from_slice(&saved).map_err(|error| error.to_string())?;
@@ -81,12 +81,12 @@ fn saved_case(case: &crate::cases::Case) -> Result<(), String> {
     let group = document.add_group()?;
     document.connect(
         &text,
-        mneme_desktop::model::canvas::Side::Right,
+        mneme_app::model::canvas::Side::Right,
         &group,
-        mneme_desktop::model::canvas::Side::Left,
+        mneme_app::model::canvas::Side::Left,
     )?;
     let saved = document.to_json()?;
-    let reopened = mneme_desktop::model::canvas::Document::parse(&saved)?;
+    let reopened = mneme_app::model::canvas::Document::parse(&saved)?;
     let node_types: Vec<String> = reopened
         .nodes
         .iter()
@@ -113,7 +113,7 @@ fn rename_case(case: &crate::cases::Case) -> Result<(), String> {
     let change = vault
         .rename_note(
             document_id,
-            mneme_desktop::notes::creation::RenameRequest {
+            mneme_app::notes::creation::RenameRequest {
                 title: &expected.title,
                 path: &expected.new_path,
             },
@@ -124,10 +124,10 @@ fn rename_case(case: &crate::cases::Case) -> Result<(), String> {
 
 fn seed_rename_member(
     folder: &std::path::Path,
-) -> Result<(mneme_desktop::notes::Vault, mneme_core::RecordId), String> {
+) -> Result<(mneme_app::notes::Vault, mneme_core::RecordId), String> {
     let scope = mneme_core::ScopeId::new(mneme_core::ScopeClass::Project, "canvas")
         .map_err(|error| error.to_string())?;
-    let vault = mneme_desktop::notes::Vault::ensure_folder(folder, "canvas-suite", scope)
+    let vault = mneme_app::notes::Vault::ensure_folder(folder, "canvas-suite", scope)
         .map_err(|error| error.to_string())?;
     let document_id = vault
         .create_note("Original", mneme_notes::Format::Markdown)
@@ -136,7 +136,7 @@ fn seed_rename_member(
 }
 
 fn seed_member_reference(
-    vault: &mneme_desktop::notes::Vault,
+    vault: &mneme_app::notes::Vault,
     folder: &std::path::Path,
     document_id: mneme_core::RecordId,
     canvas_path: &str,
@@ -150,7 +150,7 @@ fn seed_member_reference(
         .ok_or_else(|| "created note is absent from the folder index".to_owned())?;
     let mut document = empty_document();
     document.add_file(&old_path)?;
-    mneme_desktop::model::canvas::Store::create(folder, canvas_path, &document)?;
+    mneme_app::model::canvas::Store::create(folder, canvas_path, &document)?;
     Ok(())
 }
 
@@ -159,7 +159,7 @@ fn verify_member_path(
     expected: &RenameExpectation,
     actual_path: &str,
 ) -> Result<(), String> {
-    let saved = mneme_desktop::model::canvas::Store::read(folder, &expected.canvas_path)?;
+    let saved = mneme_app::model::canvas::Store::read(folder, &expected.canvas_path)?;
     if actual_path != expected.new_path
         || saved.nodes.first().and_then(|node| node.file.as_deref())
             != Some(expected.new_path.as_str())
@@ -176,8 +176,8 @@ fn verify_member_path(
 fn geometry_case(case: &crate::cases::Case) -> Result<(), String> {
     let expected: GeometryExpectation = super::ui::decode(case)?;
     let source = serde_json::to_vec(&expected.document).map_err(|error| error.to_string())?;
-    let document = mneme_desktop::model::canvas::Document::parse(&source)?;
-    let point = mneme_desktop::model::canvas::Point {
+    let document = mneme_app::model::canvas::Document::parse(&source)?;
+    let point = mneme_app::model::canvas::Point {
         x: expected.point.0,
         y: expected.point.1,
     };

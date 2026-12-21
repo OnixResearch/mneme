@@ -23,32 +23,29 @@ pub(super) enum Action {
 
 pub(super) fn settings(
     file: Option<&std::path::Path>,
-) -> Result<mneme_desktop::notes::workers::handwriting::Settings, crate::CliError> {
+) -> Result<mneme_app::notes::workers::handwriting::Settings, crate::CliError> {
     if let Some(file) = file {
         let json = super::read_file(file, 32 * 1024)?;
-        return mneme_desktop::notes::workers::handwriting::Settings::from_json(
+        return mneme_app::notes::workers::handwriting::Settings::from_json(
             std::str::from_utf8(&json).map_err(super::failure)?,
         )
         .map_err(crate::CliError::Message);
     }
-    let directory = mneme_desktop::notes::prefs::Store::directory();
-    mneme_desktop::notes::workers::handwriting::Settings::load(directory.as_deref()).map_err(crate::CliError::Message)?
+    let directory = mneme_app::notes::prefs::Store::directory();
+    mneme_app::notes::workers::handwriting::Settings::load(directory.as_deref()).map_err(crate::CliError::Message)?
         .ok_or_else(|| crate::CliError::Message("handwriting recognition is not configured; write handwriting.json or pass --handwriting. Originals remain usable without it".to_owned()))
 }
 
 pub(super) fn run(args: &Args, action: Action) -> Result<std::process::ExitCode, crate::CliError> {
     let settings = settings(args.handwriting.as_deref())?;
-    let vault = mneme_desktop::notes::Vault::open(
+    let vault = mneme_app::notes::Vault::open(
         &args.root,
-        mneme_desktop::notes::workers::handwriting::RECOGNITION_ACTOR,
+        mneme_app::notes::workers::handwriting::RECOGNITION_ACTOR,
         crate::parse_scope_id(&args.scope)?,
     );
-    let mut job = mneme_desktop::notes::workers::handwriting::job(
-        &vault,
-        super::pin(&args.capture)?,
-        &settings,
-    )
-    .map_err(crate::CliError::Message)?;
+    let mut job =
+        mneme_app::notes::workers::handwriting::job(&vault, super::pin(&args.capture)?, &settings)
+            .map_err(crate::CliError::Message)?;
     if args.request != 0 {
         job.job_id = format!("{}-reprocess-{}", job.job_id, args.request);
     }

@@ -268,10 +268,10 @@ fn checklist_case(case: &crate::cases::Case) -> Result<(), String> {
         .map_err(|error| error.to_string())?;
     super::ui::save_note(&vault, note, &expectation.source)?;
     let tasks = |source: &str| -> Vec<(usize, bool)> {
-        mneme_desktop::preview::parse(source)
+        mneme_app::preview::parse(source)
             .iter()
             .filter_map(|block| {
-                if let mneme_desktop::preview::Block::List { items, .. } = block {
+                if let mneme_app::preview::Block::List { items, .. } = block {
                     Some(items)
                 } else {
                     None
@@ -315,31 +315,31 @@ fn checklist_case(case: &crate::cases::Case) -> Result<(), String> {
 
 fn table_case(case: &crate::cases::Case) -> Result<(), String> {
     let expectation: TableExpectation = super::ui::decode(case)?;
-    let text = |cells: &[Vec<mneme_desktop::preview::Span>]| -> Vec<String> {
+    let text = |cells: &[Vec<mneme_app::preview::Span>]| -> Vec<String> {
         cells
             .iter()
             .map(|cell| {
                 cell.iter()
                     .map(|span| match span {
-                        mneme_desktop::preview::Span::Text(text)
-                        | mneme_desktop::preview::Span::Strong(text)
-                        | mneme_desktop::preview::Span::Emphasis(text)
-                        | mneme_desktop::preview::Span::Code(text) => text.clone(),
-                        mneme_desktop::preview::Span::Link { label, .. } => label.clone(),
-                        mneme_desktop::preview::Span::Math { source, .. }
-                        | mneme_desktop::preview::Span::FootnoteReference { source, .. } => {
+                        mneme_app::preview::Span::Text(text)
+                        | mneme_app::preview::Span::Strong(text)
+                        | mneme_app::preview::Span::Emphasis(text)
+                        | mneme_app::preview::Span::Code(text) => text.clone(),
+                        mneme_app::preview::Span::Link { label, .. } => label.clone(),
+                        mneme_app::preview::Span::Math { source, .. }
+                        | mneme_app::preview::Span::FootnoteReference { source, .. } => {
                             source.clone()
                         }
-                        mneme_desktop::preview::Span::LineBreak => " ".to_owned(),
+                        mneme_app::preview::Span::LineBreak => " ".to_owned(),
                     })
                     .collect()
             })
             .collect()
     };
-    let table = mneme_desktop::preview::parse(&expectation.source)
+    let table = mneme_app::preview::parse(&expectation.source)
         .into_iter()
         .find_map(|block| {
-            if let mneme_desktop::preview::Block::Table { header, rows, .. } = block {
+            if let mneme_app::preview::Block::Table { header, rows, .. } = block {
                 Some((header, rows))
             } else {
                 None

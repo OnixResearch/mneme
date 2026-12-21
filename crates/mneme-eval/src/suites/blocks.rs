@@ -111,7 +111,7 @@ fn vault_with(
 ) -> Result<
     (
         tempfile::TempDir,
-        mneme_desktop::notes::Vault,
+        mneme_app::notes::Vault,
         std::collections::HashMap<String, mneme_core::RecordId>,
     ),
     String,
@@ -127,14 +127,14 @@ fn vault_with(
 
 /// Commit one fixture note at its path, in the path's own format.
 fn create_authored_note(
-    vault: &mneme_desktop::notes::Vault,
+    vault: &mneme_app::notes::Vault,
     note: &Note,
 ) -> Result<mneme_core::RecordId, String> {
     let format = mneme_notes::Format::of_path(&note.path);
     vault
         .create_note_at_path(
             &note.path,
-            mneme_desktop::notes::creation::AuthoredNote {
+            mneme_app::notes::creation::AuthoredNote {
                 title: &note.title,
                 format,
                 source: &note.source,
@@ -199,7 +199,7 @@ fn resolution_case(case: &crate::cases::Case) -> Result<(), String> {
     let expectation: ResolutionExpectation = super::ui::decode(case)?;
     let (_temp, vault, documents) = vault_with(&expectation.notes)?;
     let from = document_of(&documents, &expectation.from)?;
-    let found = |vault: &mneme_desktop::notes::Vault| -> Result<Vec<(String, String)>, String> {
+    let found = |vault: &mneme_app::notes::Vault| -> Result<Vec<(String, String)>, String> {
         let index = vault.index().map_err(|error| error.to_string())?;
         let report = index
             .links(from)
@@ -224,18 +224,18 @@ fn resolution_case(case: &crate::cases::Case) -> Result<(), String> {
 }
 
 /// The text of a run of preview spans.
-fn plain(spans: &[mneme_desktop::preview::Span]) -> String {
+fn plain(spans: &[mneme_app::preview::Span]) -> String {
     spans
         .iter()
         .map(|span| match span {
-            mneme_desktop::preview::Span::Text(text)
-            | mneme_desktop::preview::Span::Strong(text)
-            | mneme_desktop::preview::Span::Emphasis(text)
-            | mneme_desktop::preview::Span::Code(text) => text.clone(),
-            mneme_desktop::preview::Span::Link { label, .. }
-            | mneme_desktop::preview::Span::FootnoteReference { label, .. } => label.clone(),
-            mneme_desktop::preview::Span::Math { source, .. } => source.clone(),
-            mneme_desktop::preview::Span::LineBreak => " ".to_owned(),
+            mneme_app::preview::Span::Text(text)
+            | mneme_app::preview::Span::Strong(text)
+            | mneme_app::preview::Span::Emphasis(text)
+            | mneme_app::preview::Span::Code(text) => text.clone(),
+            mneme_app::preview::Span::Link { label, .. }
+            | mneme_app::preview::Span::FootnoteReference { label, .. } => label.clone(),
+            mneme_app::preview::Span::Math { source, .. } => source.clone(),
+            mneme_app::preview::Span::LineBreak => " ".to_owned(),
         })
         .collect()
 }
@@ -244,15 +244,15 @@ fn embed_case(case: &crate::cases::Case) -> Result<(), String> {
     let expectation: EmbedExpectation = super::ui::decode(case)?;
     let (_temp, vault, _) = vault_with(&expectation.notes)?;
     let index = vault.index().map_err(|error| error.to_string())?;
-    let mneme_desktop::preview::transclusion::Embedded::Note { blocks, .. } =
-        mneme_desktop::preview::transclusion::resolve(&index, &expectation.target)
+    let mneme_app::preview::transclusion::Embedded::Note { blocks, .. } =
+        mneme_app::preview::transclusion::resolve(&index, &expectation.target)
     else {
         return Err("the block embed shows no note".to_owned());
     };
     let items: Vec<(usize, String)> = blocks
         .iter()
         .filter_map(|block| {
-            if let mneme_desktop::preview::Block::List { items, .. } = block {
+            if let mneme_app::preview::Block::List { items, .. } = block {
                 Some(items)
             } else {
                 None
@@ -267,8 +267,8 @@ fn embed_case(case: &crate::cases::Case) -> Result<(), String> {
             blocks.len()
         ));
     }
-    match mneme_desktop::preview::transclusion::resolve(&index, &expectation.missing_target) {
-        mneme_desktop::preview::transclusion::Embedded::Missing(reason)
+    match mneme_app::preview::transclusion::resolve(&index, &expectation.missing_target) {
+        mneme_app::preview::transclusion::Embedded::Missing(reason)
             if reason == expectation.missing_reason =>
         {
             Ok(())
@@ -285,7 +285,7 @@ fn rename_case(case: &crate::cases::Case) -> Result<(), String> {
     vault
         .rename_note(
             target,
-            mneme_desktop::notes::creation::RenameRequest {
+            mneme_app::notes::creation::RenameRequest {
                 title: &expectation.new_title,
                 path: &expectation.new_path,
             },
@@ -295,7 +295,7 @@ fn rename_case(case: &crate::cases::Case) -> Result<(), String> {
 }
 
 fn verify_relink(
-    vault: &mneme_desktop::notes::Vault,
+    vault: &mneme_app::notes::Vault,
     source: mneme_core::RecordId,
     expected: &str,
 ) -> Result<(), String> {

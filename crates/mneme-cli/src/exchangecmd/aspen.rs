@@ -2,7 +2,7 @@
 //!
 //! Preserves Mneme's Ed25519 peer-key trust, scope allowlists, and
 //! deletion-barrier-first import semantics by delegating bundle authoring and
-//! admission to `mneme_desktop::notes::exchange::{export, import}` while
+//! admission to `mneme_app::notes::exchange::{export, import}` while
 //! transporting signed bundles and asset chunks over an Aspen node Unix socket.
 //!
 //! The same socket also serves the bounded query, curator, and barrier RPC
@@ -129,7 +129,7 @@ pub(crate) struct ExchangeResponse {
     pub(crate) bytes_base64: Option<String>,
 }
 
-fn exchange_failure(error: mneme_desktop::notes::exchange::Error) -> crate::CliError {
+fn exchange_failure(error: mneme_app::notes::exchange::Error) -> crate::CliError {
     crate::CliError::Message(error.to_string())
 }
 
@@ -286,7 +286,7 @@ fn fenced_export(options: &PushOptions<'_>) -> Result<FencedExport, crate::CliEr
     for _ in 0..EXPORT_ATTEMPTS {
         let before = workspace_head(options.root)?;
         let staging = staging_directory()?;
-        let report = mneme_desktop::notes::exchange::export(
+        let report = mneme_app::notes::exchange::export(
             options.config,
             options.root,
             staging.path(),
@@ -536,7 +536,7 @@ pub(crate) fn pull(options: PullOptions<'_>) -> Result<serde_json::Value, crate:
         fetch_entry(&context, entry, &mut tally)?;
     }
     debug_assert!(tally.files <= entries.len());
-    let import_report = mneme_desktop::notes::exchange::import(
+    let import_report = mneme_app::notes::exchange::import(
         options.config,
         options.root,
         staging.path(),

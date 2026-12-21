@@ -253,10 +253,8 @@ fn ensure_product_modality(modality: crate::capture::Modality) -> Result<(), Str
     Err("product control must be audio or page".to_owned())
 }
 
-fn ensure_product_vault(
-    directory: &std::path::Path,
-) -> Result<mneme_desktop::notes::Vault, String> {
-    mneme_desktop::notes::Vault::ensure(
+fn ensure_product_vault(directory: &std::path::Path) -> Result<mneme_app::notes::Vault, String> {
+    mneme_app::notes::Vault::ensure(
         directory.join("workspace"),
         crate::capture::product::ACTOR,
         crate::capture::product::scope()?,
@@ -266,7 +264,7 @@ fn ensure_product_vault(
 
 fn import_product_control(
     directory: &std::path::Path,
-    vault: &mneme_desktop::notes::Vault,
+    vault: &mneme_app::notes::Vault,
     modality: crate::capture::Modality,
 ) -> Result<(mneme_core::RecordId, mneme_core::SourcePin, Vec<u8>), String> {
     if modality == crate::capture::Modality::Audio {
@@ -275,7 +273,7 @@ fn import_product_control(
             .import_audio(
                 &bytes,
                 "Capture control",
-                &mneme_desktop::model::media::intake::AudioOrigin::File {
+                &mneme_app::model::media::intake::AudioOrigin::File {
                     name: "control.wav".to_owned(),
                 },
             )
@@ -297,7 +295,7 @@ fn import_product_control(
 }
 
 fn read_original(
-    vault: &mneme_desktop::notes::Vault,
+    vault: &mneme_app::notes::Vault,
     modality: crate::capture::Modality,
     capture: mneme_core::SourcePin,
 ) -> Result<Vec<u8>, String> {
@@ -355,7 +353,7 @@ fn control_truth_case(modality: crate::capture::Modality) -> crate::capture::Tru
 }
 
 fn product_reprocess_checks(
-    vault: &mneme_desktop::notes::Vault,
+    vault: &mneme_app::notes::Vault,
     capture: mneme_core::SourcePin,
     modality: crate::capture::Modality,
 ) -> Result<Vec<crate::capture::Check>, String> {
@@ -387,13 +385,13 @@ fn product_reprocess_checks(
 }
 
 fn product_revision_checks(
-    vault: &mneme_desktop::notes::Vault,
+    vault: &mneme_app::notes::Vault,
     document: mneme_core::RecordId,
     capture: mneme_core::SourcePin,
     truth: &crate::capture::TruthCase,
     session: &std::path::Path,
 ) -> Result<Vec<crate::capture::Check>, String> {
-    let restarted = mneme_desktop::notes::Vault::open(
+    let restarted = mneme_app::notes::Vault::open(
         vault.root(),
         crate::capture::product::ACTOR,
         crate::capture::product::scope()?,
@@ -416,10 +414,9 @@ fn ink_edits() -> Result<(), String> {
         .iter()
         .find(|asset| asset.modality == crate::capture::Modality::Ink)
         .ok_or("ink control absent")?;
-    let drawing = mneme_desktop::model::media::ink::decode(&crate::capture::corpus::original(
-        &controls, asset,
-    )?)?;
-    let vault = mneme_desktop::notes::Vault::ensure(
+    let drawing =
+        mneme_app::model::media::ink::decode(&crate::capture::corpus::original(&controls, asset)?)?;
+    let vault = mneme_app::notes::Vault::ensure(
         directory.path().join("workspace"),
         crate::capture::product::ACTOR,
         crate::capture::product::scope()?,
@@ -476,15 +473,15 @@ fn ink_edits() -> Result<(), String> {
 /// Move the first stroke, erase it, then undo the erase. Returns its id and
 /// each save.
 fn move_erase_and_restore(
-    vault: &mneme_desktop::notes::Vault,
-    imported: &mneme_desktop::model::media::ink::Note,
+    vault: &mneme_app::notes::Vault,
+    imported: &mneme_app::model::media::ink::Note,
     page: &mneme_notes::ink::Page,
 ) -> Result<
     (
         String,
-        mneme_desktop::model::media::ink::Saved,
-        mneme_desktop::model::media::ink::Saved,
-        mneme_desktop::model::media::ink::Saved,
+        mneme_app::model::media::ink::Saved,
+        mneme_app::model::media::ink::Saved,
+        mneme_app::model::media::ink::Saved,
     ),
     String,
 > {
@@ -496,7 +493,7 @@ fn move_erase_and_restore(
         .id
         .clone();
     let mut session =
-        mneme_desktop::model::media::ink::Session::open(vault, imported.document, imported.capture)
+        mneme_app::model::media::ink::Session::open(vault, imported.document, imported.capture)
             .map_err(crate::capture::err)?;
     let moved = session
         .apply(

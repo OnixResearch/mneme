@@ -67,8 +67,8 @@ struct RunIdentity {
 struct Space {
     _temp: tempfile::TempDir,
     root: std::path::PathBuf,
-    vault: mneme_desktop::notes::Vault,
-    imported: mneme_desktop::model::media::pages::Imported,
+    vault: mneme_app::notes::Vault,
+    imported: mneme_app::model::media::pages::Imported,
     original: Vec<u8>,
 }
 
@@ -88,7 +88,7 @@ impl Space {
         })
     }
 
-    fn review(&self) -> Result<mneme_desktop::model::media::Review, String> {
+    fn review(&self) -> Result<mneme_app::model::media::Review, String> {
         self.vault.media_review(self.imported.document).map_err(err)
     }
 
@@ -247,7 +247,7 @@ impl Space {
     fn correct(&self, sample: &Sample, pin: mneme_core::SourcePin) -> Result<(), String> {
         let first = sample.blocks.first().ok_or("fixture has no blocks")?;
         self.vault
-            .correct_recognized_segment(&mneme_desktop::model::media::SegmentEdit {
+            .correct_recognized_segment(&mneme_app::model::media::SegmentEdit {
                 capture: self.imported.capture,
                 text: pin,
                 segment: 0,
@@ -529,8 +529,7 @@ fn reprocessed(sample: &Sample) -> Result<(), String> {
     let first = space.publish(sample, 64, Publication::complete())?;
     space.correct(sample, first)?;
     let later = space.publish(sample, 80, Publication::complete())?;
-    space.vault =
-        mneme_desktop::notes::Vault::open(&space.root, ACTOR, space.vault.scope().clone());
+    space.vault = mneme_app::notes::Vault::open(&space.root, ACTOR, space.vault.scope().clone());
     let review = space.review()?;
     let medium = review
         .medium(space.imported.capture)
@@ -633,8 +632,7 @@ fn unavailable(sample: &Sample) -> Result<(), String> {
                 .to_owned(),
         );
     }
-    let elsewhere =
-        mneme_desktop::notes::Vault::open(&space.root, ACTOR, super::ui::other_scope()?);
+    let elsewhere = mneme_app::notes::Vault::open(&space.root, ACTOR, super::ui::other_scope()?);
     if elsewhere.page_original(space.imported.capture).is_ok()
         || elsewhere
             .page_bytes(space.imported.capture, 0, None)

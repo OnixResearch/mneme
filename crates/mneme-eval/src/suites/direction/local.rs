@@ -8,8 +8,8 @@ pub(super) fn context(input: &Input) -> Result<(), String> {
     let second = tempfile::tempdir().map_err(err)?;
     declared_files(input, [first.path(), second.path()])?;
     let mut request = declared_request(input);
-    let local = mneme_desktop::model::direction::cairn::inspect(first.path(), None, &request)?;
-    let relocated = mneme_desktop::model::direction::cairn::inspect(second.path(), None, &request)?;
+    let local = mneme_app::model::direction::cairn::inspect(first.path(), None, &request)?;
+    let relocated = mneme_app::model::direction::cairn::inspect(second.path(), None, &request)?;
     require_identity(&local, &relocated)?;
     require_authority_order(&local)?;
     require_owner_pin(&local)?;
@@ -28,35 +28,35 @@ fn declared_files(input: &Input, roots: [&std::path::Path; 2]) -> Result<(), Str
     Ok(())
 }
 
-fn declared_request(input: &Input) -> mneme_desktop::model::direction::cairn::Request {
-    mneme_desktop::model::direction::cairn::Request {
+fn declared_request(input: &Input) -> mneme_app::model::direction::cairn::Request {
+    mneme_app::model::direction::cairn::Request {
         version: 1,
         policy_identity: "synthetic-owner-policy-v1".to_owned(),
         project_identity: "cedar".to_owned(),
         files: vec![
-            mneme_desktop::model::direction::cairn::FileRef {
+            mneme_app::model::direction::cairn::FileRef {
                 id: "fact".to_owned(),
-                source_root: mneme_desktop::model::direction::cairn::Root::Project,
+                source_root: mneme_app::model::direction::cairn::Root::Project,
                 path: "fact.txt".to_owned(),
                 required: true,
                 priority: 20,
             },
-            mneme_desktop::model::direction::cairn::FileRef {
+            mneme_app::model::direction::cairn::FileRef {
                 id: "optional".to_owned(),
-                source_root: mneme_desktop::model::direction::cairn::Root::Lifecycle,
+                source_root: mneme_app::model::direction::cairn::Root::Lifecycle,
                 path: "optional.txt".to_owned(),
                 required: false,
                 priority: 30,
             },
         ],
-        guidance: vec![mneme_desktop::model::direction::cairn::Guidance {
+        guidance: vec![mneme_app::model::direction::cairn::Guidance {
             id: "guidance".to_owned(),
             text: input.problem.clone(),
             priority: 0,
         }],
-        owner_projections: vec![mneme_desktop::model::direction::cairn::OwnerProjection {
+        owner_projections: vec![mneme_app::model::direction::cairn::OwnerProjection {
             id: "captured-native-context".to_owned(),
-            source_root: mneme_desktop::model::direction::cairn::Root::Project,
+            source_root: mneme_app::model::direction::cairn::Root::Project,
             path: "policy.txt".to_owned(),
             expected_digest: mneme_core::ContentDigest::of_source_bytes(POLICY.as_bytes()).to_hex(),
             owner: native("cairn", "ADR-001", "native-state-r1"),
@@ -67,8 +67,8 @@ fn declared_request(input: &Input) -> mneme_desktop::model::direction::cairn::Re
 }
 
 fn require_identity(
-    first: &mneme_desktop::model::direction::cairn::Result,
-    second: &mneme_desktop::model::direction::cairn::Result,
+    first: &mneme_app::model::direction::cairn::Result,
+    second: &mneme_app::model::direction::cairn::Result,
 ) -> Result<(), String> {
     require(
         first.valid && first.portable_identity == second.portable_identity,
@@ -77,7 +77,7 @@ fn require_identity(
 }
 
 fn require_authority_order(
-    inspected: &mneme_desktop::model::direction::cairn::Result,
+    inspected: &mneme_app::model::direction::cairn::Result,
 ) -> Result<(), String> {
     require(
         inspected
@@ -95,9 +95,7 @@ fn require_authority_order(
     )
 }
 
-fn require_owner_pin(
-    inspected: &mneme_desktop::model::direction::cairn::Result,
-) -> Result<(), String> {
+fn require_owner_pin(inspected: &mneme_app::model::direction::cairn::Result) -> Result<(), String> {
     let owner = inspected
         .entries
         .first()
@@ -113,7 +111,7 @@ fn require_owner_pin(
 }
 
 fn require_optional_absence(
-    inspected: &mneme_desktop::model::direction::cairn::Result,
+    inspected: &mneme_app::model::direction::cairn::Result,
 ) -> Result<(), String> {
     let absent = inspected
         .entries
@@ -127,7 +125,7 @@ fn require_optional_absence(
 }
 
 fn require_portable_admission(
-    inspected: &mneme_desktop::model::direction::cairn::Result,
+    inspected: &mneme_app::model::direction::cairn::Result,
 ) -> Result<(), String> {
     let portable = serde_json::to_value(&inspected.portable).map_err(err)?;
     require(
@@ -148,21 +146,21 @@ fn require_portable_admission(
         .ok_or("portable entry is not an object")?
         .insert("text".to_owned(), serde_json::json!("not portable"));
     require(
-        serde_json::from_value::<mneme_desktop::model::direction::cairn::PortableEntry>(forged)
+        serde_json::from_value::<mneme_app::model::direction::cairn::PortableEntry>(forged)
             .is_err(),
         "portable admission accepted raw text",
     )?;
-    require(serde_json::from_value::<mneme_desktop::model::direction::cairn::FileRef>(serde_json::json!({"id":"bad","source_root":"project","path":"fact.txt", "required":true,
+    require(serde_json::from_value::<mneme_app::model::direction::cairn::FileRef>(serde_json::json!({"id":"bad","source_root":"project","path":"fact.txt", "required":true,
         "priority":0,"authority":"policy_constraint"})).is_err(), "project file declaration forged a generated policy class")
 }
 
 fn require_declared_paths(
     root: &std::path::Path,
-    request: &mut mneme_desktop::model::direction::cairn::Request,
+    request: &mut mneme_app::model::direction::cairn::Request,
 ) -> Result<(), String> {
     request.files[1].required = true;
     require(
-        !mneme_desktop::model::direction::cairn::inspect(root, None, request)?.valid,
+        !mneme_app::model::direction::cairn::inspect(root, None, request)?.valid,
         "required absence became nonblocking",
     )?;
     request.files[1].required = false;
@@ -177,7 +175,7 @@ fn require_declared_paths(
     ] {
         request.files[0].path = path.to_owned();
         require(
-            mneme_desktop::model::direction::cairn::inspect(root, None, request).is_err(),
+            mneme_app::model::direction::cairn::inspect(root, None, request).is_err(),
             "unsupported context input was read or silently omitted",
         )?;
     }
@@ -187,11 +185,11 @@ fn require_declared_paths(
 
 fn require_changed_projection(
     root: &std::path::Path,
-    request: &mut mneme_desktop::model::direction::cairn::Request,
+    request: &mut mneme_app::model::direction::cairn::Request,
 ) -> Result<(), String> {
     std::fs::write(root.join("policy.txt"), "changed owner projection").map_err(err)?;
     require(
-        !mneme_desktop::model::direction::cairn::inspect(root, None, request)?.valid,
+        !mneme_app::model::direction::cairn::inspect(root, None, request)?.valid,
         "changed owner projection reused a pinned identity",
     )
 }
@@ -200,11 +198,11 @@ fn require_changed_projection(
 fn require_symlink_isolation(
     first: &std::path::Path,
     second: &std::path::Path,
-    request: &mut mneme_desktop::model::direction::cairn::Request,
+    request: &mut mneme_app::model::direction::cairn::Request,
 ) -> Result<(), String> {
     std::os::unix::fs::symlink(second.join("fact.txt"), first.join("symlink.txt")).map_err(err)?;
     request.files[0].path = "symlink.txt".to_owned();
-    let result = mneme_desktop::model::direction::cairn::inspect(first, None, request)?;
+    let result = mneme_app::model::direction::cairn::inspect(first, None, request)?;
     require(
         result
             .entries
@@ -219,7 +217,7 @@ fn require_symlink_isolation(
 fn require_symlink_isolation(
     _first: &std::path::Path,
     _second: &std::path::Path,
-    _request: &mut mneme_desktop::model::direction::cairn::Request,
+    _request: &mut mneme_app::model::direction::cairn::Request,
 ) -> Result<(), String> {
     Ok(())
 }

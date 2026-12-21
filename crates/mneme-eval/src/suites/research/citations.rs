@@ -10,15 +10,15 @@ struct Article {
 }
 
 pub(super) fn select(
-    vault: &mneme_desktop::notes::Vault,
+    vault: &mneme_app::notes::Vault,
     document: mneme_core::RecordId,
     view: &str,
     generation: u64,
     range: std::ops::Range<usize>,
-) -> Result<mneme_desktop::model::research::passage::Selection, String> {
+) -> Result<mneme_app::model::research::passage::Selection, String> {
     let workspace = vault.open_workspace_handle().map_err(text)?;
     vault
-        .select_passage(&mneme_desktop::model::research::Select {
+        .select_passage(&mneme_app::model::research::Select {
             document: document.to_hex(),
             view: view.to_owned(),
             view_generation: generation,
@@ -31,13 +31,13 @@ pub(super) fn select(
 }
 
 fn article(
-    vault: &mneme_desktop::notes::Vault,
+    vault: &mneme_app::notes::Vault,
     data: &Article,
 ) -> Result<(mneme_core::RecordId, String), String> {
     let imported =
-        mneme_desktop::notes::workers::clip::import_html(&data.html, &data.url, &data.captured)?;
+        mneme_app::notes::workers::clip::import_html(&data.html, &data.url, &data.captured)?;
     let document = vault
-        .create_note_from_source(mneme_desktop::notes::creation::AuthoredNote {
+        .create_note_from_source(mneme_app::notes::creation::AuthoredNote {
             title: &imported.title,
             format: mneme_notes::Format::Markdown,
             source: &imported.source,
@@ -56,17 +56,17 @@ pub(super) fn restart(case: &crate::cases::Case) -> Result<(), String> {
     replace_and_rename(&vault, doc)?;
     drop(vault);
     let reopened_vault =
-        mneme_desktop::notes::Vault::open(&root, "ui-eval", super::super::ui::scope()?);
+        mneme_app::notes::Vault::open(&root, "ui-eval", super::super::ui::scope()?);
     verify_reopened_passage(&reopened_vault, &citation, &data, &source, start)?;
     verify_investigation_citation(&reopened_vault, &saved.id, citation)
 }
 
 fn second_selection(
-    vault: &mneme_desktop::notes::Vault,
+    vault: &mneme_app::notes::Vault,
     doc: mneme_core::RecordId,
     source: &str,
     data: &Article,
-) -> Result<(mneme_desktop::model::research::passage::Selection, usize), String> {
+) -> Result<(mneme_app::model::research::passage::Selection, usize), String> {
     let start = source
         .match_indices(&data.quote)
         .nth(1)
@@ -80,10 +80,10 @@ fn second_selection(
 }
 
 fn attach_twice(
-    vault: &mneme_desktop::notes::Vault,
+    vault: &mneme_app::notes::Vault,
     investigation: &str,
-    selection: &mneme_desktop::model::research::passage::Selection,
-) -> Result<mneme_desktop::model::research::passage::Citation, String> {
+    selection: &mneme_app::model::research::passage::Selection,
+) -> Result<mneme_app::model::research::passage::Citation, String> {
     let edit = vault
         .prepare_research(Some(investigation), None)
         .map_err(text)?;
@@ -97,19 +97,19 @@ fn attach_twice(
     if attached.workspace_revision != replay.workspace_revision {
         return Err("attachment replay duplicated a commit".to_owned());
     }
-    mneme_desktop::model::research::passage::Citation::from_uri(&selection.citation.uri())
+    mneme_app::model::research::passage::Citation::from_uri(&selection.citation.uri())
 }
 
-const fn support_quotation() -> mneme_desktop::model::research::PassageUse<'static> {
-    mneme_desktop::model::research::PassageUse {
+const fn support_quotation() -> mneme_app::model::research::PassageUse<'static> {
+    mneme_app::model::research::PassageUse {
         target: "keep",
         interpretation: "A quotation, not accepted empirical support",
-        relation: mneme_desktop::model::research::Relation::Support,
+        relation: mneme_app::model::research::Relation::Support,
     }
 }
 
 fn replace_and_rename(
-    vault: &mneme_desktop::notes::Vault,
+    vault: &mneme_app::notes::Vault,
     doc: mneme_core::RecordId,
 ) -> Result<(), String> {
     let mut controller = vault.open_note(doc).map_err(text)?;
@@ -120,7 +120,7 @@ fn replace_and_rename(
     vault
         .rename_note(
             doc,
-            mneme_desktop::notes::creation::RenameRequest {
+            mneme_app::notes::creation::RenameRequest {
                 title: "Renamed capture",
                 path: "renamed-capture.md",
             },
@@ -131,8 +131,8 @@ fn replace_and_rename(
 }
 
 fn verify_reopened_passage(
-    vault: &mneme_desktop::notes::Vault,
-    citation: &mneme_desktop::model::research::passage::Citation,
+    vault: &mneme_app::notes::Vault,
+    citation: &mneme_app::model::research::passage::Citation,
     data: &Article,
     source: &str,
     start: usize,
@@ -152,9 +152,9 @@ fn verify_reopened_passage(
 }
 
 fn verify_investigation_citation(
-    vault: &mneme_desktop::notes::Vault,
+    vault: &mneme_app::notes::Vault,
     id: &str,
-    citation: mneme_desktop::model::research::passage::Citation,
+    citation: mneme_app::model::research::passage::Citation,
 ) -> Result<(), String> {
     let current = projection(vault, id, 32)?;
     if current
@@ -169,8 +169,8 @@ fn verify_investigation_citation(
 }
 
 fn verify_changed_range_is_refused(
-    vault: &mneme_desktop::notes::Vault,
-    mut mismatched: mneme_desktop::model::research::passage::Citation,
+    vault: &mneme_app::notes::Vault,
+    mut mismatched: mneme_app::model::research::passage::Citation,
 ) -> Result<(), String> {
     mismatched.start = mismatched
         .start
@@ -203,17 +203,16 @@ pub(super) fn fences(case: &crate::cases::Case) -> Result<(), String> {
     let edit = vault
         .prepare_research(Some(&saved.id), None)
         .map_err(text)?;
-    let organization = mneme_desktop::model::research::PassageUse {
+    let organization = mneme_app::model::research::PassageUse {
         target: "investigation",
         interpretation: "",
-        relation: mneme_desktop::model::research::Relation::Organization,
+        relation: mneme_app::model::research::Relation::Organization,
     };
     let attached = vault
         .attach_passage(&edit, &right, ("right", 9), organization)
         .map_err(text)?;
     require_refusal(vault.copy_passage(&left, "left", 2), "projection changed")?;
-    let denied =
-        mneme_desktop::notes::Vault::open(&root, "ui-eval", super::super::ui::other_scope()?);
+    let denied = mneme_app::notes::Vault::open(&root, "ui-eval", super::super::ui::other_scope()?);
     if denied.open_passage(&right.citation).is_ok()
         || denied.export_citation(&right.citation).is_ok()
     {
@@ -251,7 +250,7 @@ pub(super) fn maps(case: &crate::cases::Case) -> Result<(), String> {
         .nth(1)
         .ok_or("second UTF-8 quotation absent")?
         .0;
-    let map = mneme_desktop::model::research::passage::SourceMap::identity(&input.source)?;
+    let map = mneme_app::model::research::passage::SourceMap::identity(&input.source)?;
     if map.source_range(&input.source, second..second + input.quote.len())?
         != (second..second + input.quote.len())
     {
@@ -265,7 +264,7 @@ pub(super) fn maps(case: &crate::cases::Case) -> Result<(), String> {
     }
     let code_start = input.source.find("```rust").ok_or("fixture lacks code")?;
     let code = &input.source[code_start..];
-    let part = mneme_desktop::model::research::passage::SourceMap::part(
+    let part = mneme_app::model::research::passage::SourceMap::part(
         &input.source,
         code_start..input.source.len(),
         code,
@@ -275,15 +274,15 @@ pub(super) fn maps(case: &crate::cases::Case) -> Result<(), String> {
     }
     let markdown = "**é** and é";
     let rendered = "é and é";
-    let checked = mneme_desktop::model::research::passage::SourceMap::checked(
+    let checked = mneme_app::model::research::passage::SourceMap::checked(
         markdown,
         rendered.to_owned(),
         vec![
-            mneme_desktop::model::research::passage::Run {
+            mneme_app::model::research::passage::Run {
                 displayed: 0..2,
                 source: 2..4,
             },
-            mneme_desktop::model::research::passage::Run {
+            mneme_app::model::research::passage::Run {
                 displayed: 2..9,
                 source: 6..13,
             },
@@ -298,7 +297,7 @@ pub(super) fn maps(case: &crate::cases::Case) -> Result<(), String> {
         return Err("noncontiguous markup mapping guessed a passage".to_owned());
     }
     if map.source_range("changed", 0..2).is_ok()
-        || mneme_desktop::model::research::passage::SourceMap::part(markdown, 0..2, "é").is_ok()
+        || mneme_app::model::research::passage::SourceMap::part(markdown, 0..2, "é").is_ok()
     {
         return Err("stale or unavailable map passed byte checks".to_owned());
     }

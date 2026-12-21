@@ -249,10 +249,10 @@ pub(crate) fn run(command: Command) -> Result<std::process::ExitCode, crate::Cli
 
 /// This device's exchange configuration directory (keys and trust).
 fn configuration() -> Result<std::path::PathBuf, crate::CliError> {
-    mneme_desktop::notes::exchange::configuration_directory().map_err(exchange_error)
+    mneme_app::notes::exchange::configuration_directory().map_err(exchange_error)
 }
 
-fn exchange_error(error: mneme_desktop::notes::exchange::Error) -> crate::CliError {
+fn exchange_error(error: mneme_app::notes::exchange::Error) -> crate::CliError {
     crate::CliError::Message(error.to_string())
 }
 
@@ -270,7 +270,7 @@ fn export_report(
     args: &ExportArgs,
 ) -> Result<serde_json::Value, crate::CliError> {
     let scopes = parse_scopes(&args.scopes)?;
-    mneme_desktop::notes::exchange::export(config, &args.root, &args.folder, &args.device, &scopes)
+    mneme_app::notes::exchange::export(config, &args.root, &args.folder, &args.device, &scopes)
         .map_err(exchange_error)
 }
 
@@ -278,14 +278,8 @@ fn import_report(
     config: &std::path::Path,
     args: &ImportArgs,
 ) -> Result<serde_json::Value, crate::CliError> {
-    mneme_desktop::notes::exchange::import(
-        config,
-        &args.root,
-        &args.folder,
-        &args.device,
-        &args.actor,
-    )
-    .map_err(exchange_error)
+    mneme_app::notes::exchange::import(config, &args.root, &args.folder, &args.device, &args.actor)
+        .map_err(exchange_error)
 }
 
 fn trust_report(
@@ -293,7 +287,7 @@ fn trust_report(
     args: &TrustArgs,
 ) -> Result<serde_json::Value, crate::CliError> {
     let scopes = parse_scopes(&args.scopes)?;
-    mneme_desktop::notes::exchange::trust(config, &args.issuer, &args.public_key, scopes)
+    mneme_app::notes::exchange::trust(config, &args.issuer, &args.public_key, scopes)
         .map_err(exchange_error)
 }
 

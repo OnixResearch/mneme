@@ -10,8 +10,8 @@ pub(crate) struct Workspace {
 }
 
 impl Workspace {
-    fn vault(&self) -> Result<mneme_desktop::notes::Vault, crate::CliError> {
-        Ok(mneme_desktop::notes::Vault::open(
+    fn vault(&self) -> Result<mneme_app::notes::Vault, crate::CliError> {
+        Ok(mneme_app::notes::Vault::open(
             &self.root,
             &self.actor,
             crate::parse_scope_id(&self.scope)?,
@@ -138,14 +138,11 @@ fn input<T: serde::de::DeserializeOwned>(path: &std::path::Path) -> Result<T, cr
     let file = std::fs::File::open(path).map_err(message)?;
     let mut bytes = Vec::new();
     std::io::Read::read_to_end(
-        &mut std::io::Read::take(
-            file,
-            mneme_desktop::model::research::MAX_BYTES as u64 + 16385,
-        ),
+        &mut std::io::Read::take(file, mneme_app::model::research::MAX_BYTES as u64 + 16385),
         &mut bytes,
     )
     .map_err(message)?;
-    if bytes.len() > mneme_desktop::model::research::MAX_BYTES + 16384 {
+    if bytes.len() > mneme_app::model::research::MAX_BYTES + 16384 {
         return Err(message("research command exceeds input bound"));
     }
     serde_json::from_slice(&bytes).map_err(message)
@@ -157,12 +154,12 @@ fn text_input(path: &std::path::Path) -> Result<String, crate::CliError> {
     std::io::Read::read_to_end(
         &mut std::io::Read::take(
             file,
-            mneme_desktop::model::research::passage::MAX_SOURCE as u64 + 1,
+            mneme_app::model::research::passage::MAX_SOURCE as u64 + 1,
         ),
         &mut bytes,
     )
     .map_err(message)?;
-    if bytes.len() > mneme_desktop::model::research::passage::MAX_SOURCE {
+    if bytes.len() > mneme_app::model::research::passage::MAX_SOURCE {
         return Err(message("retained report exceeds 4 MiB"));
     }
     String::from_utf8(bytes).map_err(message)
@@ -254,7 +251,7 @@ fn run_copy(
 
 fn run_open(workspace: Workspace, uri: String) -> Result<std::process::ExitCode, crate::CliError> {
     let citation =
-        mneme_desktop::model::research::passage::Citation::from_uri(&uri).map_err(message)?;
+        mneme_app::model::research::passage::Citation::from_uri(&uri).map_err(message)?;
     output(
         &workspace
             .vault()?
@@ -267,7 +264,7 @@ fn run_put(
     workspace: Workspace,
     file: std::path::PathBuf,
 ) -> Result<std::process::ExitCode, crate::CliError> {
-    let edit: mneme_desktop::model::research::Edit = input(&file)?;
+    let edit: mneme_app::model::research::Edit = input(&file)?;
     let saved = workspace.vault()?.save_research(&edit).map_err(|error| {
         message(format!(
             "{error}; proposed edit remains in {}",
@@ -346,11 +343,11 @@ fn run_attach(args: AttachArgs) -> Result<std::process::ExitCode, crate::CliErro
         relation,
     } = args;
     let relation = match relation {
-        Relation::Organization => mneme_desktop::model::research::Relation::Organization,
-        Relation::Support => mneme_desktop::model::research::Relation::Support,
-        Relation::Challenge => mneme_desktop::model::research::Relation::Challenge,
+        Relation::Organization => mneme_app::model::research::Relation::Organization,
+        Relation::Support => mneme_app::model::research::Relation::Support,
+        Relation::Challenge => mneme_app::model::research::Relation::Challenge,
     };
-    let passage_use = mneme_desktop::model::research::PassageUse {
+    let passage_use = mneme_app::model::research::PassageUse {
         target: &target,
         interpretation: &interpretation,
         relation,

@@ -61,7 +61,7 @@ fn vault_with(
 ) -> Result<
     (
         tempfile::TempDir,
-        mneme_desktop::notes::Vault,
+        mneme_app::notes::Vault,
         mneme_core::RecordId,
     ),
     String,
@@ -78,7 +78,7 @@ fn vault_at_root(
     (
         tempfile::TempDir,
         std::path::PathBuf,
-        mneme_desktop::notes::Vault,
+        mneme_app::notes::Vault,
         mneme_core::RecordId,
     ),
     String,
@@ -87,7 +87,7 @@ fn vault_at_root(
     let document = vault
         .create_note_at_path(
             &note.path,
-            mneme_desktop::notes::creation::AuthoredNote {
+            mneme_app::notes::creation::AuthoredNote {
                 title: &note.title,
                 format: mneme_notes::Format::of_path(&note.path),
                 source: &note.source,
@@ -98,7 +98,7 @@ fn vault_at_root(
 }
 
 fn committed_source(
-    vault: &mneme_desktop::notes::Vault,
+    vault: &mneme_app::notes::Vault,
     document: mneme_core::RecordId,
 ) -> Result<String, String> {
     vault
@@ -108,7 +108,7 @@ fn committed_source(
 }
 
 fn threads(
-    vault: &mneme_desktop::notes::Vault,
+    vault: &mneme_app::notes::Vault,
     document: mneme_core::RecordId,
 ) -> Result<Vec<mneme_notes::linking::comments::Thread>, String> {
     vault
@@ -231,7 +231,7 @@ const AGENT: &str = "agent-a";
 /// device that accepts `accepted` from device A, as the record exchange does
 /// between two devices.
 fn authenticated(
-    from: &mneme_desktop::notes::Vault,
+    from: &mneme_app::notes::Vault,
     accepted: mneme_core::ScopeId,
     shared: &std::path::Path,
 ) -> Result<
@@ -265,8 +265,8 @@ fn authenticated(
 /// Export `from`'s records and import them into `into`, which accepts the
 /// vault scope from `from`.
 fn exchange(
-    from: &mneme_desktop::notes::Vault,
-    into: &mneme_desktop::notes::Vault,
+    from: &mneme_app::notes::Vault,
+    into: &mneme_app::notes::Vault,
     shared: &std::path::Path,
 ) -> Result<(), String> {
     let bundle =
@@ -329,7 +329,7 @@ fn imported_case(case: &crate::cases::Case) -> Result<(), String> {
 
 /// Each comment waiting in `vault`'s Inbox: its note, text and identity.
 fn waiting(
-    vault: &mneme_desktop::notes::Vault,
+    vault: &mneme_app::notes::Vault,
 ) -> Result<Vec<(mneme_core::RecordId, String, mneme_core::RecordId)>, String> {
     let inbox = vault.inbox().map_err(|error| error.to_string())?;
     Ok(inbox
@@ -341,7 +341,7 @@ fn waiting(
 
 /// The source record and revision `document` currently shows.
 fn current_pin(
-    vault: &mneme_desktop::notes::Vault,
+    vault: &mneme_app::notes::Vault,
     document: mneme_core::RecordId,
 ) -> Result<(mneme_core::RecordId, mneme_core::RevisionId), String> {
     let workspace = vault
@@ -372,7 +372,7 @@ fn current_pin(
 
 /// An agent's record command carrying one comment on `document`.
 fn agent_comment(
-    vault: &mneme_desktop::notes::Vault,
+    vault: &mneme_app::notes::Vault,
     document: mneme_core::RecordId,
     text: &str,
     status: &str,
@@ -417,7 +417,7 @@ fn agent_comment(
 
 /// The agent API over `vault`'s workspace, for the agent `AGENT`.
 fn agent_service(
-    vault: &mneme_desktop::notes::Vault,
+    vault: &mneme_app::notes::Vault,
     root: &std::path::Path,
     directory: &std::path::Path,
 ) -> Result<mneme_api::ApiService, String> {

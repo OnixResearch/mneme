@@ -652,15 +652,15 @@ fn shown(
 /// undid, its block coverage, and each region it detected but could not
 /// read. Detection is not exhaustive coverage, and no detection is not a
 /// blank page.
-pub(crate) fn page_report(page: &mneme_core::RecognitionPage) -> Vec<String> {
+pub fn page_report(page: &mneme_core::RecognitionPage) -> Vec<String> {
     report_lines(page, "input", "outlined on the original")
 }
 
-pub(crate) const NO_READABLE_INK: &str =
+pub const NO_READABLE_INK: &str =
     "No readable text in this selection; this is not evidence that the ink page is blank.";
 
 /// An ink report measures the selection's derivative, not the whole original.
-pub(crate) fn ink_page_report(page: &mneme_core::RecognitionPage) -> Vec<String> {
+pub fn ink_page_report(page: &mneme_core::RecognitionPage) -> Vec<String> {
     report_lines(
         page,
         "selected-stroke raster",

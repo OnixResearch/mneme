@@ -114,7 +114,7 @@ fn import(
     let length = std::fs::metadata(file)
         .map_err(|error| message(&error))?
         .len();
-    let bound = mneme_desktop::model::audio::MAX_AUDIO_FILE_BYTES;
+    let bound = mneme_app::model::audio::MAX_AUDIO_FILE_BYTES;
     if length > bound {
         return Err(crate::CliError::Message(format!(
             "{} is larger than the {bound}-byte audio bound",
@@ -133,12 +133,12 @@ fn import(
         },
         str::to_owned,
     );
-    let vault = mneme_desktop::notes::Vault::open(root, actor, crate::parse_scope_id(scope)?);
+    let vault = mneme_app::notes::Vault::open(root, actor, crate::parse_scope_id(scope)?);
     let imported = vault
         .import_audio(
             &bytes,
             &title,
-            &mneme_desktop::model::media::intake::AudioOrigin::File { name },
+            &mneme_app::model::media::intake::AudioOrigin::File { name },
         )
         .map_err(|error| message(&error))?;
     crate::print_json(&serde_json::json!({
@@ -179,7 +179,7 @@ fn transcript(
     scope: &str,
 ) -> Result<std::process::ExitCode, crate::CliError> {
     let capture = audio_capture(named)?;
-    let vault = mneme_desktop::notes::Vault::open(root, "cli", crate::parse_scope_id(scope)?);
+    let vault = mneme_app::notes::Vault::open(root, "cli", crate::parse_scope_id(scope)?);
     let medium = vault
         .capture_review(capture)
         .map_err(|error| crate::CliError::Message(error.to_string()))?;
@@ -188,7 +188,7 @@ fn transcript(
         .iter()
         .flat_map(|text| text.segments.iter().map(move |segment| (text, segment)))
         .filter_map(|(text, segment)| {
-            let interval = mneme_desktop::model::audio::Interval::of_location(
+            let interval = mneme_app::model::audio::Interval::of_location(
                 capture,
                 segment.location.as_ref()?,
             )?;
@@ -206,11 +206,11 @@ fn transcript(
         .collect();
     passages.sort_by(|(left, _), (right, _)| left.total_cmp(right));
     let original = match &medium.original {
-        mneme_desktop::model::media::Original::Retained => "retained".to_owned(),
-        mneme_desktop::model::media::Original::Arriving { received, total } => {
+        mneme_app::model::media::Original::Retained => "retained".to_owned(),
+        mneme_app::model::media::Original::Arriving { received, total } => {
             format!("arriving: {received} of {total} parts")
         }
-        mneme_desktop::model::media::Original::Unavailable(reason) => reason.clone(),
+        mneme_app::model::media::Original::Unavailable(reason) => reason.clone(),
     };
     crate::print_json(&serde_json::json!({
         "original": original,
@@ -227,9 +227,9 @@ fn transcribe(
     let message = |error: &dyn std::fmt::Display| crate::CliError::Message(error.to_string());
     let settings = recognizer_settings(transcription.recognizer.as_deref())?;
     let capture = audio_capture(&transcription.capture)?;
-    let vault = mneme_desktop::notes::Vault::open(
+    let vault = mneme_app::notes::Vault::open(
         &transcription.root,
-        mneme_desktop::notes::workers::recognizer::RECOGNITION_ACTOR,
+        mneme_app::notes::workers::recognizer::RECOGNITION_ACTOR,
         crate::parse_scope_id(&transcription.scope)?,
     );
     let report = if is_running {
@@ -255,16 +255,16 @@ fn transcribe(
 /// The recognizer from an explicit file or the configuration directory.
 fn recognizer_settings(
     file: Option<&std::path::Path>,
-) -> Result<mneme_desktop::notes::workers::recognizer::Settings, crate::CliError> {
+) -> Result<mneme_app::notes::workers::recognizer::Settings, crate::CliError> {
     if let Some(file) = file {
         let json = std::fs::read_to_string(file).map_err(|error| {
             crate::CliError::Message(format!("cannot read {}: {error}", file.display()))
         })?;
-        return mneme_desktop::notes::workers::recognizer::Settings::from_json(&json)
+        return mneme_app::notes::workers::recognizer::Settings::from_json(&json)
             .map_err(crate::CliError::Message);
     }
-    let directory = mneme_desktop::notes::prefs::Store::directory();
-    mneme_desktop::notes::workers::recognizer::Settings::load(directory.as_deref())
+    let directory = mneme_app::notes::prefs::Store::directory();
+    mneme_app::notes::workers::recognizer::Settings::load(directory.as_deref())
         .map_err(crate::CliError::Message)?
         .ok_or_else(|| {
             crate::CliError::Message(

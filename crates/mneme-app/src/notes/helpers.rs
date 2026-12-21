@@ -1241,7 +1241,7 @@ pub(super) fn validate_note_path(path: &str) -> Result<String, crate::model::UiE
     Ok(path.to_owned())
 }
 
-pub(crate) fn validate_title(title: &str) -> Result<String, crate::model::UiError> {
+pub fn validate_title(title: &str) -> Result<String, crate::model::UiError> {
     let title = title.split_whitespace().collect::<Vec<_>>().join(" ");
     ensure_title_present(&title)?;
     ensure_title_well_formed(&title)?;

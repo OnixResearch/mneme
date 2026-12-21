@@ -14,21 +14,6 @@
     "crates/mneme-desktop/src/design.rs": {
       "explicit_defaults": 1
     },
-    "crates/mneme-desktop/src/model/canvas.rs": {
-      "ignored_result": 1
-    },
-    "crates/mneme-desktop/src/model/dictation/streaming.rs": {
-      "explicit_defaults": 1
-    },
-    "crates/mneme-desktop/src/model/media/pages/poppler.rs": {
-      "explicit_defaults": 1
-    },
-    "crates/mneme-desktop/src/model/views/search.rs": {
-      "sentinel_fallback": 1
-    },
-    "crates/mneme-desktop/src/notes/workers/plugins.rs": {
-      "explicit_defaults": 1
-    },
     "crates/mneme-desktop/src/shell/desktop/editing/pages/preview.rs": {
       "explicit_defaults": 1
     },

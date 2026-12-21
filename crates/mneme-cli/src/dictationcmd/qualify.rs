@@ -135,7 +135,7 @@ fn execute(args: &Args, report: &mut serde_json::Value) -> Result<(), String> {
     }
     report["disposition"] = serde_json::json!("unavailable");
     let (mut connection, identity) =
-        mneme_desktop::model::dictation::streaming::Connection::connect(&settings)?;
+        mneme_app::model::dictation::streaming::Connection::connect(&settings)?;
     let before = resources(settings.server_pid);
     let client_before = resources(std::process::id());
     report["backend"] = serde_json::json!(identity);
@@ -171,11 +171,11 @@ fn execute(args: &Args, report: &mut serde_json::Value) -> Result<(), String> {
 /// Read the exact frozen qualification audio and verify its declared digest.
 #[cfg(not(target_os = "android"))]
 fn required_audio(args: &Args) -> Result<Vec<u8>, String> {
-    let audio = mneme_desktop::model::dictation::files::bounded_file(
+    let audio = mneme_app::model::dictation::files::bounded_file(
         &args.audio,
-        mneme_desktop::model::audio::MAX_AUDIO_BYTES as u64,
+        mneme_app::model::audio::MAX_AUDIO_BYTES as u64,
     )?;
-    if mneme_desktop::model::dictation::streaming::sha256_bytes(&audio) != args.audio_sha256 {
+    if mneme_app::model::dictation::streaming::sha256_bytes(&audio) != args.audio_sha256 {
         return Err("qualification audio differs from the frozen digest".to_owned());
     }
     Ok(audio)
@@ -183,21 +183,21 @@ fn required_audio(args: &Args) -> Result<Vec<u8>, String> {
 
 /// A non-retained qualification journal that accepts incremental revisions.
 #[cfg(not(target_os = "android"))]
-fn qualification_journal() -> Result<mneme_desktop::model::dictation::Journal, String> {
+fn qualification_journal() -> Result<mneme_app::model::dictation::Journal, String> {
     let session = mneme_store::payload::random_hex(16).map_err(|e| e.to_string())?;
     let mut journal =
-        mneme_desktop::model::dictation::Journal::new(mneme_desktop::model::dictation::Start {
+        mneme_app::model::dictation::Journal::new(mneme_app::model::dictation::Start {
             session_id: session.clone(),
             target_document: "qualification-only".to_owned(),
             target_scope: "user:qualification".to_owned(),
-            retention: mneme_desktop::model::dictation::Retention::NonRetained,
-            anchor: mneme_desktop::model::dictation::anchor_marker(&session),
+            retention: mneme_app::model::dictation::Retention::NonRetained,
+            anchor: mneme_app::model::dictation::anchor_marker(&session),
             selection: String::new(),
             audio_path: String::new(),
             sample_rate: 16_000,
             channels: 1,
         })?;
-    journal.lifecycle = mneme_desktop::model::dictation::Lifecycle::Listening;
+    journal.lifecycle = mneme_app::model::dictation::Lifecycle::Listening;
     Ok(journal)
 }
 
@@ -205,8 +205,8 @@ fn qualification_journal() -> Result<mneme_desktop::model::dictation::Journal, S
 #[cfg(not(target_os = "android"))]
 #[allow(unknown_lints, ambient_clock)] // qualification paces input and measures latency on the wall clock
 fn paced_stream(
-    connection: &mut mneme_desktop::model::dictation::streaming::Connection,
-    journal: &mut mneme_desktop::model::dictation::Journal,
+    connection: &mut mneme_app::model::dictation::streaming::Connection,
+    journal: &mut mneme_app::model::dictation::Journal,
     report: &mut serde_json::Value,
     pcm: &[u8],
     frames: u64,
@@ -245,7 +245,7 @@ fn paced_stream(
 }
 
 #[cfg(not(target_os = "android"))]
-fn stable_utterances(journal: &mneme_desktop::model::dictation::Journal) -> serde_json::Value {
+fn stable_utterances(journal: &mneme_app::model::dictation::Journal) -> serde_json::Value {
     serde_json::json!(journal.finalized.iter().zip(&journal.stable_latencies_ms)
         .map(|(u,latency)| serde_json::json!({"id":u.id,"sequence":u.sequence,"start-frame":u.start_frame,
             "source-start-frame":u.source_start_frame,
@@ -253,7 +253,7 @@ fn stable_utterances(journal: &mneme_desktop::model::dictation::Journal) -> serd
 }
 
 #[cfg(not(target_os = "android"))]
-fn journal_transcript(journal: &mneme_desktop::model::dictation::Journal) -> String {
+fn journal_transcript(journal: &mneme_app::model::dictation::Journal) -> String {
     journal
         .finalized
         .iter()
@@ -268,14 +268,12 @@ fn journal_transcript(journal: &mneme_desktop::model::dictation::Journal) -> Str
 fn score_transcript(
     args: &Args,
     report: &mut serde_json::Value,
-    journal: &mneme_desktop::model::dictation::Journal,
+    journal: &mneme_app::model::dictation::Journal,
     transcript: &str,
     frames: u64,
 ) -> Result<(), String> {
-    let reference =
-        mneme_desktop::model::dictation::files::bounded_file(&args.reference, 256 * 1024)?;
-    if mneme_desktop::model::dictation::streaming::sha256_bytes(&reference) != args.reference_sha256
-    {
+    let reference = mneme_app::model::dictation::files::bounded_file(&args.reference, 256 * 1024)?;
+    if mneme_app::model::dictation::streaming::sha256_bytes(&reference) != args.reference_sha256 {
         return Err("independent reference differs from the frozen digest".to_owned());
     }
     let reference = std::str::from_utf8(&reference).map_err(|e| e.to_string())?;
@@ -324,8 +322,8 @@ fn execute(_args: &Args, report: &mut serde_json::Value) -> Result<(), String> {
 
 #[cfg(not(target_os = "android"))]
 fn receive(
-    connection: &mut mneme_desktop::model::dictation::streaming::Connection,
-    journal: &mut mneme_desktop::model::dictation::Journal,
+    connection: &mut mneme_app::model::dictation::streaming::Connection,
+    journal: &mut mneme_app::model::dictation::Journal,
     report: &mut serde_json::Value,
     event_bytes: &mut usize,
 ) -> Result<(), String> {

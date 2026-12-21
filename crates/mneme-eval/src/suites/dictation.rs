@@ -6,21 +6,21 @@ fn err(error: impl std::fmt::Display) -> String {
 }
 
 struct Session {
-    vault: mneme_desktop::notes::Vault,
-    controller: mneme_desktop::model::WorkspaceController,
-    store: mneme_desktop::model::dictation::files::Store,
-    journal: mneme_desktop::model::dictation::Journal,
+    vault: mneme_app::notes::Vault,
+    controller: mneme_app::model::WorkspaceController,
+    store: mneme_app::model::dictation::files::Store,
+    journal: mneme_app::model::dictation::Journal,
     _temp: tempfile::TempDir,
 }
 
 impl Session {
-    fn new(retention: mneme_desktop::model::dictation::Retention) -> Result<Self, String> {
+    fn new(retention: mneme_app::model::dictation::Retention) -> Result<Self, String> {
         let (temp, _root, vault) = super::ui::fresh_vault()?;
         let document = vault
             .create_note("Synthetic dictation", mneme_notes::Format::Markdown)
             .map_err(err)?;
         let mut controller = vault.open_note(document).map_err(err)?;
-        let (store, mut journal) = mneme_desktop::model::dictation::files::Store::create(
+        let (store, mut journal) = mneme_app::model::dictation::files::Store::create(
             &vault,
             &controller,
             retention,
@@ -32,9 +32,9 @@ impl Session {
             journal.source_prefix()?,
             journal.anchor_line()
         );
-        journal.expected_source_digest = mneme_desktop::model::dictation::source_digest(&source);
+        journal.expected_source_digest = mneme_app::model::dictation::source_digest(&source);
         journal.backend_identity = Some("deterministic endpoints; no speech model".to_owned());
-        journal.lifecycle = mneme_desktop::model::dictation::Lifecycle::Listening;
+        journal.lifecycle = mneme_app::model::dictation::Lifecycle::Listening;
         controller.set_draft(source).map_err(err)?;
         let mut result = Self {
             vault,
@@ -60,7 +60,7 @@ impl Session {
 
     fn deliver(&mut self, sequence: u64, acknowledge: bool) -> Result<(), String> {
         let mut source = self.controller.draft_source().to_owned();
-        if let Some(edit) = mneme_desktop::model::dictation::delivery(
+        if let Some(edit) = mneme_app::model::dictation::delivery(
             &self.journal,
             &source,
             sequence,
@@ -71,7 +71,7 @@ impl Session {
         }
         if acknowledge {
             self.journal.expected_source_digest =
-                mneme_desktop::model::dictation::source_digest(&source);
+                mneme_app::model::dictation::source_digest(&source);
             self.journal.delivered.insert(sequence);
             self.store.save(&self.journal)?;
         }
@@ -100,7 +100,7 @@ pub fn execute(
 }
 
 fn ordered() -> Result<(), String> {
-    let mut session = Session::new(mneme_desktop::model::dictation::Retention::NonRetained)?;
+    let mut session = Session::new(mneme_app::model::dictation::Retention::NonRetained)?;
     let before = session.controller.draft_source().to_owned();
     for text in ["Alice recorded sixty", "Alice recorded sixteen"] {
         session.journal.revise(0, text.to_owned(), 0, 16_000, 300)?;
@@ -135,7 +135,7 @@ fn ordered() -> Result<(), String> {
 }
 
 fn edited() -> Result<(), String> {
-    let mut session = Session::new(mneme_desktop::model::dictation::Retention::NonRetained)?;
+    let mut session = Session::new(mneme_app::model::dictation::Retention::NonRetained)?;
     session.finalize(0, "sixty samples")?;
     session.deliver(0, true)?;
     session.finalize(1, "late words")?;
@@ -147,7 +147,7 @@ fn edited() -> Result<(), String> {
     if session.deliver(1, true).is_ok() || session.controller.draft_source() != corrected {
         return Err("late final overwrote a manual edit".to_owned());
     }
-    if mneme_desktop::model::dictation::delivery(
+    if mneme_app::model::dictation::delivery(
         &session.journal,
         &corrected,
         1,
@@ -162,12 +162,12 @@ fn edited() -> Result<(), String> {
 
 fn stopped() -> Result<(), String> {
     for lifecycle in [
-        mneme_desktop::model::dictation::Lifecycle::Complete,
-        mneme_desktop::model::dictation::Lifecycle::Cancelled,
-        mneme_desktop::model::dictation::Lifecycle::Interrupted,
-        mneme_desktop::model::dictation::Lifecycle::TargetClosed,
+        mneme_app::model::dictation::Lifecycle::Complete,
+        mneme_app::model::dictation::Lifecycle::Cancelled,
+        mneme_app::model::dictation::Lifecycle::Interrupted,
+        mneme_app::model::dictation::Lifecycle::TargetClosed,
     ] {
-        let mut session = Session::new(mneme_desktop::model::dictation::Retention::NonRetained)?;
+        let mut session = Session::new(mneme_app::model::dictation::Retention::NonRetained)?;
         let source = session.controller.draft_source().to_owned();
         session
             .journal
@@ -189,7 +189,7 @@ fn stopped() -> Result<(), String> {
 }
 
 fn restarted() -> Result<(), String> {
-    let mut session = Session::new(mneme_desktop::model::dictation::Retention::NonRetained)?;
+    let mut session = Session::new(mneme_app::model::dictation::Retention::NonRetained)?;
     session.finalize(0, "durable words")?;
     session.deliver(0, false)?; // the draft committed; acknowledgement was lost
     let source = session
@@ -212,15 +212,15 @@ fn restarted() -> Result<(), String> {
     drop(session.controller);
     let mut controller = session.vault.open_note(document).map_err(err)?;
     let (mut store, mut journal) =
-        mneme_desktop::model::dictation::files::Store::reopen(&session.vault, document, &id)?;
-    if journal.lifecycle != mneme_desktop::model::dictation::Lifecycle::Interrupted
+        mneme_app::model::dictation::files::Store::reopen(&session.vault, document, &id)?;
+    if journal.lifecycle != mneme_app::model::dictation::Lifecycle::Interrupted
         || !temporary.is_file()
     {
         return Err(
             "restart resumed a listening session or destroyed an interrupted temporary".to_owned(),
         );
     }
-    if mneme_desktop::model::dictation::recovery_delivery(
+    if mneme_app::model::dictation::recovery_delivery(
         &journal,
         controller.draft_source(),
         0,
@@ -233,14 +233,14 @@ fn restarted() -> Result<(), String> {
     }
     journal.delivered.insert(0);
     journal.expected_source_digest =
-        mneme_desktop::model::dictation::source_digest(controller.draft_source());
+        mneme_app::model::dictation::source_digest(controller.draft_source());
     store.save(&journal)?;
     // An already acknowledged utterance cannot return after Undo removes its
     // receipt. The durable acknowledgement is independent of source syntax.
     controller
         .set_draft("a deliberately replaced draft")
         .map_err(err)?;
-    if mneme_desktop::model::dictation::recovery_delivery(
+    if mneme_app::model::dictation::recovery_delivery(
         &journal,
         controller.draft_source(),
         0,
@@ -254,7 +254,7 @@ fn restarted() -> Result<(), String> {
 }
 
 fn retained() -> Result<(), String> {
-    let mut session = Session::new(mneme_desktop::model::dictation::Retention::Retained)?;
+    let mut session = Session::new(mneme_app::model::dictation::Retention::Retained)?;
     let wav = super::voicenotes::wav(&[], 4)?; // synthetic original, not speech evidence
     std::fs::write(session.store.audio_path(), &wav).map_err(err)?;
     session.finalize(0, "first endpoint")?;
@@ -262,16 +262,16 @@ fn retained() -> Result<(), String> {
     session.finalize(1, "second endpoint")?;
     session.deliver(1, true)?;
     session.journal.fence(
-        mneme_desktop::model::dictation::Lifecycle::Complete,
+        mneme_app::model::dictation::Lifecycle::Complete,
         "fixture endpoints finished",
     );
-    mneme_desktop::model::dictation::publication::finish(
+    mneme_app::model::dictation::publication::finish(
         &mut session.store,
         &mut session.journal,
-        mneme_desktop::model::dictation::publication::Ending::Stopped,
+        mneme_app::model::dictation::publication::Ending::Stopped,
         super::voicenotes::running_program,
     )?;
-    let pin = mneme_desktop::model::dictation::publication::capture_pin(&session.journal)?;
+    let pin = mneme_app::model::dictation::publication::capture_pin(&session.journal)?;
     if session.vault.audio_bytes(pin).map_err(err)? != wav || session.store.audio_path().exists() {
         return Err("retention changed the original or left temporary capture bytes".to_owned());
     }
@@ -281,7 +281,7 @@ fn retained() -> Result<(), String> {
         return Err("endpoint publication did not preserve both utterances".to_owned());
     }
     for (index, segment) in passages.iter().enumerate() {
-        let interval = mneme_desktop::model::audio::Interval::of_location(
+        let interval = mneme_app::model::audio::Interval::of_location(
             pin,
             segment
                 .location
@@ -294,10 +294,10 @@ fn retained() -> Result<(), String> {
         }
     }
     let selected: Vec<_> = before.selected.iter().map(|t| t.pin).collect();
-    mneme_desktop::model::dictation::publication::finish(
+    mneme_app::model::dictation::publication::finish(
         &mut session.store,
         &mut session.journal,
-        mneme_desktop::model::dictation::publication::Ending::Stopped,
+        mneme_app::model::dictation::publication::Ending::Stopped,
         super::voicenotes::running_program,
     )?;
     if session
@@ -316,25 +316,25 @@ fn retained() -> Result<(), String> {
 }
 
 fn non_retained() -> Result<(), String> {
-    let mut session = Session::new(mneme_desktop::model::dictation::Retention::NonRetained)?;
+    let mut session = Session::new(mneme_app::model::dictation::Retention::NonRetained)?;
     std::fs::write(session.store.audio_path(), super::voicenotes::wav(&[], 1)?).map_err(err)?;
     session.finalize(0, "retained text without original")?;
     session.deliver(0, true)?;
     session.journal.fence(
-        mneme_desktop::model::dictation::Lifecycle::Complete,
+        mneme_app::model::dictation::Lifecycle::Complete,
         "non-retained session stopped",
     );
-    mneme_desktop::model::dictation::publication::finish(
+    mneme_app::model::dictation::publication::finish(
         &mut session.store,
         &mut session.journal,
-        mneme_desktop::model::dictation::publication::Ending::Stopped,
+        mneme_app::model::dictation::publication::Ending::Stopped,
         || Err("non-retained dictation must not need a worker".to_owned()),
     )?;
     if session.journal.original_available
         || session.journal.capture.is_some()
         || session.store.audio_path().exists()
         || session.journal.original_unavailable_reason.is_none()
-        || mneme_desktop::model::dictation::publication::answer(&session.journal).is_ok()
+        || mneme_app::model::dictation::publication::answer(&session.journal).is_ok()
     {
         return Err("non-retained mode claimed or kept an original".to_owned());
     }
@@ -342,7 +342,7 @@ fn non_retained() -> Result<(), String> {
 }
 
 fn forgotten() -> Result<(), String> {
-    let mut session = Session::new(mneme_desktop::model::dictation::Retention::NonRetained)?;
+    let mut session = Session::new(mneme_app::model::dictation::Retention::NonRetained)?;
     std::fs::write(session.store.audio_path(), super::voicenotes::wav(&[], 1)?).map_err(err)?;
     let document = session.controller.state().document;
     let other_scope = mneme_core::ScopeId::new(
@@ -350,9 +350,8 @@ fn forgotten() -> Result<(), String> {
         "other",
     )
     .map_err(err)?;
-    let other =
-        mneme_desktop::notes::Vault::open(session.vault.root(), "dictation-eval", other_scope);
-    if mneme_desktop::model::dictation::files::discover(&other, document).is_ok() {
+    let other = mneme_app::notes::Vault::open(session.vault.root(), "dictation-eval", other_scope);
+    if mneme_app::model::dictation::files::discover(&other, document).is_ok() {
         return Err("another scope discovered private dictation".to_owned());
     }
     let journal_path = session.store.journal_path();
@@ -365,7 +364,7 @@ fn forgotten() -> Result<(), String> {
         return Err("forget did not fence and purge the owned session".to_owned());
     }
     session.journal.fence(
-        mneme_desktop::model::dictation::Lifecycle::TargetClosed,
+        mneme_app::model::dictation::Lifecycle::TargetClosed,
         "forgotten",
     );
     if session

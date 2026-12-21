@@ -24,7 +24,7 @@ struct Sample {
 pub(super) fn record(
     args: &super::Args,
     report: &mut serde_json::Value,
-    journal: &mneme_desktop::model::dictation::Journal,
+    journal: &mneme_app::model::dictation::Journal,
     is_speech_expected: bool,
     frames: u64,
 ) -> Result<bool, String> {
@@ -70,8 +70,8 @@ fn load(
     is_speech_expected: bool,
     frames: u64,
 ) -> Result<Labels, String> {
-    let bytes = mneme_desktop::model::dictation::files::bounded_file(path, MAX_LABEL_BYTES)?;
-    if mneme_desktop::model::dictation::streaming::sha256_bytes(&bytes) != digest {
+    let bytes = mneme_app::model::dictation::files::bounded_file(path, MAX_LABEL_BYTES)?;
+    if mneme_app::model::dictation::streaming::sha256_bytes(&bytes) != digest {
         return Err("speech ends differ from the frozen digest".to_owned());
     }
     let labels: Labels = serde_json::from_slice(&bytes).map_err(|error| error.to_string())?;
@@ -79,7 +79,7 @@ fn load(
         return Err("speech ends must use version 1 and identify the exact audio".to_owned());
     }
     let ends = &labels.speech_end_frames;
-    if ends.len() > mneme_desktop::model::dictation::MAX_UTTERANCES
+    if ends.len() > mneme_app::model::dictation::MAX_UTTERANCES
         || ends.is_empty() == is_speech_expected
     {
         return Err(
@@ -98,7 +98,7 @@ fn load(
 
 fn samples(
     ends: &[u64],
-    finals: &[mneme_desktop::model::dictation::Utterance],
+    finals: &[mneme_app::model::dictation::Utterance],
     events: &[serde_json::Value],
     pacing_origin_ms: u64,
 ) -> Result<Vec<Sample>, String> {
@@ -143,10 +143,7 @@ fn sample(event: &serde_json::Value, end: u64, pacing_origin_ms: u64) -> Result<
         .as_u64()
         .ok_or("final event has no observed elapsed time")?;
     let paced_end_ms = pacing_origin_ms
-        .checked_add(mneme_desktop::model::dictation::frame_ms(
-            end,
-            SAMPLE_RATE_HZ,
-        )?)
+        .checked_add(mneme_app::model::dictation::frame_ms(end, SAMPLE_RATE_HZ)?)
         .ok_or("paced speech end exceeds the timing range")?;
     let difference = i128::from(final_elapsed_ms) - i128::from(paced_end_ms);
     Ok(Sample {
@@ -165,8 +162,8 @@ mod tests {
         sequence: u64,
         start_frame: u64,
         end_frame: u64,
-    ) -> mneme_desktop::model::dictation::Utterance {
-        mneme_desktop::model::dictation::Utterance {
+    ) -> mneme_app::model::dictation::Utterance {
+        mneme_app::model::dictation::Utterance {
             id: format!("test:{sequence}"),
             sequence,
             text: "Speech".to_owned(),
@@ -201,7 +198,7 @@ mod tests {
             observation(0, 1_650, "Speech"),
             observation(1, 2_480, "Speech"),
         ];
-        let cases: &[(&[u64], &[mneme_desktop::model::dictation::Utterance])] = &[
+        let cases: &[(&[u64], &[mneme_app::model::dictation::Utterance])] = &[
             (&[16_000, 40_000], &[final_at(0, 0, 48_000)]),
             (
                 &[16_000, 40_000],
@@ -227,7 +224,7 @@ mod tests {
         let file = root.path().join("ends.json");
         let bytes = br#"{"version":1,"audio-sha256":"audio-a","speech-end-frames":[16000,40000]}"#;
         std::fs::write(&file, bytes).expect("frozen labels");
-        let digest = mneme_desktop::model::dictation::streaming::sha256_bytes(bytes);
+        let digest = mneme_app::model::dictation::streaming::sha256_bytes(bytes);
         assert!(super::load(&file, &digest, "audio-a", true, 40_000).is_ok());
         assert!(super::load(&file, &digest, "audio-b", true, 40_000).is_err());
         assert!(super::load(&file, &digest, "audio-a", true, 39_999).is_err());

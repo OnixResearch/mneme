@@ -29,73 +29,72 @@ fn text(error: impl std::fmt::Display) -> String {
     error.to_string()
 }
 
-fn investigation() -> mneme_desktop::model::research::Investigation {
-    let mut data = mneme_desktop::model::research::Investigation::new(
+fn investigation() -> mneme_app::model::research::Investigation {
+    let mut data = mneme_app::model::research::Investigation::new(
         "Which Cedar storage approach should we pursue?".to_owned(),
     );
     data.interpretation = "Local interpretation, not empirical evidence".to_owned();
     data.alternatives = vec![
-        mneme_desktop::model::research::Alternative {
+        mneme_app::model::research::Alternative {
             id: "baseline".to_owned(),
             title: "Keep baseline".to_owned(),
             approach: "Retain current storage".to_owned(),
-            status: mneme_desktop::model::research::AlternativeStatus::Recommended,
+            status: mneme_app::model::research::AlternativeStatus::Recommended,
             reason: "Pending qualification".to_owned(),
         },
-        mneme_desktop::model::research::Alternative {
+        mneme_app::model::research::Alternative {
             id: "candidate".to_owned(),
             title: "Try candidate".to_owned(),
             approach: "Evaluate a separate candidate".to_owned(),
-            status: mneme_desktop::model::research::AlternativeStatus::Rejected,
+            status: mneme_app::model::research::AlternativeStatus::Rejected,
             reason: "The retained attempt failed to start".to_owned(),
         },
     ];
     data.attempts = vec![
-        mneme_desktop::model::research::Attempt {
+        mneme_app::model::research::Attempt {
             id: "failure".to_owned(),
             alternative: "candidate".to_owned(),
             setup: "Synthetic implementation attempt".to_owned(),
             sources: Vec::new(),
             artifacts: Vec::new(),
-            outcome: mneme_desktop::model::research::Outcome::FailedImplementation,
+            outcome: mneme_app::model::research::Outcome::FailedImplementation,
             observation: "Implementation did not start; this is not evidence against the idea"
                 .to_owned(),
             unavailable: vec![
                 "No historical benchmark artifact is claimed by this synthetic fixture".to_owned(),
             ],
         },
-        mneme_desktop::model::research::Attempt {
+        mneme_app::model::research::Attempt {
             id: "inconclusive".to_owned(),
             alternative: "candidate".to_owned(),
             setup: "Synthetic repeat in a different environment".to_owned(),
             sources: Vec::new(),
             artifacts: Vec::new(),
-            outcome: mneme_desktop::model::research::Outcome::UnsupportedEnvironment,
+            outcome: mneme_app::model::research::Outcome::UnsupportedEnvironment,
             observation: "Required device unavailable".to_owned(),
             unavailable: vec!["No device observation".to_owned()],
         },
     ];
-    data.decisions
-        .push(mneme_desktop::model::research::Decision {
-            id: "keep".to_owned(),
-            option: "baseline".to_owned(),
-            kind: mneme_desktop::model::research::ChoiceKind::LocalResearch,
-            maker: "ui-eval".to_owned(),
-            rationale: "Retain the baseline pending actual qualification".to_owned(),
-            effective_scope: "project:cedar".to_owned(),
-            authority_policy: "local research only".to_owned(),
-            assumptions: Vec::new(),
-            claims: Vec::new(),
-            subsequent_work: Vec::new(),
-            supersedes: None,
-        });
+    data.decisions.push(mneme_app::model::research::Decision {
+        id: "keep".to_owned(),
+        option: "baseline".to_owned(),
+        kind: mneme_app::model::research::ChoiceKind::LocalResearch,
+        maker: "ui-eval".to_owned(),
+        rationale: "Retain the baseline pending actual qualification".to_owned(),
+        effective_scope: "project:cedar".to_owned(),
+        authority_policy: "local research only".to_owned(),
+        assumptions: Vec::new(),
+        claims: Vec::new(),
+        subsequent_work: Vec::new(),
+        supersedes: None,
+    });
     data
 }
 
 fn save(
-    vault: &mneme_desktop::notes::Vault,
-    data: mneme_desktop::model::research::Investigation,
-) -> Result<mneme_desktop::model::research::Saved, String> {
+    vault: &mneme_app::notes::Vault,
+    data: mneme_app::model::research::Investigation,
+) -> Result<mneme_app::model::research::Saved, String> {
     let mut edit = vault
         .prepare_research(None, Some(&data.question))
         .map_err(text)?;
@@ -104,10 +103,10 @@ fn save(
 }
 
 fn projection(
-    vault: &mneme_desktop::notes::Vault,
+    vault: &mneme_app::notes::Vault,
     id: &str,
     limit: u32,
-) -> Result<mneme_desktop::model::research::Projection, String> {
+) -> Result<mneme_app::model::research::Projection, String> {
     vault
         .research_projection(
             mneme_core::RecordId::from_hex(id).map_err(text)?,
@@ -118,7 +117,7 @@ fn projection(
 }
 
 fn require_refusal<T>(
-    result: Result<T, mneme_desktop::model::UiError>,
+    result: Result<T, mneme_app::model::UiError>,
     fragment: &str,
 ) -> Result<(), String> {
     match result {
@@ -159,7 +158,7 @@ fn history() -> Result<(), String> {
         .map_err(text)?;
     let mut choice = next.proposal.decisions[0].clone();
     choice.id = "changed-mind".to_owned();
-    choice.kind = mneme_desktop::model::research::ChoiceKind::Proposed;
+    choice.kind = mneme_app::model::research::ChoiceKind::Proposed;
     choice.option = "candidate".to_owned();
     choice.rationale = "Reconsider, without erasing the earlier local choice".to_owned();
     choice.supersedes = Some("keep".to_owned());
@@ -191,7 +190,7 @@ fn native_adr(case: &crate::cases::Case) -> Result<(), String> {
     let (_temp, _root, vault) = super::ui::fresh_vault()?;
     let doc = native_receipt_note(&vault, &receipt_text)?;
     let selection = citations::select(&vault, doc, "adr-reader", 0, 0..receipt_text.len())?;
-    let adr = mneme_desktop::model::research::native::receipt(&receipt_text, selection.citation)
+    let adr = mneme_app::model::research::native::receipt(&receipt_text, selection.citation)
         .map_err(text)?;
     require_native_receipt(&adr, &receipt)?;
     let citation = require_local_adr_refused(&vault, adr)?;
@@ -200,19 +199,19 @@ fn native_adr(case: &crate::cases::Case) -> Result<(), String> {
 }
 
 fn create_source_note(
-    vault: &mneme_desktop::notes::Vault,
-    note: mneme_desktop::notes::creation::AuthoredNote<'_>,
+    vault: &mneme_app::notes::Vault,
+    note: mneme_app::notes::creation::AuthoredNote<'_>,
 ) -> Result<mneme_core::RecordId, String> {
     vault.create_note_from_source(note).map_err(text)
 }
 
 fn native_receipt_note(
-    vault: &mneme_desktop::notes::Vault,
+    vault: &mneme_app::notes::Vault,
     receipt_text: &str,
 ) -> Result<mneme_core::RecordId, String> {
     create_source_note(
         vault,
-        mneme_desktop::notes::creation::AuthoredNote {
+        mneme_app::notes::creation::AuthoredNote {
             title: "Synthetic native receipt",
             format: mneme_notes::Format::Markdown,
             source: receipt_text,
@@ -221,7 +220,7 @@ fn native_receipt_note(
 }
 
 fn require_native_receipt(
-    adr: &mneme_desktop::model::research::native::Adr,
+    adr: &mneme_app::model::research::native::Adr,
     receipt: &serde_json::Value,
 ) -> Result<(), String> {
     if adr.lifecycle != "accepted"
@@ -234,9 +233,9 @@ fn require_native_receipt(
 }
 
 fn require_local_adr_refused(
-    vault: &mneme_desktop::notes::Vault,
-    adr: mneme_desktop::model::research::native::Adr,
-) -> Result<mneme_desktop::model::research::passage::Citation, String> {
+    vault: &mneme_app::notes::Vault,
+    adr: mneme_app::model::research::native::Adr,
+) -> Result<mneme_app::model::research::passage::Citation, String> {
     let citation = adr.receipt.clone();
     let mut local = vault
         .prepare_research(None, Some("Can the graph accept an ADR?"))
@@ -248,12 +247,12 @@ fn require_local_adr_refused(
 
 fn require_forged_lifecycle_refused(
     receipt: serde_json::Value,
-    citation: mneme_desktop::model::research::passage::Citation,
+    citation: mneme_app::model::research::passage::Citation,
 ) -> Result<(), String> {
     let mut forged = receipt;
     forged["lifecycle"] = serde_json::json!("accepted");
     let text = serde_json::to_string(&forged).map_err(text)?;
-    if mneme_desktop::model::research::native::receipt(&text, citation).is_ok() {
+    if mneme_app::model::research::native::receipt(&text, citation).is_ok() {
         return Err("invented lifecycle shape was accepted as a native owner receipt".to_owned());
     }
     Ok(())
@@ -276,12 +275,12 @@ fn native_work() -> Result<(), String> {
 }
 
 fn verifier_observation(
-    vault: &mneme_desktop::notes::Vault,
+    vault: &mneme_app::notes::Vault,
     report: &str,
 ) -> Result<mneme_doc::DocumentView, String> {
     let document = create_source_note(
         vault,
-        mneme_desktop::notes::creation::AuthoredNote {
+        mneme_app::notes::creation::AuthoredNote {
             title: "Synthetic captured verifier observation",
             format: mneme_notes::Format::Markdown,
             source: report,
@@ -290,13 +289,13 @@ fn verifier_observation(
     vault.scoped_document(document).map_err(text)
 }
 
-fn verifier_work(source: &mneme_doc::DocumentView) -> mneme_desktop::model::research::NativeWork {
-    mneme_desktop::model::research::NativeWork {
+fn verifier_work(source: &mneme_doc::DocumentView) -> mneme_app::model::research::NativeWork {
+    mneme_app::model::research::NativeWork {
         id: "verify".to_owned(),
-        owner: mneme_desktop::model::research::Owner::CandidateVerifier,
+        owner: mneme_app::model::research::Owner::CandidateVerifier,
         identity: "synthetic-slice".to_owned(),
         version: "synthetic-version".to_owned(),
-        source: mneme_desktop::model::research::RecordPin::new(
+        source: mneme_app::model::research::RecordPin::new(
             source.source.source,
             source.source.revision,
         ),

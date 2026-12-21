@@ -3387,6 +3387,32 @@ dependencies = [
 ]
 
 [[package]]
+name = "mneme-app"
+version = "0.1.0"
+dependencies = [
+ "image",
+ "mneme-consolidation",
+ "mneme-core",
+ "mneme-datalog",
+ "mneme-doc",
+ "mneme-memory",
+ "mneme-notes",
+ "mneme-recall",
+ "mneme-retention",
+ "mneme-store",
+ "num-bigint",
+ "rodio",
+ "rustix 1.1.6",
+ "serde",
+ "serde_json",
+ "sha2 0.10.9",
+ "tempfile",
+ "tungstenite",
+ "wasmi",
+ "wat",
+]
+
+[[package]]
 name = "mneme-cli"
 version = "0.1.0"
 dependencies = [
@@ -3397,6 +3423,7 @@ dependencies = [
  "getrandom 0.4.3",
  "iroh",
  "mneme-api",
+ "mneme-app",
  "mneme-consolidation",
  "mneme-core",
  "mneme-datalog",
@@ -3481,6 +3508,7 @@ dependencies = [
  "iced-widgets",
  "iced_runtime",
  "image",
+ "mneme-app",
  "mneme-consolidation",
  "mneme-core",
  "mneme-datalog",
@@ -3528,6 +3556,7 @@ dependencies = [
  "iced",
  "image",
  "mneme-api",
+ "mneme-app",
  "mneme-consolidation",
  "mneme-core",
  "mneme-datalog",

@@ -62,8 +62,7 @@ pub(crate) fn run(command: Command) -> Result<std::process::ExitCode, crate::Cli
             output,
             scope,
         } => {
-            let vault =
-                mneme_desktop::notes::Vault::open(&root, "cli", crate::parse_scope_id(&scope)?);
+            let vault = mneme_app::notes::Vault::open(&root, "cli", crate::parse_scope_id(&scope)?);
             let capture = pin(&capture)?;
             let bytes = vault.page_original(capture).map_err(failure)?;
             write_new(&output, &bytes)?;
@@ -81,8 +80,7 @@ pub(crate) fn run(command: Command) -> Result<std::process::ExitCode, crate::Cli
             renderer,
         } => {
             let renderer = renderer_settings(renderer.as_deref())?;
-            let vault =
-                mneme_desktop::notes::Vault::open(&root, "cli", crate::parse_scope_id(&scope)?);
+            let vault = mneme_app::notes::Vault::open(&root, "cli", crate::parse_scope_id(&scope)?);
             let image = vault
                 .page_bytes(pin(&capture)?, page, renderer.as_ref())
                 .map_err(failure)?;
@@ -126,7 +124,7 @@ fn import(args: &ImportArgs) -> Result<std::process::ExitCode, crate::CliError> 
     let file = args.file.as_path();
     let bytes = read_file(
         file,
-        mneme_desktop::model::media::pages::MAX_PAGES_ORIGINAL_BYTES as u64,
+        mneme_app::model::media::pages::MAX_PAGES_ORIGINAL_BYTES as u64,
     )?;
     let name = import_file_name(file)?;
     let title = import_title(args, file);
@@ -166,18 +164,15 @@ fn import_media(
     name: &std::ffi::OsStr,
     title: &str,
     is_pdf: bool,
-) -> Result<mneme_desktop::model::media::pages::Imported, crate::CliError> {
+) -> Result<mneme_app::model::media::pages::Imported, crate::CliError> {
     // An image import does not consult a potentially unavailable PDF runtime.
     let renderer = if is_pdf {
         renderer_settings(args.renderer.as_deref())?
     } else {
         None
     };
-    let vault = mneme_desktop::notes::Vault::open(
-        &args.root,
-        &args.actor,
-        crate::parse_scope_id(&args.scope)?,
-    );
+    let vault =
+        mneme_app::notes::Vault::open(&args.root, &args.actor, crate::parse_scope_id(&args.scope)?);
     let name = name.to_string_lossy();
     vault
         .import_pages(bytes, title, &name, renderer.as_ref())
@@ -219,17 +214,17 @@ fn import_conversion_options(args: &ImportArgs, format: convert::Format) -> conv
 
 fn renderer_settings(
     file: Option<&std::path::Path>,
-) -> Result<Option<mneme_desktop::model::media::pages::Renderer>, crate::CliError> {
+) -> Result<Option<mneme_app::model::media::pages::Renderer>, crate::CliError> {
     if let Some(file) = file {
         let json = read_file(file, 64 * 1024)?;
-        return mneme_desktop::model::media::pages::Renderer::from_json(
+        return mneme_app::model::media::pages::Renderer::from_json(
             std::str::from_utf8(&json).map_err(failure)?,
         )
         .map(Some)
         .map_err(crate::CliError::Message);
     }
-    let directory = mneme_desktop::notes::prefs::Store::directory();
-    mneme_desktop::model::media::pages::Renderer::load(directory.as_deref())
+    let directory = mneme_app::notes::prefs::Store::directory();
+    mneme_app::model::media::pages::Renderer::load(directory.as_deref())
         .map_err(crate::CliError::Message)
 }
 

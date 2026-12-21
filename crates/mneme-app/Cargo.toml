@@ -1,0 +1,40 @@
+[package]
+name = "mneme-app"
+description = "Headless Mneme application model, vault services, and document preview core"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+
+[dependencies]
+image.workspace = true
+mneme-consolidation.workspace = true
+mneme-core.workspace = true
+mneme-datalog.workspace = true
+mneme-doc.workspace = true
+mneme-memory.workspace = true
+mneme-notes.workspace = true
+mneme-recall.workspace = true
+mneme-retention.workspace = true
+mneme-store.workspace = true
+num-bigint.workspace = true
+rustix = { workspace = true, features = ["fs"] }
+serde.workspace = true
+serde_json.workspace = true
+sha2.workspace = true
+tempfile.workspace = true
+wasmi.workspace = true
+
+[target.'cfg(not(target_os = "android"))'.dependencies]
+rodio.workspace = true
+tungstenite = { version = "=0.28.0", default-features = false, features = ["handshake"] }
+
+[target.'cfg(target_os = "android")'.dependencies]
+# Decoding only; microphone and playback are the NativeActivity platform port.
+rodio = { version = "0.22.2", default-features = false, features = ["wav", "flac", "mp3", "vorbis"] }
+
+[dev-dependencies]
+tempfile.workspace = true
+wat.workspace = true
+
+[lints]
+workspace = true

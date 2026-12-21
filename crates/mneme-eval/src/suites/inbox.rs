@@ -156,7 +156,7 @@ fn add_proposals(
         .collect()
 }
 
-fn claims_of(inbox: &mneme_desktop::model::review::Inbox) -> Vec<String> {
+fn claims_of(inbox: &mneme_app::model::review::Inbox) -> Vec<String> {
     inbox
         .proposals
         .items

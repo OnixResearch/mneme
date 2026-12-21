@@ -179,15 +179,13 @@ fn count_from_info(info: &str) -> Result<u32, String> {
         .ok_or_else(|| "PDF has no admitted page count (1 through 32)".to_owned())
 }
 
-// image::Limits is #[non_exhaustive]: it can only be built from its default.
-#[allow(unknown_lints, explicit_defaults)]
 pub(crate) fn decode_render(bytes: &[u8]) -> Result<mneme_doc::images::Decoded, String> {
     if bytes.len() > super::MAX_PAGE_RENDER_BYTES {
         return Err("rendered PNG exceeds 64 MiB".to_owned());
     }
     let mut reader =
         image::ImageReader::with_format(std::io::Cursor::new(bytes), image::ImageFormat::Png);
-    let mut limits = image::Limits::default();
+    let mut limits = image::Limits::no_limits();
     limits.max_image_width = Some(SIDE);
     limits.max_image_height = Some(SIDE);
     limits.max_alloc = Some(128 * 1024 * 1024);

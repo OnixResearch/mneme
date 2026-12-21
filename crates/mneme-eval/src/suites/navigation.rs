@@ -129,7 +129,7 @@ fn vault_with(
     (
         tempfile::TempDir,
         std::path::PathBuf,
-        mneme_desktop::notes::Vault,
+        mneme_app::notes::Vault,
         std::collections::BTreeMap<String, mneme_core::RecordId>,
     ),
     String,
@@ -161,7 +161,7 @@ fn document_of(
 }
 
 fn committed(
-    vault: &mneme_desktop::notes::Vault,
+    vault: &mneme_app::notes::Vault,
     document: mneme_core::RecordId,
 ) -> Result<String, String> {
     Ok(vault
@@ -178,7 +178,7 @@ fn rename_case(case: &crate::cases::Case) -> Result<(), String> {
     let change = vault
         .rename_note(
             renamed,
-            mneme_desktop::notes::creation::RenameRequest {
+            mneme_app::notes::creation::RenameRequest {
                 title: &expectation.title,
                 path: &expectation.path,
             },
@@ -190,7 +190,7 @@ fn rename_case(case: &crate::cases::Case) -> Result<(), String> {
 
 fn verify_move_revision(
     root: &std::path::Path,
-    change: &mneme_desktop::notes::creation::NoteChange,
+    change: &mneme_app::notes::creation::NoteChange,
     relinked: usize,
 ) -> Result<(), String> {
     if change.relinked != relinked {
@@ -206,7 +206,7 @@ fn verify_move_revision(
 }
 
 fn verify_relinked_notes(
-    vault: &mneme_desktop::notes::Vault,
+    vault: &mneme_app::notes::Vault,
     documents: &std::collections::BTreeMap<String, mneme_core::RecordId>,
     renamed: mneme_core::RecordId,
     expectation: &RenameExpectation,
@@ -406,33 +406,33 @@ fn tag_case(case: &crate::cases::Case) -> Result<(), String> {
 }
 
 /// The kind of one preview block, as fixtures name it.
-fn kind(block: &mneme_desktop::preview::Block) -> String {
+fn kind(block: &mneme_app::preview::Block) -> String {
     match block {
-        mneme_desktop::preview::Block::Heading { level, .. } => format!("heading:{level}"),
-        mneme_desktop::preview::Block::Paragraph(_) => "paragraph".to_owned(),
-        mneme_desktop::preview::Block::List { .. } => "list".to_owned(),
-        mneme_desktop::preview::Block::Code { .. } => "code".to_owned(),
-        mneme_desktop::preview::Block::Math { .. } => "math".to_owned(),
-        mneme_desktop::preview::Block::Diagram { .. } => "diagram".to_owned(),
-        mneme_desktop::preview::Block::Footnotes { .. } => "footnotes".to_owned(),
-        mneme_desktop::preview::Block::Fallback { .. } => "fallback".to_owned(),
-        mneme_desktop::preview::Block::Quote(_) => "quote".to_owned(),
-        mneme_desktop::preview::Block::Admonition { .. } => "admonition".to_owned(),
-        mneme_desktop::preview::Block::Image { .. } => "image".to_owned(),
-        mneme_desktop::preview::Block::Rule => "rule".to_owned(),
-        mneme_desktop::preview::Block::Embed { target } => format!("embed:{target}"),
-        mneme_desktop::preview::Block::View { .. } => "view".to_owned(),
-        mneme_desktop::preview::Block::Query { .. } => "query".to_owned(),
-        mneme_desktop::preview::Block::Table { .. } => "table".to_owned(),
+        mneme_app::preview::Block::Heading { level, .. } => format!("heading:{level}"),
+        mneme_app::preview::Block::Paragraph(_) => "paragraph".to_owned(),
+        mneme_app::preview::Block::List { .. } => "list".to_owned(),
+        mneme_app::preview::Block::Code { .. } => "code".to_owned(),
+        mneme_app::preview::Block::Math { .. } => "math".to_owned(),
+        mneme_app::preview::Block::Diagram { .. } => "diagram".to_owned(),
+        mneme_app::preview::Block::Footnotes { .. } => "footnotes".to_owned(),
+        mneme_app::preview::Block::Fallback { .. } => "fallback".to_owned(),
+        mneme_app::preview::Block::Quote(_) => "quote".to_owned(),
+        mneme_app::preview::Block::Admonition { .. } => "admonition".to_owned(),
+        mneme_app::preview::Block::Image { .. } => "image".to_owned(),
+        mneme_app::preview::Block::Rule => "rule".to_owned(),
+        mneme_app::preview::Block::Embed { target } => format!("embed:{target}"),
+        mneme_app::preview::Block::View { .. } => "view".to_owned(),
+        mneme_app::preview::Block::Query { .. } => "query".to_owned(),
+        mneme_app::preview::Block::Table { .. } => "table".to_owned(),
     }
 }
 
 /// The target and label of every link in the paragraphs of `blocks`.
-fn links_of(blocks: &[mneme_desktop::preview::Block]) -> Vec<(String, String)> {
+fn links_of(blocks: &[mneme_app::preview::Block]) -> Vec<(String, String)> {
     blocks
         .iter()
         .filter_map(|block| {
-            if let mneme_desktop::preview::Block::Paragraph(spans) = block {
+            if let mneme_app::preview::Block::Paragraph(spans) = block {
                 Some(spans)
             } else {
                 None
@@ -440,7 +440,7 @@ fn links_of(blocks: &[mneme_desktop::preview::Block]) -> Vec<(String, String)> {
         })
         .flatten()
         .filter_map(|span| {
-            if let mneme_desktop::preview::Span::Link { label, target, .. } = span {
+            if let mneme_app::preview::Span::Link { label, target, .. } = span {
                 Some((target.clone(), label.clone()))
             } else {
                 None
@@ -466,8 +466,7 @@ fn outline_case(case: &crate::cases::Case) -> Result<(), String> {
     if found != *line {
         return Err(format!("a link to {named:?} moves to line {found:?}"));
     }
-    let blocks =
-        mneme_desktop::preview::parse_in(mneme_notes::Format::Markdown, &expectation.preview);
+    let blocks = mneme_app::preview::parse_in(mneme_notes::Format::Markdown, &expectation.preview);
     let kinds: Vec<String> = blocks.iter().map(kind).collect();
     if kinds != expectation.blocks {
         return Err(format!("the preview blocks are {kinds:?}"));
@@ -484,11 +483,11 @@ fn embed_case(case: &crate::cases::Case) -> Result<(), String> {
     let (_temp, _root, vault, _) = vault_with(&expectation.notes)?;
     let index = vault.index().map_err(|error| error.to_string())?;
     for (target, shown, kinds) in &expectation.embeds {
-        let (label, found) = match mneme_desktop::preview::transclusion::resolve(&index, target) {
-            mneme_desktop::preview::transclusion::Embedded::Note { title, blocks } => {
+        let (label, found) = match mneme_app::preview::transclusion::resolve(&index, target) {
+            mneme_app::preview::transclusion::Embedded::Note { title, blocks } => {
                 (title, blocks.iter().map(kind).collect())
             }
-            mneme_desktop::preview::transclusion::Embedded::Missing(reason) => (reason, Vec::new()),
+            mneme_app::preview::transclusion::Embedded::Missing(reason) => (reason, Vec::new()),
         };
         if label != *shown || found != *kinds {
             return Err(format!("{target} shows {label:?} with {found:?}"));

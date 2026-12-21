@@ -80,8 +80,8 @@ pub(crate) enum Command {
 }
 
 impl Access {
-    fn service(&self) -> Result<mneme_desktop::model::direction::Service, crate::CliError> {
-        Ok(mneme_desktop::model::direction::Service::new(
+    fn service(&self) -> Result<mneme_app::model::direction::Service, crate::CliError> {
+        Ok(mneme_app::model::direction::Service::new(
             &self.workspace,
             &self.actor,
             crate::parse_scope_id(&self.scope)?,
@@ -167,7 +167,7 @@ fn inspect(command: Command) -> Result<Outcome, crate::CliError> {
             request,
             portable,
         } => {
-            let result = mneme_desktop::model::direction::cairn::inspect(
+            let result = mneme_app::model::direction::cairn::inspect(
                 &project,
                 lifecycle.as_deref(),
                 &read(&request)?,
@@ -189,7 +189,7 @@ fn inspect(command: Command) -> Result<Outcome, crate::CliError> {
     })
 }
 
-fn ui_error(error: mneme_desktop::model::UiError) -> crate::CliError {
+fn ui_error(error: mneme_app::model::UiError) -> crate::CliError {
     crate::CliError::Message(error.to_string())
 }
 
@@ -218,7 +218,7 @@ fn read<T: serde::de::DeserializeOwned>(path: &std::path::Path) -> Result<T, cra
 struct ContextArguments {
     contract_version: u32,
     scope: String,
-    query: mneme_desktop::model::direction::Query,
+    query: mneme_app::model::direction::Query,
 }
 
 /// Strict original argument text, including duplicate-field refusal. The
@@ -245,7 +245,7 @@ pub(crate) fn mcp(
     session
         .authorize(&scope)
         .map_err(|_| (-32602, "scope denied"))?;
-    let service = mneme_desktop::model::direction::Service::new(
+    let service = mneme_app::model::direction::Service::new(
         &session.workspace_root,
         &session.principal,
         scope.clone(),

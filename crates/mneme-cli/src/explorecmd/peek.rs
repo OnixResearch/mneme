@@ -10,10 +10,10 @@
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
+use mneme_app::model::research::passage::{Citation, MAX_SOURCE};
 use mneme_core::{
     RecordEnvelope, RecordId, RevisionId, ScopeClass, ScopeId, SourcePin, WorkspaceRevisionId,
 };
-use mneme_desktop::model::research::passage::{Citation, MAX_SOURCE};
 use mneme_doc::DocumentView;
 use mneme_memory::{Access, SourceStatus, View};
 use mneme_store::{NoFaults, SuppressionMode, SystemClock, Workspace, WorkspaceConfig};

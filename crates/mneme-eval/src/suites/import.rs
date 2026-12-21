@@ -146,7 +146,7 @@ fn check_tags(
 }
 
 fn report_source(
-    vault: &mneme_desktop::notes::Vault,
+    vault: &mneme_app::notes::Vault,
     document: mneme_core::RecordId,
 ) -> Result<String, String> {
     let catalog = vault.catalog().map_err(|error| error.to_string())?;

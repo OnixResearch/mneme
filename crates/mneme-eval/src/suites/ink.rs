@@ -67,11 +67,11 @@ fn drawing() -> mneme_notes::ink::Document {
     drawing
 }
 
-fn selection() -> mneme_desktop::model::media::ink::raster::Selection {
-    mneme_desktop::model::media::ink::raster::Selection {
+fn selection() -> mneme_app::model::media::ink::raster::Selection {
+    mneme_app::model::media::ink::raster::Selection {
         page: 0,
         layer: "layer-1".to_owned(),
-        region: mneme_desktop::model::media::ink::raster::Rect {
+        region: mneme_app::model::media::ink::raster::Rect {
             x: 0.0,
             y: 0.0,
             width: 200.0,
@@ -96,7 +96,7 @@ fn editing() -> Result<(), String> {
     let note = vault.import_ink(&original, "Editable ink").map_err(err)?;
     let exact = vault.ink_original(note.capture).map_err(err)?;
     let mut session =
-        mneme_desktop::model::media::ink::Session::open(&vault, note.document, note.capture)
+        mneme_app::model::media::ink::Session::open(&vault, note.document, note.capture)
             .map_err(err)?;
     session.apply(&vault, move_a(50.0)).map_err(err)?;
     session
@@ -119,8 +119,8 @@ fn editing() -> Result<(), String> {
         .ok_or("erase has no redo")?;
     let capture = session.pin;
     drop(session);
-    let reopened = mneme_desktop::model::media::ink::Session::open(&vault, note.document, capture)
-        .map_err(err)?;
+    let reopened =
+        mneme_app::model::media::ink::Session::open(&vault, note.document, capture).map_err(err)?;
     let strokes = &reopened.editor.document().pages[0].layers[0].strokes;
     if strokes.len() != 1
         || strokes[0].id != "stroke-a"
@@ -144,7 +144,7 @@ fn recovery() -> Result<(), String> {
         .import_ink(&drawing(), "Interrupted ink")
         .map_err(err)?;
     let mut session =
-        mneme_desktop::model::media::ink::Session::open(&vault, note.document, note.capture)
+        mneme_app::model::media::ink::Session::open(&vault, note.document, note.capture)
             .map_err(err)?;
     let mut note_edit = vault.open_note(note.document).map_err(err)?;
     let independent = format!(
@@ -164,9 +164,8 @@ fn recovery() -> Result<(), String> {
         .next()
         .ok_or("finalized gesture has no recovery artifact")?;
     drop(session);
-    let mut next =
-        mneme_desktop::model::media::ink::Session::open(&vault, note.document, note.capture)
-            .map_err(err)?;
+    let mut next = mneme_app::model::media::ink::Session::open(&vault, note.document, note.capture)
+        .map_err(err)?;
     if next
         .recover(&vault, &recovery.candidate)
         .map_err(err)?
@@ -184,7 +183,7 @@ fn recovery() -> Result<(), String> {
         || !updated
             .state()
             .source
-            .contains(&mneme_desktop::model::media::ink::target(saved.capture))
+            .contains(&mneme_app::model::media::ink::target(saved.capture))
     {
         return Err(
             "explicit recovery did not preserve independent prose and the new exact embed"
@@ -195,10 +194,10 @@ fn recovery() -> Result<(), String> {
 }
 
 fn mapping() -> Result<(), String> {
-    let raster = mneme_desktop::model::media::ink::raster::render(&drawing(), &selection())?;
+    let raster = mneme_app::model::media::ink::raster::render(&drawing(), &selection())?;
     let ids = raster
         .mapping
-        .locate(mneme_desktop::model::media::ink::raster::Rect {
+        .locate(mneme_app::model::media::ink::raster::Rect {
             x: 0.0,
             y: 0.0,
             width: 1.0,
@@ -209,7 +208,7 @@ fn mapping() -> Result<(), String> {
             "selected raster maps to unrelated strokes: {ids:?}"
         ));
     }
-    let gap = mneme_desktop::model::media::ink::raster::Rect {
+    let gap = mneme_app::model::media::ink::raster::Rect {
         x: 0.05,
         y: 0.8,
         width: 0.1,
@@ -220,7 +219,7 @@ fn mapping() -> Result<(), String> {
     }
     let mut answer = serde_json::json!({"status":"partial","coverage":{"completed":1,"total":2},"text":"café λ","segments":[{"start":0,"end":"café λ".len()-1,"location":{"kind":"region","frame":"normalized","x":0.0,"y":0.0,"width":1.0,"height":1.0},"block":{"reading":"structure","identity":"page-0/block-1","label":"formula","order":0}}],"scores":[],"alternatives":[]});
     let mapped =
-        mneme_desktop::model::media::ink::recognition::map_answer(answer.clone(), &raster.mapping)?;
+        mneme_app::model::media::ink::recognition::map_answer(answer.clone(), &raster.mapping)?;
     if mapped["segments"][0]["location"]["strokes"] != serde_json::json!(["stroke-a"])
         || mapped["segments"][0]["block"] != answer["segments"][0]["block"]
         || mapped["coverage"] != answer["coverage"]
@@ -234,7 +233,7 @@ fn mapping() -> Result<(), String> {
     answer["segments"][0]["location"]["y"] = 0.8.into();
     answer["segments"][0]["location"]["width"] = 0.1.into();
     answer["segments"][0]["location"]["height"] = 0.1.into();
-    if mneme_desktop::model::media::ink::recognition::map_answer(answer, &raster.mapping).is_ok() {
+    if mneme_app::model::media::ink::recognition::map_answer(answer, &raster.mapping).is_ok() {
         return Err(
             "unplaceable recognition was published with an invented stroke citation".to_owned(),
         );
@@ -260,7 +259,7 @@ struct Fixture {
 }
 
 fn fixture_text(
-    vault: &mneme_desktop::notes::Vault,
+    vault: &mneme_app::notes::Vault,
     capture: mneme_core::SourcePin,
     text: &str,
     seed: u8,
@@ -281,7 +280,7 @@ fn fixture_text(
 }
 
 fn fixture_records(
-    vault: &mneme_desktop::notes::Vault,
+    vault: &mneme_app::notes::Vault,
     capture: mneme_core::SourcePin,
     text: &str,
     seed: u8,
@@ -313,7 +312,7 @@ fn fixture_records(
 }
 
 fn recognition(
-    vault: &mneme_desktop::notes::Vault,
+    vault: &mneme_app::notes::Vault,
     capture: mneme_core::SourcePin,
     seed: u8,
 ) -> Result<Recognition, String> {
@@ -333,13 +332,12 @@ fn recognition(
 }
 
 fn run_record(
-    vault: &mneme_desktop::notes::Vault,
+    vault: &mneme_app::notes::Vault,
     capture: mneme_core::SourcePin,
     recognition: &Recognition,
     text: &str,
 ) -> Result<mneme_store::RecordDraft, String> {
-    let covers =
-        mneme_desktop::model::media::ink::recognition::selection_key("layer-1", ["stroke-a"])?;
+    let covers = mneme_app::model::media::ink::recognition::selection_key("layer-1", ["stroke-a"])?;
     mneme_memory::build_recognition_run(
         recognition.run,
         recognition.run_revision,
@@ -370,7 +368,7 @@ fn run_record(
 }
 
 fn segment_record(
-    vault: &mneme_desktop::notes::Vault,
+    vault: &mneme_app::notes::Vault,
     capture: mneme_core::SourcePin,
     recognition: &Recognition,
     text: &str,
@@ -425,7 +423,7 @@ fn corrections(case: &crate::cases::Case) -> Result<(), String> {
     let text = shown.selected.first().ok_or("no fixture selection")?;
     let segment = text.segments.first().ok_or("fixture segment missing")?;
     vault
-        .correct_recognized_segment(&mneme_desktop::model::media::SegmentEdit {
+        .correct_recognized_segment(&mneme_app::model::media::SegmentEdit {
             capture: note.capture,
             text: machine,
             segment: 0,
@@ -465,7 +463,7 @@ fn corrections(case: &crate::cases::Case) -> Result<(), String> {
         return Err("search did not retain the exact page/layer/stroke pin".to_owned());
     }
     let mut session =
-        mneme_desktop::model::media::ink::Session::open(&vault, note.document, note.capture)
+        mneme_app::model::media::ink::Session::open(&vault, note.document, note.capture)
             .map_err(err)?;
     let new = session.apply(&vault, move_a(30.0)).map_err(err)?.capture;
     if !vault.capture_review(new).map_err(err)?.selected.is_empty() {
@@ -486,7 +484,7 @@ fn corrections(case: &crate::cases::Case) -> Result<(), String> {
 fn forgetting() -> Result<(), String> {
     let (_temp, root, vault) = super::ui::fresh_vault()?;
     let note = vault.import_ink(&drawing(), "Forget ink").map_err(err)?;
-    let (_raster, derived) = mneme_desktop::model::media::ink::recognition::retain_raster(
+    let (_raster, derived) = mneme_app::model::media::ink::recognition::retain_raster(
         &vault,
         note.capture,
         &selection(),
@@ -500,7 +498,7 @@ fn forgetting() -> Result<(), String> {
 }
 
 fn forget_original(
-    vault: &mneme_desktop::notes::Vault,
+    vault: &mneme_app::notes::Vault,
     capture: mneme_core::SourcePin,
 ) -> Result<(), String> {
     let mut workspace = vault.open_workspace_handle().map_err(err)?;
@@ -513,14 +511,13 @@ fn forget_original(
 }
 
 fn divergent_copy(
-    vault: &mneme_desktop::notes::Vault,
-    note: &mneme_desktop::model::media::ink::Note,
-) -> Result<mneme_desktop::model::media::ink::Note, String> {
-    let mut first =
-        mneme_desktop::model::media::ink::Session::open(vault, note.document, note.capture)
-            .map_err(err)?;
+    vault: &mneme_app::notes::Vault,
+    note: &mneme_app::model::media::ink::Note,
+) -> Result<mneme_app::model::media::ink::Note, String> {
+    let mut first = mneme_app::model::media::ink::Session::open(vault, note.document, note.capture)
+        .map_err(err)?;
     let mut second =
-        mneme_desktop::model::media::ink::Session::open(vault, note.document, note.capture)
+        mneme_app::model::media::ink::Session::open(vault, note.document, note.capture)
             .map_err(err)?;
     first.apply(vault, move_a(10.0)).map_err(err)?;
     if second.apply(vault, move_a(20.0)).is_ok() {
@@ -530,9 +527,9 @@ fn divergent_copy(
 }
 
 fn recover_first_draft(
-    vault: &mneme_desktop::notes::Vault,
-    session: &mneme_desktop::model::media::ink::Session,
-) -> Result<mneme_desktop::model::media::ink::Note, String> {
+    vault: &mneme_app::notes::Vault,
+    session: &mneme_app::model::media::ink::Session,
+) -> Result<mneme_app::model::media::ink::Note, String> {
     let drafts = session.recoveries(vault).map_err(err)?;
     let draft = drafts.first().ok_or("missing divergent ink recovery")?;
     session
@@ -544,7 +541,7 @@ fn require_other_scope_denied(
     root: &std::path::Path,
     capture: mneme_core::SourcePin,
 ) -> Result<(), String> {
-    let other = mneme_desktop::notes::Vault::open(root, "other-reader", super::ui::other_scope()?);
+    let other = mneme_app::notes::Vault::open(root, "other-reader", super::ui::other_scope()?);
     if other.ink_original(capture).is_ok() {
         return Err("another scope read editable ink".to_owned());
     }
@@ -552,10 +549,10 @@ fn require_other_scope_denied(
 }
 
 fn require_forgotten(
-    vault: &mneme_desktop::notes::Vault,
+    vault: &mneme_app::notes::Vault,
     capture: mneme_core::SourcePin,
-    recovered: &mneme_desktop::model::media::ink::Note,
-    derived: &mneme_desktop::model::media::ink::recognition::Artifacts,
+    recovered: &mneme_app::model::media::ink::Note,
+    derived: &mneme_app::model::media::ink::recognition::Artifacts,
 ) -> Result<(), String> {
     require_sources_absent(vault, capture, recovered.capture, derived)?;
     if !vault
@@ -570,10 +567,10 @@ fn require_forgotten(
 }
 
 fn require_sources_absent(
-    vault: &mneme_desktop::notes::Vault,
+    vault: &mneme_app::notes::Vault,
     capture: mneme_core::SourcePin,
     recovered: mneme_core::SourcePin,
-    derived: &mneme_desktop::model::media::ink::recognition::Artifacts,
+    derived: &mneme_app::model::media::ink::recognition::Artifacts,
 ) -> Result<(), String> {
     let is_original_readable = [capture, recovered]
         .into_iter()
@@ -587,8 +584,8 @@ fn require_sources_absent(
 }
 
 fn derivative_is_readable(
-    vault: &mneme_desktop::notes::Vault,
-    derived: &mneme_desktop::model::media::ink::recognition::Artifacts,
+    vault: &mneme_app::notes::Vault,
+    derived: &mneme_app::model::media::ink::recognition::Artifacts,
 ) -> bool {
     [derived.image, derived.mapping]
         .into_iter()
@@ -596,9 +593,9 @@ fn derivative_is_readable(
 }
 
 fn mirror_note(
-    a: &mneme_desktop::notes::Vault,
-    b: &mneme_desktop::notes::Vault,
-    note: &mneme_desktop::model::media::ink::Note,
+    a: &mneme_app::notes::Vault,
+    b: &mneme_app::notes::Vault,
+    note: &mneme_app::model::media::ink::Note,
 ) -> Result<(), String> {
     // Notes travel by folder sync, not in bundles: the second device has the
     // same note file, which the exchange maps by path and content.
@@ -608,7 +605,7 @@ fn mirror_note(
         .state()
         .source
         .clone();
-    b.create_note_from_source(mneme_desktop::notes::creation::AuthoredNote {
+    b.create_note_from_source(mneme_app::notes::creation::AuthoredNote {
         title: &note.title,
         format: mneme_notes::Format::Markdown,
         source: &source,
@@ -618,7 +615,7 @@ fn mirror_note(
 }
 
 fn signed_export(
-    a: &mneme_desktop::notes::Vault,
+    a: &mneme_app::notes::Vault,
     secret: &[u8; 32],
 ) -> Result<mneme_memory::exchange::Export, String> {
     let workspace = a.open_workspace_handle().map_err(err)?;
@@ -637,7 +634,7 @@ fn signed_export(
 
 fn trusted_policy(
     secret: &[u8; 32],
-    b: &mneme_desktop::notes::Vault,
+    b: &mneme_app::notes::Vault,
 ) -> Result<mneme_memory::exchange::Policy, String> {
     mneme_memory::exchange::Policy::new([mneme_memory::exchange::Peer {
         issuer: "ink-device".to_owned(),
@@ -648,11 +645,11 @@ fn trusted_policy(
 }
 
 fn require_exchanged_media(
-    b: &mneme_desktop::notes::Vault,
-    note: &mneme_desktop::model::media::ink::Note,
+    b: &mneme_app::notes::Vault,
+    note: &mneme_app::model::media::ink::Note,
     original: &mneme_notes::ink::Document,
-    raster: &mneme_desktop::model::media::ink::raster::Image,
-    artifacts: &mneme_desktop::model::media::ink::recognition::Artifacts,
+    raster: &mneme_app::model::media::ink::raster::Image,
+    artifacts: &mneme_app::model::media::ink::recognition::Artifacts,
 ) -> Result<(), String> {
     if b.ink_document(note.capture).map_err(err)? != *original {
         return Err("signed exchange flattened ink or changed stable stroke identities".to_owned());
@@ -664,12 +661,12 @@ fn require_exchanged_media(
 }
 
 fn require_exchanged_map(
-    b: &mneme_desktop::notes::Vault,
-    artifacts: &mneme_desktop::model::media::ink::recognition::Artifacts,
+    b: &mneme_app::notes::Vault,
+    artifacts: &mneme_app::model::media::ink::recognition::Artifacts,
 ) -> Result<(), String> {
-    let map: mneme_desktop::model::media::ink::raster::Mapping =
+    let map: mneme_app::model::media::ink::raster::Mapping =
         serde_json::from_slice(&b.medium_bytes(artifacts.mapping).map_err(err)?).map_err(err)?;
-    if map.locate(mneme_desktop::model::media::ink::raster::Rect {
+    if map.locate(mneme_app::model::media::ink::raster::Rect {
         x: 0.0,
         y: 0.0,
         width: 1.0,
@@ -686,20 +683,17 @@ fn exchange() -> Result<(), String> {
     let (_b, _root_b, b) = super::ui::fresh_vault()?;
     let original = drawing();
     let note = a.import_ink(&original, "Shared ink").map_err(err)?;
-    let (raster, artifacts) = mneme_desktop::model::media::ink::recognition::retain_raster(
-        &a,
-        note.capture,
-        &selection(),
-    )
-    .map_err(err)?;
+    let (raster, artifacts) =
+        mneme_app::model::media::ink::recognition::retain_raster(&a, note.capture, &selection())
+            .map_err(err)?;
     mirror_note(&a, &b, &note)?;
     receive_signed_media(&a, &b)?;
     require_exchanged_media(&b, &note, &original, &raster, &artifacts)
 }
 
 fn receive_signed_media(
-    a: &mneme_desktop::notes::Vault,
-    b: &mneme_desktop::notes::Vault,
+    a: &mneme_app::notes::Vault,
+    b: &mneme_app::notes::Vault,
 ) -> Result<(), String> {
     let secret = [91; 32];
     let exported = signed_export(a, &secret)?;

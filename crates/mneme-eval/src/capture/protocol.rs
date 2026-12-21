@@ -32,7 +32,7 @@ pub(super) fn configuration(
     }
     result.speech = speech_identity(directory, &mut result.unavailable);
     result.pages = page_identity(directory, &mut result.unavailable);
-    if let Err(reason) = mneme_desktop::model::media::pages::Renderer::load(Some(directory)) {
+    if let Err(reason) = mneme_app::model::media::pages::Renderer::load(Some(directory)) {
         result.unavailable.push(format!("PDF renderer: {reason}"));
     }
     Ok(result)
@@ -84,7 +84,7 @@ fn speech_identity(
     directory: &std::path::Path,
     unavailable: &mut Vec<String>,
 ) -> Option<crate::capture::RecognizerIdentity> {
-    match mneme_desktop::notes::workers::recognizer::Settings::load(Some(directory)) {
+    match mneme_app::notes::workers::recognizer::Settings::load(Some(directory)) {
         Ok(Some(settings)) => match settings.recognizer() {
             Ok(recognizer) => Some(identity(&recognizer)),
             Err(reason) => {
@@ -107,7 +107,7 @@ fn page_identity(
     directory: &std::path::Path,
     unavailable: &mut Vec<String>,
 ) -> Option<crate::capture::RecognizerIdentity> {
-    match mneme_desktop::notes::workers::handwriting::Settings::load(Some(directory)) {
+    match mneme_app::notes::workers::handwriting::Settings::load(Some(directory)) {
         Ok(Some(settings)) => match settings.recognizer() {
             Ok(recognizer) => Some(identity(&recognizer)),
             Err(reason) => {

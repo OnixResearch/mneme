@@ -179,10 +179,10 @@ fn persistence_case(case: &crate::cases::Case) -> Result<(), String> {
     let expectation: PersistenceExpectation = super::ui::decode(case)?;
     let configuration = tempfile::tempdir().map_err(|error| error.to_string())?;
     let vault_root = tempfile::tempdir().map_err(|error| error.to_string())?;
-    let mut window = mneme_desktop::notes::prefs::Store::window(configuration.path())?;
+    let mut window = mneme_app::notes::prefs::Store::window(configuration.path())?;
     window.put(
         "vim",
-        &mneme_desktop::notes::prefs::Vim {
+        &mneme_app::notes::prefs::Vim {
             is_enabled: expectation.vim_enabled,
         },
     )?;
@@ -190,26 +190,25 @@ fn persistence_case(case: &crate::cases::Case) -> Result<(), String> {
         "shortcuts",
         &std::collections::BTreeMap::from([expectation.shortcut.clone()]),
     )?;
-    let mut vault =
-        mneme_desktop::notes::prefs::Store::open(configuration.path(), vault_root.path())?;
+    let mut vault = mneme_app::notes::prefs::Store::open(configuration.path(), vault_root.path())?;
     vault.put(
         "spelling",
-        &mneme_desktop::notes::prefs::Spelling {
+        &mneme_app::notes::prefs::Spelling {
             is_enabled: expectation.spelling_enabled,
             words: expectation.words.clone(),
         },
     )?;
-    let reopened_window = mneme_desktop::notes::prefs::Store::window(configuration.path())?;
+    let reopened_window = mneme_app::notes::prefs::Store::window(configuration.path())?;
     let reopened_vault =
-        mneme_desktop::notes::prefs::Store::open(configuration.path(), vault_root.path())?;
+        mneme_app::notes::prefs::Store::open(configuration.path(), vault_root.path())?;
     let vim = reopened_window
-        .section::<mneme_desktop::notes::prefs::Vim>("vim")
+        .section::<mneme_app::notes::prefs::Vim>("vim")
         .ok_or_else(|| "Vim section was not retained".to_owned())?;
     let shortcuts = reopened_window
         .section::<std::collections::BTreeMap<String, String>>("shortcuts")
         .ok_or_else(|| "shortcut section was not retained".to_owned())?;
     let spelling = reopened_vault
-        .section::<mneme_desktop::notes::prefs::Spelling>("spelling")
+        .section::<mneme_app::notes::prefs::Spelling>("spelling")
         .ok_or_else(|| "spell section was not retained".to_owned())?;
     if vim.is_enabled != expectation.vim_enabled
         || shortcuts.get(&expectation.shortcut.0) != Some(&expectation.shortcut.1)

@@ -75,7 +75,7 @@ pub fn cards(
 
 /// Commit each note and return the vault's note index.
 fn indexed(
-    vault: &mneme_desktop::notes::Vault,
+    vault: &mneme_app::notes::Vault,
     notes: &[NoteSource],
 ) -> Result<(Vec<mneme_core::RecordId>, mneme_notes::vault::NoteIndex), String> {
     let mut documents = Vec::with_capacity(notes.len());
@@ -87,7 +87,7 @@ fn indexed(
 }
 
 fn seed_note(
-    vault: &mneme_desktop::notes::Vault,
+    vault: &mneme_app::notes::Vault,
     note: &NoteSource,
 ) -> Result<mneme_core::RecordId, String> {
     let document = vault
@@ -98,7 +98,7 @@ fn seed_note(
         vault
             .rename_note(
                 document,
-                mneme_desktop::notes::creation::RenameRequest { title, path },
+                mneme_app::notes::creation::RenameRequest { title, path },
             )
             .map_err(|error| error.to_string())?;
     }
@@ -106,10 +106,10 @@ fn seed_note(
 }
 
 fn commit_source(
-    vault: &mneme_desktop::notes::Vault,
+    vault: &mneme_app::notes::Vault,
     document: mneme_core::RecordId,
     source: &str,
-) -> Result<mneme_desktop::model::WorkspaceController, String> {
+) -> Result<mneme_app::model::WorkspaceController, String> {
     let mut controller = vault
         .open_note(document)
         .map_err(|error| error.to_string())?;
@@ -122,13 +122,13 @@ fn commit_source(
 
 /// The card's title and its blocks written out, or why it shows no note.
 fn card_text(
-    card: &mneme_desktop::preview::transclusion::Embedded,
+    card: &mneme_app::preview::transclusion::Embedded,
 ) -> Result<(String, String), String> {
     match card {
-        mneme_desktop::preview::transclusion::Embedded::Note { title, blocks } => {
+        mneme_app::preview::transclusion::Embedded::Note { title, blocks } => {
             Ok((title.clone(), format!("{blocks:?}")))
         }
-        mneme_desktop::preview::transclusion::Embedded::Missing(reason) => {
+        mneme_app::preview::transclusion::Embedded::Missing(reason) => {
             Err(format!("the card shows no note: {reason}"))
         }
     }
@@ -138,7 +138,7 @@ fn section_case(case: &crate::cases::Case) -> Result<(), String> {
     let expectation: SectionExpectation = super::ui::decode(case)?;
     let (_temp, _root, vault) = super::ui::fresh_vault()?;
     let (_, index) = indexed(&vault, &expectation.notes)?;
-    let card = mneme_desktop::preview::transclusion::glimpse(&index, &expectation.target);
+    let card = mneme_app::preview::transclusion::glimpse(&index, &expectation.target);
     let (title, blocks) = card_text(&card)?;
     if title != expectation.title {
         return Err(format!("the card is titled {title:?}"));
@@ -184,13 +184,13 @@ fn bound_case(case: &crate::cases::Case) -> Result<(), String> {
         .set_draft(&expectation.draft)
         .map_err(|error| error.to_string())?;
     let index = vault.index().map_err(|error| error.to_string())?;
-    let card = mneme_desktop::preview::transclusion::glimpse_note(&index, document);
+    let card = mneme_app::preview::transclusion::glimpse_note(&index, document);
     let (_, blocks) = card_text(&card)?;
     let shown = match &card {
-        mneme_desktop::preview::transclusion::Embedded::Note { blocks, .. } => blocks.len(),
-        mneme_desktop::preview::transclusion::Embedded::Missing(_) => 0,
+        mneme_app::preview::transclusion::Embedded::Note { blocks, .. } => blocks.len(),
+        mneme_app::preview::transclusion::Embedded::Missing(_) => 0,
     };
-    if shown != mneme_desktop::preview::transclusion::CARD_BLOCK_LIMIT {
+    if shown != mneme_app::preview::transclusion::CARD_BLOCK_LIMIT {
         return Err(format!("the card shows {shown} blocks"));
     }
     if blocks.contains(&expectation.draft) || !blocks.contains("Paragraph 1.") {
@@ -206,8 +206,8 @@ fn gap_case(case: &crate::cases::Case) -> Result<(), String> {
     let (_temp, _root, vault) = super::ui::fresh_vault()?;
     let (_, index) = indexed(&vault, &expectation.notes)?;
     for (target, reason) in &expectation.targets {
-        match mneme_desktop::preview::transclusion::glimpse(&index, target) {
-            mneme_desktop::preview::transclusion::Embedded::Missing(found) if found == *reason => {}
+        match mneme_app::preview::transclusion::glimpse(&index, target) {
+            mneme_app::preview::transclusion::Embedded::Missing(found) if found == *reason => {}
             other => return Err(format!("the card for {target:?} is {other:?}")),
         }
     }
@@ -216,7 +216,7 @@ fn gap_case(case: &crate::cases::Case) -> Result<(), String> {
 
 fn link_case(case: &crate::cases::Case) -> Result<(), String> {
     let expectation: LinkExpectation = super::ui::decode(case)?;
-    let blocks = mneme_desktop::preview::parse(&expectation.paragraph);
+    let blocks = mneme_app::preview::parse(&expectation.paragraph);
     let block = blocks.first().ok_or("the paragraph parsed to no block")?;
     if !block.has_wiki_link() {
         return Err("the paragraph's wiki links have no card".to_owned());

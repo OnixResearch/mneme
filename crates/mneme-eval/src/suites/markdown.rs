@@ -262,36 +262,36 @@ fn highlight_case(case: &crate::cases::Case) -> Result<(), String> {
 }
 
 /// A short name for each reading block kind.
-fn block_name(block: &mneme_desktop::preview::Block) -> String {
+fn block_name(block: &mneme_app::preview::Block) -> String {
     match block {
-        mneme_desktop::preview::Block::Heading { level, .. } => format!("heading{level}"),
-        mneme_desktop::preview::Block::Paragraph(_) => "paragraph".to_owned(),
-        mneme_desktop::preview::Block::List { kind, items } => {
+        mneme_app::preview::Block::Heading { level, .. } => format!("heading{level}"),
+        mneme_app::preview::Block::Paragraph(_) => "paragraph".to_owned(),
+        mneme_app::preview::Block::List { kind, items } => {
             let tasks = items.iter().filter(|item| item.task.is_some()).count();
             format!("{kind:?}:{}:tasks{tasks}", items.len()).to_lowercase()
         }
-        mneme_desktop::preview::Block::Code { language, .. } => {
+        mneme_app::preview::Block::Code { language, .. } => {
             format!("code:{}", language.as_deref().unwrap_or_default())
         }
-        mneme_desktop::preview::Block::Math { .. } => "math".to_owned(),
-        mneme_desktop::preview::Block::Diagram { .. } => "diagram".to_owned(),
-        mneme_desktop::preview::Block::Footnotes { .. } => "footnotes".to_owned(),
-        mneme_desktop::preview::Block::Fallback { .. } => "fallback".to_owned(),
-        mneme_desktop::preview::Block::Quote(_) => "quote".to_owned(),
-        mneme_desktop::preview::Block::Admonition { kind, .. } => {
+        mneme_app::preview::Block::Math { .. } => "math".to_owned(),
+        mneme_app::preview::Block::Diagram { .. } => "diagram".to_owned(),
+        mneme_app::preview::Block::Footnotes { .. } => "footnotes".to_owned(),
+        mneme_app::preview::Block::Fallback { .. } => "fallback".to_owned(),
+        mneme_app::preview::Block::Quote(_) => "quote".to_owned(),
+        mneme_app::preview::Block::Admonition { kind, .. } => {
             format!("admonition:{}", kind.label().to_lowercase())
         }
-        mneme_desktop::preview::Block::Image { pin, .. } => {
+        mneme_app::preview::Block::Image { pin, .. } => {
             format!(
                 "image:{}",
                 if pin.is_some() { "pinned" } else { "unpinned" }
             )
         }
-        mneme_desktop::preview::Block::Rule => "rule".to_owned(),
-        mneme_desktop::preview::Block::Embed { target } => format!("embed:{target}"),
-        mneme_desktop::preview::Block::View { .. } => "view".to_owned(),
-        mneme_desktop::preview::Block::Query { .. } => "query".to_owned(),
-        mneme_desktop::preview::Block::Table { header, rows, .. } => {
+        mneme_app::preview::Block::Rule => "rule".to_owned(),
+        mneme_app::preview::Block::Embed { target } => format!("embed:{target}"),
+        mneme_app::preview::Block::View { .. } => "view".to_owned(),
+        mneme_app::preview::Block::Query { .. } => "query".to_owned(),
+        mneme_app::preview::Block::Table { header, rows, .. } => {
             format!("table:{}x{}", usize::from(header.is_some()), rows.len())
         }
     }
@@ -300,7 +300,7 @@ fn block_name(block: &mneme_desktop::preview::Block) -> String {
 fn preview_case(case: &crate::cases::Case) -> Result<(), String> {
     let expectation: PreviewExpectation = super::ui::decode(case)?;
     let blocks: Vec<String> =
-        mneme_desktop::preview::parse_in(mneme_notes::Format::Markdown, &expectation.source)
+        mneme_app::preview::parse_in(mneme_notes::Format::Markdown, &expectation.source)
             .iter()
             .map(block_name)
             .collect();
@@ -308,7 +308,7 @@ fn preview_case(case: &crate::cases::Case) -> Result<(), String> {
         return Err(format!("the reading view shows {blocks:?}"));
     }
     let as_asciidoc: Vec<String> =
-        mneme_desktop::preview::parse_in(mneme_notes::Format::AsciiDoc, &expectation.source)
+        mneme_app::preview::parse_in(mneme_notes::Format::AsciiDoc, &expectation.source)
             .iter()
             .map(block_name)
             .collect();
@@ -326,10 +326,10 @@ fn checklist_case(case: &crate::cases::Case) -> Result<(), String> {
         .map_err(|error| error.to_string())?;
     super::ui::save_note(&vault, note, &expectation.source)?;
     let tasks = |source: &str| -> Vec<(usize, bool)> {
-        mneme_desktop::preview::parse_in(mneme_notes::Format::Markdown, source)
+        mneme_app::preview::parse_in(mneme_notes::Format::Markdown, source)
             .iter()
             .filter_map(|block| {
-                if let mneme_desktop::preview::Block::List { items, .. } = block {
+                if let mneme_app::preview::Block::List { items, .. } = block {
                     Some(items)
                 } else {
                     None
@@ -383,7 +383,7 @@ fn rename_case(case: &crate::cases::Case) -> Result<(), String> {
     vault
         .rename_note(
             note,
-            mneme_desktop::notes::creation::RenameRequest {
+            mneme_app::notes::creation::RenameRequest {
                 title: &expectation.title,
                 path: &expectation.accepted_path,
             },
@@ -393,14 +393,14 @@ fn rename_case(case: &crate::cases::Case) -> Result<(), String> {
 }
 
 fn refuse_format_change(
-    vault: &mneme_desktop::notes::Vault,
+    vault: &mneme_app::notes::Vault,
     note: mneme_core::RecordId,
     expectation: &RenameExpectation,
 ) -> Result<(), String> {
     if vault
         .rename_note(
             note,
-            mneme_desktop::notes::creation::RenameRequest {
+            mneme_app::notes::creation::RenameRequest {
                 title: &expectation.title,
                 path: &expectation.refused_path,
             },
@@ -416,7 +416,7 @@ fn refuse_format_change(
 }
 
 fn verify_renamed_path(
-    vault: &mneme_desktop::notes::Vault,
+    vault: &mneme_app::notes::Vault,
     note: mneme_core::RecordId,
     expected: &str,
 ) -> Result<(), String> {

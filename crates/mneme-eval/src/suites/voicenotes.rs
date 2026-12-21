@@ -71,7 +71,7 @@ pub(super) fn running_program() -> Result<std::path::PathBuf, String> {
 /// A fresh vault and the stand-in tools beside it.
 pub(super) struct Space {
     pub(super) temp: tempfile::TempDir,
-    pub(super) vault: mneme_desktop::notes::Vault,
+    pub(super) vault: mneme_app::notes::Vault,
 }
 
 impl Space {
@@ -100,7 +100,7 @@ impl Space {
     fn recognizer(
         &self,
         behaviour: &str,
-    ) -> Result<mneme_desktop::notes::workers::recognizer::Settings, String> {
+    ) -> Result<mneme_app::notes::workers::recognizer::Settings, String> {
         let json = serde_json::json!({
             "whisper-cli": self.temp.path().join("whisper-cli"),
             "model": self.temp.path().join("model.bin"),
@@ -108,19 +108,19 @@ impl Space {
             "chunk-seconds": CHUNK_SECONDS,
             "prompt": behaviour,
         });
-        mneme_desktop::notes::workers::recognizer::Settings::from_json(&json.to_string())
+        mneme_app::notes::workers::recognizer::Settings::from_json(&json.to_string())
     }
 
     pub(super) fn import_wav(
         &self,
         wav: &[u8],
         title: &str,
-    ) -> Result<mneme_desktop::model::media::intake::ImportedAudio, String> {
+    ) -> Result<mneme_app::model::media::intake::ImportedAudio, String> {
         self.vault
             .import_audio(
                 wav,
                 title,
-                &mneme_desktop::model::media::intake::AudioOrigin::File {
+                &mneme_app::model::media::intake::AudioOrigin::File {
                     name: "memo.wav".to_owned(),
                 },
             )
@@ -130,7 +130,7 @@ impl Space {
     fn import(
         &self,
         memo: &MemoCase,
-    ) -> Result<mneme_desktop::model::media::intake::ImportedAudio, String> {
+    ) -> Result<mneme_app::model::media::intake::ImportedAudio, String> {
         self.import_wav(&wav(&spoken(memo.seconds), memo.seconds)?, &memo.title)
     }
 
@@ -157,7 +157,7 @@ impl Space {
     /// spoken, with their intervals in milliseconds.
     fn passages(
         &self,
-        imported: &mneme_desktop::model::media::intake::ImportedAudio,
+        imported: &mneme_app::model::media::intake::ImportedAudio,
     ) -> Result<Passages, String> {
         passages_in(&self.vault, imported.document, imported.capture)
     }
@@ -166,7 +166,7 @@ impl Space {
 /// The selected passages of `capture` as `document` embeds it in `vault`,
 /// in the order they were spoken, with their intervals in milliseconds.
 pub(super) fn passages_in(
-    vault: &mneme_desktop::notes::Vault,
+    vault: &mneme_app::notes::Vault,
     document: mneme_core::RecordId,
     capture: mneme_core::SourcePin,
 ) -> Result<Passages, String> {
@@ -305,7 +305,7 @@ fn later_case(memo: &MemoCase) -> Result<(), String> {
     let space = Space::new()?;
     // With no recognizer configured the original is kept and waits.
     let unconfigured =
-        mneme_desktop::notes::workers::recognizer::Settings::load(Some(space.temp.path()))?;
+        mneme_app::notes::workers::recognizer::Settings::load(Some(space.temp.path()))?;
     if unconfigured.is_some() {
         return Err("a recognizer was configured without recognizer.json".to_owned());
     }
@@ -372,7 +372,7 @@ fn chunked_case(memo: &MemoCase) -> Result<(), String> {
     if across.1 != (4950, 5850) {
         return Err(format!("a passage lost its original time: {across:?}"));
     }
-    let interval = mneme_desktop::model::audio::Interval::of_location(
+    let interval = mneme_app::model::audio::Interval::of_location(
         imported.capture,
         &mneme_core::MediaLocation::Audio {
             start_tick: across.1.0,
@@ -449,7 +449,7 @@ fn silence_case(memo: &MemoCase) -> Result<(), String> {
     let malformed = space.vault.import_audio(
         b"RIFF\0\0\0\0WAVEnot audio",
         "Broken",
-        &mneme_desktop::model::media::intake::AudioOrigin::File {
+        &mneme_app::model::media::intake::AudioOrigin::File {
             name: "broken.wav".to_owned(),
         },
     );
@@ -479,7 +479,7 @@ fn correction_case(memo: &MemoCase) -> Result<(), String> {
     let segment = first.segments.first().ok_or("the text has no passage")?;
     space
         .vault
-        .correct_recognized_segment(&mneme_desktop::model::media::SegmentEdit {
+        .correct_recognized_segment(&mneme_app::model::media::SegmentEdit {
             capture: imported.capture,
             text: first.pin,
             segment: 0,
@@ -494,11 +494,8 @@ fn correction_case(memo: &MemoCase) -> Result<(), String> {
         return Err(format!("reprocessing did not complete: {again:?}"));
     }
     // A new session reads the same selection from the workspace.
-    let restarted = mneme_desktop::notes::Vault::open(
-        space.vault.root(),
-        "ui-eval",
-        space.vault.scope().clone(),
-    );
+    let restarted =
+        mneme_app::notes::Vault::open(space.vault.root(), "ui-eval", space.vault.scope().clone());
     let index = restarted.index().map_err(err)?;
     let found = mneme_notes::search::run(&index, "corrected", 50)
         .map_err(mneme_notes::search::Refusal::reason)?;
@@ -565,7 +562,7 @@ fn truthful_case(memo: &MemoCase) -> Result<(), String> {
         return Err(format!("a forgotten original was transcribed: {after:?}"));
     }
     // Another scope's original is refused.
-    let elsewhere = mneme_desktop::notes::Vault::open(
+    let elsewhere = mneme_app::notes::Vault::open(
         space.vault.root(),
         "ui-eval",
         mneme_core::ScopeId::new(
@@ -575,7 +572,7 @@ fn truthful_case(memo: &MemoCase) -> Result<(), String> {
         .map_err(err)?,
     );
     let denied = elsewhere.transcription_status(&space.recognizer("words")?, imported.capture);
-    if !matches!(denied, Err(mneme_desktop::model::UiError::Denied)) {
+    if !matches!(denied, Err(mneme_app::model::UiError::Denied)) {
         return Err(format!(
             "another scope's original was not denied: {denied:?}"
         ));
@@ -586,7 +583,7 @@ fn truthful_case(memo: &MemoCase) -> Result<(), String> {
 /// The report of a run stopped once the stand-in has begun recognizing.
 fn stopped_while_recognizing(
     space: &Space,
-    slow: &mneme_desktop::notes::workers::recognizer::Settings,
+    slow: &mneme_app::notes::workers::recognizer::Settings,
     capture: mneme_core::SourcePin,
 ) -> Result<mneme_consolidation::recognition::Report, String> {
     let control = mneme_recall::inference::InvocationControl::new();

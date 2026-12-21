@@ -49,7 +49,7 @@ fn fresh_vault() -> Result<
     (
         tempfile::TempDir,
         std::path::PathBuf,
-        mneme_desktop::notes::Vault,
+        mneme_app::notes::Vault,
     ),
     String,
 > {
@@ -63,7 +63,7 @@ fn fresh_vault() -> Result<
         ),
     )
     .map_err(|error| error.to_string())?;
-    let vault = mneme_desktop::notes::Vault::open(&root, "bookmarks-eval", super::ui::scope()?);
+    let vault = mneme_app::notes::Vault::open(&root, "bookmarks-eval", super::ui::scope()?);
     Ok((temp, root, vault))
 }
 
@@ -88,12 +88,12 @@ fn store_round_trip(case: &crate::cases::Case) -> Result<(), String> {
         .map_err(|error| error.to_string())?;
     let settings = tempfile::tempdir().map_err(|error| error.to_string())?;
     let before = workspace_entries(&root)?;
-    let mut store = mneme_desktop::notes::prefs::Store::open(settings.path(), &root)?;
+    let mut store = mneme_app::notes::prefs::Store::open(settings.path(), &root)?;
     let expected = vec![
-        mneme_desktop::notes::pins::Target::document(document),
-        mneme_desktop::notes::pins::Target::Search {
+        mneme_app::notes::pins::Target::document(document),
+        mneme_app::notes::pins::Target::Search {
             query: "garden phrase".to_owned(),
-            mode: mneme_desktop::notes::pins::SearchMode::Content,
+            mode: mneme_app::notes::pins::SearchMode::Content,
         },
     ];
     store.put("bookmarks", &expected)?;
@@ -106,8 +106,8 @@ fn store_round_trip(case: &crate::cases::Case) -> Result<(), String> {
         );
     }
     drop(store);
-    let reopened = mneme_desktop::notes::prefs::Store::open(settings.path(), &root)?;
-    let actual = reopened.section::<Vec<mneme_desktop::notes::pins::Target>>("bookmarks");
+    let reopened = mneme_app::notes::prefs::Store::open(settings.path(), &root)?;
+    let actual = reopened.section::<Vec<mneme_app::notes::pins::Target>>("bookmarks");
     if actual != Some(expected.clone()) || expected.len() != expectation.expected_count {
         return Err(format!("bookmark store round trip returned {actual:?}"));
     }
@@ -123,7 +123,7 @@ fn rename_following(case: &crate::cases::Case) -> Result<(), String> {
     vault
         .rename_note(
             document,
-            mneme_desktop::notes::creation::RenameRequest {
+            mneme_app::notes::creation::RenameRequest {
                 title: &expectation.renamed_title,
                 path: "renamed-alpha.adoc",
             },
@@ -133,18 +133,18 @@ fn rename_following(case: &crate::cases::Case) -> Result<(), String> {
 }
 
 fn verify_bookmark_target(
-    vault: &mneme_desktop::notes::Vault,
+    vault: &mneme_app::notes::Vault,
     document: mneme_core::RecordId,
     expected_title: &str,
 ) -> Result<(), String> {
     let index = vault.index().map_err(|error| error.to_string())?;
-    let target = mneme_desktop::notes::pins::Target::document(document);
-    let label = mneme_desktop::notes::pins::label(&target, Some(&index));
+    let target = mneme_app::notes::pins::Target::document(document);
+    let label = mneme_app::notes::pins::label(&target, Some(&index));
     let opened = vault
         .open_note(document)
         .map_err(|error| error.to_string())?;
     let is_current = label == expected_title
-        && mneme_desktop::notes::pins::resolve_document(&target, Some(&index)) == Some(document)
+        && mneme_app::notes::pins::resolve_document(&target, Some(&index)) == Some(document)
         && opened.state().document == document
         && opened.state().title == expected_title;
     if !is_current {
@@ -170,10 +170,10 @@ fn missing_targets(case: &crate::cases::Case) -> Result<(), String> {
     forget_source(&vault, forgotten)?;
     let index = vault.index().map_err(|error| error.to_string())?;
     for document in [archived, forgotten] {
-        let target = mneme_desktop::notes::pins::Target::document(document);
-        let label = mneme_desktop::notes::pins::label(&target, Some(&index));
+        let target = mneme_app::notes::pins::Target::document(document);
+        let label = mneme_app::notes::pins::label(&target, Some(&index));
         if !label.starts_with(&expectation.label_prefix)
-            || mneme_desktop::notes::pins::resolve_document(&target, Some(&index)).is_some()
+            || mneme_app::notes::pins::resolve_document(&target, Some(&index)).is_some()
         {
             return Err(format!(
                 "unavailable bookmark was not shown as missing: {label:?}"
@@ -184,7 +184,7 @@ fn missing_targets(case: &crate::cases::Case) -> Result<(), String> {
 }
 
 fn forget_source(
-    vault: &mneme_desktop::notes::Vault,
+    vault: &mneme_app::notes::Vault,
     document: mneme_core::RecordId,
 ) -> Result<(), String> {
     let mut workspace = mneme_store::Workspace::open(
@@ -223,13 +223,13 @@ fn forget_source(
     Ok(())
 }
 
-fn query_order(targets: &[mneme_desktop::notes::pins::Target]) -> Vec<String> {
+fn query_order(targets: &[mneme_app::notes::pins::Target]) -> Vec<String> {
     targets
         .iter()
         .filter_map(|target| match target {
-            mneme_desktop::notes::pins::Target::Search { query, mode: _ } => Some(query.clone()),
-            mneme_desktop::notes::pins::Target::Document { .. } => None,
-            mneme_desktop::notes::pins::Target::Heading { .. } => None,
+            mneme_app::notes::pins::Target::Search { query, mode: _ } => Some(query.clone()),
+            mneme_app::notes::pins::Target::Document { .. } => None,
+            mneme_app::notes::pins::Target::Heading { .. } => None,
         })
         .collect()
 }
@@ -238,35 +238,28 @@ fn ordering(case: &crate::cases::Case) -> Result<(), String> {
     let expectation: OrderExpectation = super::ui::decode(case)?;
     let targets: Vec<_> = ["alpha", "beta", "gamma"]
         .into_iter()
-        .map(|query| mneme_desktop::notes::pins::Target::Search {
+        .map(|query| mneme_app::notes::pins::Target::Search {
             query: query.to_owned(),
-            mode: mneme_desktop::notes::pins::SearchMode::Filter,
+            mode: mneme_app::notes::pins::SearchMode::Filter,
         })
         .collect();
-    let moved = mneme_desktop::notes::pins::moved(
-        &targets,
-        1,
-        mneme_desktop::notes::pins::MoveDirection::Up,
-    )
-    .ok_or_else(|| "bookmark could not move up".to_owned())?;
-    let removed = mneme_desktop::notes::pins::removed(&moved, 1)
+    let moved =
+        mneme_app::notes::pins::moved(&targets, 1, mneme_app::notes::pins::MoveDirection::Up)
+            .ok_or_else(|| "bookmark could not move up".to_owned())?;
+    let removed = mneme_app::notes::pins::removed(&moved, 1)
         .ok_or_else(|| "bookmark could not be removed".to_owned())?;
     if query_order(&moved) != expectation.after_move
         || query_order(&removed) != expectation.after_remove
-        || mneme_desktop::notes::pins::moved(
-            &targets,
-            0,
-            mneme_desktop::notes::pins::MoveDirection::Up,
-        )
-        .is_some()
-        || mneme_desktop::notes::pins::moved(
+        || mneme_app::notes::pins::moved(&targets, 0, mneme_app::notes::pins::MoveDirection::Up)
+            .is_some()
+        || mneme_app::notes::pins::moved(
             &targets,
             targets.len(),
-            mneme_desktop::notes::pins::MoveDirection::Up,
+            mneme_app::notes::pins::MoveDirection::Up,
         )
         .is_some()
-        || mneme_desktop::notes::pins::removed(&targets, targets.len()).is_some()
-        || mneme_desktop::notes::pins::inserted(&targets, targets[0].clone()) != targets
+        || mneme_app::notes::pins::removed(&targets, targets.len()).is_some()
+        || mneme_app::notes::pins::inserted(&targets, targets[0].clone()) != targets
     {
         return Err("bookmark reordering or removal changed an unrelated target".to_owned());
     }

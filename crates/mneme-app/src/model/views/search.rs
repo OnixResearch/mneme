@@ -210,7 +210,7 @@ impl RecallRunner {
             &self.actor,
             self.scope.clone(),
             revision,
-            current_timestamp(),
+            mneme_store::Clock::now(&mneme_store::SystemClock),
             query,
         );
         request.max_time_ms = max_time_ms;
@@ -219,13 +219,4 @@ impl RecallRunner {
             .recall(request)
             .map_err(|error| super::super::UiError::State(error.to_string()))
     }
-}
-
-#[allow(unknown_lints, ambient_clock, fallible_int_fallback, sentinel_fallback)] // UI timestamp boundary
-fn current_timestamp() -> mneme_core::Timestamp {
-    let nanos = std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .map(|duration| i64::try_from(duration.as_nanos()).unwrap_or(i64::MAX))
-        .unwrap_or(0);
-    mneme_core::Timestamp::from_nanos(nanos)
 }

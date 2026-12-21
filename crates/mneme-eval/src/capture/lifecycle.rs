@@ -81,7 +81,7 @@ pub(super) struct ControlRun<'a> {
 }
 
 pub(super) fn control_job(
-    vault: &mneme_desktop::notes::Vault,
+    vault: &mneme_app::notes::Vault,
     capture: mneme_core::SourcePin,
     run: ControlRun<'_>,
 ) -> Result<mneme_consolidation::recognition::Job, String> {
@@ -148,7 +148,7 @@ pub fn run_child(
     gate: &std::path::Path,
     report: &std::path::Path,
 ) -> Result<(), String> {
-    let vault = mneme_desktop::notes::Vault::open(
+    let vault = mneme_app::notes::Vault::open(
         root,
         crate::capture::product::ACTOR,
         crate::capture::product::scope()?,
@@ -178,7 +178,7 @@ pub fn run_child(
 
 struct Space {
     directory: std::path::PathBuf,
-    vault: mneme_desktop::notes::Vault,
+    vault: mneme_app::notes::Vault,
     capture: mneme_core::SourcePin,
     document: mneme_core::RecordId,
 }
@@ -187,7 +187,7 @@ impl Space {
     fn new(root: &std::path::Path, name: &str) -> Result<Self, String> {
         let directory = root.join(name);
         std::fs::create_dir(&directory).map_err(crate::capture::err)?;
-        let vault = mneme_desktop::notes::Vault::ensure(
+        let vault = mneme_app::notes::Vault::ensure(
             directory.join("workspace"),
             crate::capture::product::ACTOR,
             crate::capture::product::scope()?,
@@ -197,7 +197,7 @@ impl Space {
             .import_audio(
                 &super::generate::wav(2, "fragmented-tones")?,
                 "Lifecycle control",
-                &mneme_desktop::model::media::intake::AudioOrigin::File {
+                &mneme_app::model::media::intake::AudioOrigin::File {
                     name: "input.wav".to_owned(),
                 },
             )
@@ -489,7 +489,7 @@ fn late_and_out_of_scope_runs(
         format!("{report:?}"),
     ));
     let space = Space::new(root, "scope")?;
-    let elsewhere = mneme_desktop::notes::Vault::open(
+    let elsewhere = mneme_app::notes::Vault::open(
         space.vault.root(),
         crate::capture::product::ACTOR,
         mneme_core::ScopeId::new(mneme_core::ScopeClass::Project, "denied")
@@ -552,7 +552,7 @@ pub(super) fn restart_case(root: &std::path::Path) -> Result<Vec<crate::capture:
     started?;
     kill?;
     waited?;
-    let restarted = mneme_desktop::notes::Vault::open(
+    let restarted = mneme_app::notes::Vault::open(
         space.vault.root(),
         crate::capture::product::ACTOR,
         crate::capture::product::scope()?,

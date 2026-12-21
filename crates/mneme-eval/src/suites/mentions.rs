@@ -98,7 +98,7 @@ fn rename_case(case: &crate::cases::Case) -> Result<(), String> {
     let change = vault
         .rename_note(
             target,
-            mneme_desktop::notes::creation::RenameRequest {
+            mneme_app::notes::creation::RenameRequest {
                 title: &expectation.new_title,
                 path: &expectation.new_path,
             },
@@ -109,9 +109,9 @@ fn rename_case(case: &crate::cases::Case) -> Result<(), String> {
 }
 
 fn verify_relinked_source(
-    vault: &mneme_desktop::notes::Vault,
+    vault: &mneme_app::notes::Vault,
     source: mneme_core::RecordId,
-    change: &mneme_desktop::notes::creation::NoteChange,
+    change: &mneme_app::notes::creation::NoteChange,
     expectation: &RenameExpectation,
 ) -> Result<(), String> {
     if change.relinked != 1 {
@@ -128,7 +128,7 @@ fn verify_relinked_source(
 }
 
 fn verify_alias_backlink(
-    vault: &mneme_desktop::notes::Vault,
+    vault: &mneme_app::notes::Vault,
     target: mneme_core::RecordId,
     source: mneme_core::RecordId,
     alias: &str,
@@ -161,7 +161,7 @@ fn vault_with(
     (
         tempfile::TempDir,
         std::path::PathBuf,
-        mneme_desktop::notes::Vault,
+        mneme_app::notes::Vault,
         std::collections::HashMap<String, mneme_core::RecordId>,
     ),
     String,
@@ -301,7 +301,7 @@ fn rewrite_case(case: &crate::cases::Case) -> Result<(), String> {
 }
 
 fn link_matching(
-    vault: &mneme_desktop::notes::Vault,
+    vault: &mneme_app::notes::Vault,
     target: mneme_core::RecordId,
     source: mneme_core::RecordId,
     text: &str,
@@ -329,7 +329,7 @@ fn link_matching(
 }
 
 fn committed_source(
-    vault: &mneme_desktop::notes::Vault,
+    vault: &mneme_app::notes::Vault,
     document: mneme_core::RecordId,
 ) -> Result<String, String> {
     Ok(vault
@@ -341,7 +341,7 @@ fn committed_source(
 }
 
 fn listed_occurrence(
-    vault: &mneme_desktop::notes::Vault,
+    vault: &mneme_app::notes::Vault,
     target: mneme_core::RecordId,
     source: mneme_core::RecordId,
     text: &str,

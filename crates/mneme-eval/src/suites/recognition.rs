@@ -129,7 +129,7 @@ struct RunSpec<'a> {
 struct Space {
     _temp: tempfile::TempDir,
     root: std::path::PathBuf,
-    vault: mneme_desktop::notes::Vault,
+    vault: mneme_app::notes::Vault,
 }
 
 impl Space {
@@ -306,7 +306,7 @@ impl Space {
     ) -> Result<mneme_core::RecordId, String> {
         let target = mneme_notes::linking::media::target(medium, capture);
         self.vault
-            .create_note_from_source(mneme_desktop::notes::creation::AuthoredNote {
+            .create_note_from_source(mneme_app::notes::creation::AuthoredNote {
                 title,
                 format: mneme_notes::Format::Markdown,
                 source: &format!("# {title}\n\n![{title}]({target})\n"),
@@ -465,7 +465,7 @@ fn transcript_case(case: &crate::cases::Case) -> Result<(), String> {
     if !cited.contains(&expected) {
         return Err(format!("agent recall cited {cited:?}, not {expected:?}"));
     }
-    let interval = mneme_desktop::model::audio::Interval::of_location(capture.0, &expected)
+    let interval = mneme_app::model::audio::Interval::of_location(capture.0, &expected)
         .ok_or("the interval has no usable time base")?;
     if (interval.start_seconds, interval.end_seconds) != (1.0, 4.0) {
         return Err(format!("the interval opens at {interval:?}"));
@@ -595,7 +595,7 @@ fn correction_case(case: &crate::cases::Case) -> Result<(), String> {
     stale_correction_is_refused(&space, capture.0, machine, span(0, last.saturating_sub(1))?)?;
     space
         .vault
-        .correct_recognized_segment(&mneme_desktop::model::media::SegmentEdit {
+        .correct_recognized_segment(&mneme_app::model::media::SegmentEdit {
             capture: capture.0,
             text: machine,
             segment: 0,
@@ -647,14 +647,14 @@ fn stale_correction_is_refused(
 ) -> Result<(), String> {
     let stale = space
         .vault
-        .correct_recognized_segment(&mneme_desktop::model::media::SegmentEdit {
+        .correct_recognized_segment(&mneme_app::model::media::SegmentEdit {
             capture,
             text: replaced,
             segment: 0,
             span: shown,
             replacement: "a second correction".to_owned(),
         });
-    if matches!(stale, Err(mneme_desktop::model::UiError::Conflict(_))) {
+    if matches!(stale, Err(mneme_app::model::UiError::Conflict(_))) {
         Ok(())
     } else {
         Err(format!(
@@ -708,7 +708,7 @@ fn late_case(case: &crate::cases::Case) -> Result<(), String> {
     )?;
     space
         .vault
-        .correct_recognized_segment(&mneme_desktop::model::media::SegmentEdit {
+        .correct_recognized_segment(&mneme_app::model::media::SegmentEdit {
             capture: capture.0,
             text: machine,
             segment: 0,
@@ -752,7 +752,7 @@ fn choosing_makes_it_the_text(
 ) -> Result<(), String> {
     // A choice made against a selection that is no longer current is refused.
     let stale = space.vault.choose_recognized_text(capture, late, &[late]);
-    if !matches!(stale, Err(mneme_desktop::model::UiError::Conflict(_))) {
+    if !matches!(stale, Err(mneme_app::model::UiError::Conflict(_))) {
         return Err(format!(
             "a choice against a stale selection was not a conflict: {stale:?}"
         ));
@@ -821,7 +821,7 @@ fn truthful_case(case: &crate::cases::Case) -> Result<(), String> {
     prune(&mut workspace, &scope, capture.0)?;
     let review = space.vault.media_review(document).map_err(err)?;
     let medium = review.medium(capture.0).ok_or("the memo lost its medium")?;
-    let is_pruned_shown = matches!(&medium.original, mneme_desktop::model::media::Original::Unavailable(reason) if reason.contains("pruned"));
+    let is_pruned_shown = matches!(&medium.original, mneme_app::model::media::Original::Unavailable(reason) if reason.contains("pruned"));
     let selected = medium
         .selected
         .first()
@@ -972,7 +972,7 @@ fn scope_case(case: &crate::cases::Case) -> Result<(), String> {
         medium.selected.is_empty()
             && matches!(
                 medium.original,
-                mneme_desktop::model::media::Original::Unavailable(_)
+                mneme_app::model::media::Original::Unavailable(_)
             )
     });
     if !is_gone {
@@ -1005,7 +1005,7 @@ fn other_scope_is_denied(space: &Space, expectation: &ScopeCase) -> Result<(), S
         .ok_or("the foreign medium is not listed")?;
     let is_denied = matches!(
         medium.original,
-        mneme_desktop::model::media::Original::Unavailable(_)
+        mneme_app::model::media::Original::Unavailable(_)
     ) && medium.selected.is_empty();
     if !is_denied {
         return Err("another scope's capture was shown".to_owned());

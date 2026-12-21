@@ -134,15 +134,15 @@ enum Operation {
 fn error(error: impl std::fmt::Display) -> crate::CliError {
     crate::CliError::Message(error.to_string())
 }
-fn vault(args: &VaultArgs) -> Result<mneme_desktop::notes::Vault, crate::CliError> {
-    Ok(mneme_desktop::notes::Vault::open(
+fn vault(args: &VaultArgs) -> Result<mneme_app::notes::Vault, crate::CliError> {
+    Ok(mneme_app::notes::Vault::open(
         &args.root,
         &args.actor,
         crate::parse_scope_id(&args.scope)?,
     ))
 }
 fn pin(args: &DrawingArgs) -> Result<mneme_core::SourcePin, crate::CliError> {
-    mneme_desktop::model::media::ink::parse_target(&args.capture).map_err(error)
+    mneme_app::model::media::ink::parse_target(&args.capture).map_err(error)
 }
 fn note(named: &str) -> Result<mneme_core::RecordId, crate::CliError> {
     mneme_core::RecordId::from_hex(named).map_err(error)
@@ -190,7 +190,7 @@ fn run_action(command: Command) -> Result<(), crate::CliError> {
         } => imported(
             vault(&args)?
                 .import_ink(
-                    &mneme_desktop::model::media::ink::decode(&read(&file)?).map_err(error)?,
+                    &mneme_app::model::media::ink::decode(&read(&file)?).map_err(error)?,
                     &title,
                 )
                 .map_err(error)?,
@@ -227,14 +227,14 @@ fn run_history(drawing: DrawingArgs) -> Result<(), crate::CliError> {
         .ink_history(pin(&drawing)?.source())
         .map_err(error)?;
     crate::print_json(
-        &serde_json::json!({"pins":history.pins.into_iter().map(mneme_desktop::model::media::ink::target).collect::<Vec<_>>(),"has-more":history.has_more}),
+        &serde_json::json!({"pins":history.pins.into_iter().map(mneme_app::model::media::ink::target).collect::<Vec<_>>(),"has-more":history.has_more}),
     )
 }
 
 fn run_raster(args: &RasterArgs) -> Result<(), crate::CliError> {
     let selected = serde_json::from_slice(&read(&args.selection)?).map_err(error)?;
     let vault = vault(&args.drawing.vault)?;
-    let (raster, artifacts) = mneme_desktop::model::media::ink::recognition::retain_raster(
+    let (raster, artifacts) = mneme_app::model::media::ink::recognition::retain_raster(
         &vault,
         pin(&args.drawing)?,
         &selected,
@@ -259,7 +259,7 @@ fn run_show(drawing: DrawingArgs) -> Result<(), crate::CliError> {
         "segments":text.segments.iter().map(|segment| serde_json::json!({"text":segment.text,"location":format!("{:?}",segment.location)})).collect::<Vec<_>>(),
     })).collect();
     crate::print_json(
-        &serde_json::json!({"capture":mneme_desktop::model::media::ink::target(capture),"latest":mneme_desktop::model::media::ink::target(latest),"historical":capture!=latest,"drawing":document,"selected-texts":texts}),
+        &serde_json::json!({"capture":mneme_app::model::media::ink::target(capture),"latest":mneme_app::model::media::ink::target(latest),"historical":capture!=latest,"drawing":document,"selected-texts":texts}),
     )?;
     Ok(())
 }
@@ -272,7 +272,7 @@ fn run_recover(
 ) -> Result<(), crate::CliError> {
     let vault = vault(&drawing.vault)?;
     let mut session =
-        mneme_desktop::model::media::ink::Session::open(&vault, note(&named)?, pin(&drawing)?)
+        mneme_app::model::media::ink::Session::open(&vault, note(&named)?, pin(&drawing)?)
             .map_err(error)?;
     let recoveries = session.recoveries(&vault).map_err(error)?;
     if let Some(index) = index {
@@ -307,7 +307,7 @@ fn run_edit(
 ) -> Result<(), crate::CliError> {
     let vault = vault(&drawing.vault)?;
     let mut session =
-        mneme_desktop::model::media::ink::Session::open(&vault, note(&named)?, pin(&drawing)?)
+        mneme_app::model::media::ink::Session::open(&vault, note(&named)?, pin(&drawing)?)
             .map_err(error)?;
     let operations: Vec<Operation> = serde_json::from_slice(&read(&file)?).map_err(error)?;
     if operations.len() > 1024 {
@@ -368,18 +368,18 @@ fn run_edit(
         }
     }
     crate::print_json(
-        &serde_json::json!({"capture":mneme_desktop::model::media::ink::target(session.pin),"saves":results}),
+        &serde_json::json!({"capture":mneme_app::model::media::ink::target(session.pin),"saves":results}),
     )?;
     Ok(())
 }
 
-fn imported(note: mneme_desktop::model::media::ink::Note) -> Result<(), crate::CliError> {
+fn imported(note: mneme_app::model::media::ink::Note) -> Result<(), crate::CliError> {
     crate::print_json(
-        &serde_json::json!({"document":note.document.to_hex(),"title":note.title,"capture":mneme_desktop::model::media::ink::target(note.capture)}),
+        &serde_json::json!({"document":note.document.to_hex(),"title":note.title,"capture":mneme_app::model::media::ink::target(note.capture)}),
     )
 }
-fn saved_json(saved: mneme_desktop::model::media::ink::Saved) -> serde_json::Value {
-    serde_json::json!({"capture":mneme_desktop::model::media::ink::target(saved.capture),"note-updated":saved.note_updated,"message":saved.message})
+fn saved_json(saved: mneme_app::model::media::ink::Saved) -> serde_json::Value {
+    serde_json::json!({"capture":mneme_app::model::media::ink::target(saved.capture),"note-updated":saved.note_updated,"message":saved.message})
 }
 
 /// What a recognition command does with the selected strokes' job.
@@ -395,21 +395,21 @@ enum Recognition {
 
 fn recognition(args: &RecognitionArgs, mode: Recognition) -> Result<(), crate::CliError> {
     let request = if mode == Recognition::Reprocess {
-        mneme_desktop::model::media::Request::Reprocess
+        mneme_app::model::media::Request::Reprocess
     } else {
-        mneme_desktop::model::media::Request::Newest
+        mneme_app::model::media::Request::Newest
     };
     let should_run = mode != Recognition::Status;
     let vault = vault(&args.drawing.vault)?;
     let selection = serde_json::from_slice(&read(&args.selection)?).map_err(error)?;
-    let job = mneme_desktop::model::media::ink::recognition::job(
+    let job = mneme_app::model::media::ink::recognition::job(
         &vault,
         pin(&args.drawing)?,
         &selection,
         &args.handwriting_config,
     )
     .map_err(error)?;
-    let job = mneme_desktop::model::media::requested_job(&vault, job, request).map_err(error)?;
+    let job = mneme_app::model::media::requested_job(&vault, job, request).map_err(error)?;
     let report = if should_run {
         Some(
             vault
@@ -443,21 +443,21 @@ fn worker(args: &WorkerArgs) -> Result<(), crate::CliError> {
     let header: serde_json::Value = serde_json::from_slice(&input[..split]).map_err(error)?;
     let original = &input[split + 1..];
     if header["protocol"] != "mneme.recognition/1"
-        || header["media-type"] != mneme_desktop::model::media::ink::MEDIA_TYPE
+        || header["media-type"] != mneme_app::model::media::ink::MEDIA_TYPE
         || header["media-bytes"].as_u64() != u64::try_from(original.len()).ok()
     {
         return Err(error(
             "ink worker header does not bind these original bytes",
         ));
     }
-    let selection: mneme_desktop::model::media::ink::raster::Selection =
+    let selection: mneme_app::model::media::ink::raster::Selection =
         serde_json::from_str(&args.selection).map_err(error)?;
     let page = header["selector"]["page"]
         .as_u64()
         .or_else(|| (header["selector"]["kind"] == "whole").then_some(0))
         .ok_or_else(|| error("ink worker requires a page selector"))?;
     let answer = if page == u64::from(selection.page) {
-        mneme_desktop::model::media::ink::recognition::recognize(
+        mneme_app::model::media::ink::recognition::recognize(
             &args.handwriting_config,
             &args.config_digest,
             &selection,

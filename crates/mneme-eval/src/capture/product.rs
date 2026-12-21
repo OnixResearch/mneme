@@ -27,8 +27,8 @@ pub(super) fn location(location: &mneme_core::MediaLocation) -> Option<crate::ca
             time_base,
             channel,
         } => crate::capture::Location::Audio {
-            start_ms: mneme_desktop::model::audio::seconds(*start_tick, *time_base)? * 1000.0,
-            end_ms: mneme_desktop::model::audio::seconds(*end_tick, *time_base)? * 1000.0,
+            start_ms: mneme_app::model::audio::seconds(*start_tick, *time_base)? * 1000.0,
+            end_ms: mneme_app::model::audio::seconds(*end_tick, *time_base)? * 1000.0,
             channel: *channel,
         },
         mneme_core::MediaLocation::PageRegion {
@@ -76,7 +76,7 @@ pub(super) struct Observation {
 }
 
 pub(super) fn observe(
-    vault: &mneme_desktop::notes::Vault,
+    vault: &mneme_app::notes::Vault,
     capture: mneme_core::SourcePin,
 ) -> Result<Observation, String> {
     let mut workspace = vault.open_workspace_handle().map_err(crate::capture::err)?;
@@ -91,7 +91,7 @@ pub(super) fn observe(
 /// alternatives because a correction remains selected. Never score a human
 /// correction as if a reprocessed model produced it.
 pub(super) fn observe_job(
-    vault: &mneme_desktop::notes::Vault,
+    vault: &mneme_app::notes::Vault,
     capture: mneme_core::SourcePin,
     report: &mneme_consolidation::recognition::Report,
 ) -> Result<Observation, String> {
@@ -225,7 +225,7 @@ fn aligned_segments(
 }
 
 fn api(
-    vault: &mneme_desktop::notes::Vault,
+    vault: &mneme_app::notes::Vault,
     session_path: &std::path::Path,
     query: &str,
 ) -> Result<mneme_core::Value, String> {
@@ -288,7 +288,7 @@ fn dictionaries<'a>(
 }
 
 pub(super) fn search_checks(
-    vault: &mneme_desktop::notes::Vault,
+    vault: &mneme_app::notes::Vault,
     document: mneme_core::RecordId,
     capture: mneme_core::SourcePin,
     query: &str,
@@ -319,7 +319,7 @@ pub(super) fn search_checks(
 /// deterministic lanes: the selected text not holding it fails instead of
 /// being left to quality.
 pub(super) fn held_search_checks(
-    vault: &mneme_desktop::notes::Vault,
+    vault: &mneme_app::notes::Vault,
     document: mneme_core::RecordId,
     capture: mneme_core::SourcePin,
     query: &str,
@@ -342,7 +342,7 @@ pub(super) fn held_search_checks(
 }
 
 fn vault_search_checks(
-    vault: &mneme_desktop::notes::Vault,
+    vault: &mneme_app::notes::Vault,
     document: mneme_core::RecordId,
     capture: mneme_core::SourcePin,
     query: &str,
@@ -403,7 +403,7 @@ struct Recalled {
 }
 
 fn recall_candidates(
-    vault: &mneme_desktop::notes::Vault,
+    vault: &mneme_app::notes::Vault,
     session_path: &std::path::Path,
     query: &str,
     capture: mneme_core::SourcePin,
@@ -501,7 +501,7 @@ fn agent_selection(
 /// What recall returned is unique, rooted in this capture alone and resolves
 /// to the original locations it names.
 fn recall_integrity(
-    vault: &mneme_desktop::notes::Vault,
+    vault: &mneme_app::notes::Vault,
     capture: mneme_core::SourcePin,
     query: &str,
     recalled: &Recalled,
@@ -558,7 +558,7 @@ pub(super) struct Correction<'a> {
 /// Correct a located segment through the same stale-write guarded command as
 /// the desktop. Evaluator truth is used here only after recognition completed.
 pub(super) fn correct(
-    vault: &mneme_desktop::notes::Vault,
+    vault: &mneme_app::notes::Vault,
     pass: Correction<'_>,
 ) -> Result<Vec<crate::capture::Check>, String> {
     let mut checks = Vec::with_capacity(pass.truth.corrections.len());
@@ -569,7 +569,7 @@ pub(super) fn correct(
 }
 
 fn correct_one(
-    vault: &mneme_desktop::notes::Vault,
+    vault: &mneme_app::notes::Vault,
     pass: &Correction<'_>,
     correction: &crate::capture::CorrectionTask,
 ) -> Result<Vec<crate::capture::Check>, String> {
@@ -622,10 +622,7 @@ fn correct_one(
     let stale = vault.correct_recognized_segment(&submitted.edit);
     checks.push(crate::capture::protocol::check(
         "stale-correction-refused",
-        Some(matches!(
-            stale,
-            Err(mneme_desktop::model::UiError::Conflict(_))
-        )),
+        Some(matches!(stale, Err(mneme_app::model::UiError::Conflict(_)))),
         "same shown revision cannot be corrected twice",
     ));
     checks.extend(corrected_checks(
@@ -641,7 +638,7 @@ fn correct_one(
 /// A correction an interrupted pass already committed exactly: it is reported
 /// and searched for again, never repeated.
 fn resumed(
-    vault: &mneme_desktop::notes::Vault,
+    vault: &mneme_app::notes::Vault,
     pass: &Correction<'_>,
     correction: &crate::capture::CorrectionTask,
 ) -> Result<Vec<crate::capture::Check>, String> {
@@ -684,12 +681,12 @@ fn replacement(
 
 /// The guarded edit a correction submits and the exact text revision it names.
 struct Submitted {
-    edit: mneme_desktop::model::media::SegmentEdit,
+    edit: mneme_app::model::media::SegmentEdit,
     pin: mneme_core::SourcePin,
 }
 
 fn correction_edit(
-    vault: &mneme_desktop::notes::Vault,
+    vault: &mneme_app::notes::Vault,
     pass: &Correction<'_>,
     target: &crate::capture::ObservedSegment,
     replacement: String,
@@ -709,7 +706,7 @@ fn correction_edit(
             segment.span.start() == target.span_start && segment.span.end() == target.span_end
         })
         .ok_or("selected correction segment disappeared")?;
-    let edit = mneme_desktop::model::media::SegmentEdit {
+    let edit = mneme_app::model::media::SegmentEdit {
         capture: pass.capture,
         text: pin,
         segment,
@@ -721,7 +718,7 @@ fn correction_edit(
 }
 
 fn corrected_checks(
-    vault: &mneme_desktop::notes::Vault,
+    vault: &mneme_app::notes::Vault,
     pass: &Correction<'_>,
     correction: &crate::capture::CorrectionTask,
     (target, located): (
@@ -768,7 +765,7 @@ fn corrected_checks(
 
 /// Recheck selected corrections after reprocessing and a fresh vault handle.
 pub(super) fn correction_checks(
-    vault: &mneme_desktop::notes::Vault,
+    vault: &mneme_app::notes::Vault,
     capture: mneme_core::SourcePin,
     truth: &crate::capture::TruthCase,
     min_iou: f64,
@@ -783,7 +780,7 @@ pub(super) fn correction_checks(
 }
 
 pub(super) fn forget(
-    vault: &mneme_desktop::notes::Vault,
+    vault: &mneme_app::notes::Vault,
     capture: mneme_core::SourcePin,
 ) -> Result<(), String> {
     let mut workspace = vault.open_workspace_handle().map_err(crate::capture::err)?;

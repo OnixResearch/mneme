@@ -102,7 +102,7 @@ pub(crate) fn export_source(
     source_pin: mneme_core::SourcePin,
     options: Options<'_>,
 ) -> Result<serde_json::Value, crate::CliError> {
-    let vault = mneme_desktop::notes::Vault::open(root, actor, scope.clone());
+    let vault = mneme_app::notes::Vault::open(root, actor, scope.clone());
     let pdf_bytes = vault.page_original(source_pin).map_err(super::failure)?;
     if !pdf_bytes.starts_with(b"%PDF-") {
         return Err(crate::CliError::Message(

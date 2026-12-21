@@ -184,13 +184,13 @@ impl Devices {
     /// Give the second device the note that embeds the recording's media.
     fn recorded_note_on_b(
         &self,
-        imported: &mneme_desktop::model::media::intake::ImportedAudio,
+        imported: &mneme_app::model::media::intake::ImportedAudio,
         target: &str,
     ) -> Result<mneme_core::RecordId, String> {
         let title = &imported.title;
         self.b
             .vault
-            .create_note_from_source(mneme_desktop::notes::creation::AuthoredNote {
+            .create_note_from_source(mneme_app::notes::creation::AuthoredNote {
                 title,
                 format: mneme_notes::Format::Markdown,
                 source: &format!("# {title}\n\n![{title}]({target})\n"),
@@ -276,7 +276,7 @@ impl Devices {
     }
 
     /// How the second device shows the recording.
-    fn medium_on_b(&self, shared: &Shared) -> Result<mneme_desktop::model::media::Medium, String> {
+    fn medium_on_b(&self, shared: &Shared) -> Result<mneme_app::model::media::Medium, String> {
         let review = self
             .b
             .vault
@@ -292,7 +292,7 @@ impl Devices {
     /// passages.
     fn arrived(&self, shared: &Shared) -> Result<(), String> {
         let medium = self.medium_on_b(shared)?;
-        if medium.original != mneme_desktop::model::media::Original::Retained {
+        if medium.original != mneme_app::model::media::Original::Retained {
             return Err(format!(
                 "the recording did not arrive: {:?}",
                 medium.original
@@ -352,7 +352,7 @@ fn arrival_case(transfer: &TransferCase) -> Result<(), String> {
     let first = devices.import()?;
     let waiting = devices.medium_on_b(&shared)?;
     let is_arriving = waiting.original
-        == mneme_desktop::model::media::Original::Arriving {
+        == mneme_app::model::media::Original::Arriving {
             received: total.saturating_sub(1),
             total,
         };
@@ -430,7 +430,7 @@ fn other_scope_stays_unnamed(transfer: &TransferCase) -> Result<(), String> {
     let mut devices = Devices::new()?;
     devices.scope = super::ui::other_scope()?;
     devices.a.vault =
-        mneme_desktop::notes::Vault::open(devices.a.temp.path(), "ui-eval", devices.scope.clone());
+        mneme_app::notes::Vault::open(devices.a.temp.path(), "ui-eval", devices.scope.clone());
     let shared = devices.record(transfer)?;
     let export = devices.export()?;
     devices.trust(&export)?;
@@ -449,7 +449,7 @@ fn other_scope_stays_unnamed(transfer: &TransferCase) -> Result<(), String> {
         .media_review(shared.note_on_b)
         .map_err(super::voicenotes::err)?;
     let shown = review.medium(shared.capture).map(|medium| &medium.original);
-    if let Some(original @ mneme_desktop::model::media::Original::Arriving { .. }) = shown {
+    if let Some(original @ mneme_app::model::media::Original::Arriving { .. }) = shown {
         return Err(format!(
             "an original of another scope was shown as {original:?}"
         ));
@@ -610,7 +610,7 @@ fn forgetting_case(transfer: &TransferCase) -> Result<(), String> {
     let medium = devices.medium_on_b(&shared)?;
     let is_gone = matches!(
         medium.original,
-        mneme_desktop::model::media::Original::Unavailable(_)
+        mneme_app::model::media::Original::Unavailable(_)
     ) && medium.selected.is_empty();
     if !is_gone || !pending(&again).is_empty() {
         return Err(format!(

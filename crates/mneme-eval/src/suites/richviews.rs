@@ -61,7 +61,7 @@ fn vault_with(
 ) -> Result<
     (
         tempfile::TempDir,
-        mneme_desktop::notes::Vault,
+        mneme_app::notes::Vault,
         std::collections::BTreeMap<String, mneme_core::RecordId>,
     ),
     String,

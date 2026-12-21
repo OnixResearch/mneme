@@ -320,7 +320,7 @@ impl Connection {
     // The stream's latency clock starts at connection; tungstenite's
     // WebSocketConfig is #[non_exhaustive], so it can only be built from
     // its default.
-    #[allow(unknown_lints, ambient_clock, explicit_defaults)]
+    #[allow(unknown_lints, ambient_clock)]
     fn connect_socket(
         endpoint: std::net::SocketAddr,
         rate: u32,

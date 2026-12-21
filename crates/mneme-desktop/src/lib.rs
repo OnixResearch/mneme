@@ -8,7 +8,7 @@ extern crate self as mneme_desktop;
 
 pub mod design;
 pub mod keys;
-pub mod model;
+pub use mneme_app::model;
 pub mod notes;
 pub mod preview;
 pub mod shell;
