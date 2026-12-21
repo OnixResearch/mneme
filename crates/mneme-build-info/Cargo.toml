@@ -1,0 +1,12 @@
+[package]
+name = "mneme-build-info"
+description = "Build-time lockfile, engine, and source provenance compiled into Mneme"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+
+[build-dependencies]
+blake3.workspace = true
+
+[lints]
+workspace = true

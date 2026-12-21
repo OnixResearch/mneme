@@ -93,7 +93,7 @@ fn harness() -> super::specification::HarnessIdentity {
     super::specification::HarnessIdentity {
         crate_version: env!("CARGO_PKG_VERSION").to_owned(),
         source_digest: concat!("blake3:", env!("MNEME_BUILD_EPISTEMICBENCH_BLAKE3")).to_owned(),
-        lock_digest: concat!("blake3:", env!("MNEME_BUILD_LOCK_BLAKE3")).to_owned(),
+        lock_digest: format!("blake3:{}", mneme_build_info::lock_blake3()),
     }
 }
 
@@ -110,7 +110,7 @@ pub fn spec(options: &RunOptions) -> super::specification::SuiteSpec {
         seed: options.seed,
         recall_queries: super::scaling::RECALL_QUERIES,
         retractions: super::scaling::RETRACTIONS,
-        engine: env!("MNEME_BUILD_ENGINE_REV").to_owned(),
+        engine: mneme_build_info::engine_rev().to_owned(),
         harness: harness(),
         corpus: corpus_identity(options),
         unexecuted_axes: unexecuted_axes(&options.tiers, &super::comparators::registry()),

@@ -429,7 +429,7 @@ impl PageIndexTreeNavAdapter {
     pub fn runtime_version() -> String {
         format!(
             "{PAGEINDEX_TREENAV_RUNTIME_ID}@{}",
-            env!("MNEME_BUILD_ENGINE_REV")
+            mneme_build_info::engine_rev()
         )
     }
 

@@ -160,7 +160,7 @@ impl MemTComparatorAdapter {
 
     /// Immutable engine-revision pin for this evaluator.
     pub fn runtime_version() -> String {
-        format!("{MEMT_RUNTIME_ID}@{}", env!("MNEME_BUILD_ENGINE_REV"))
+        format!("{MEMT_RUNTIME_ID}@{}", mneme_build_info::engine_rev())
     }
 
     /// Evaluate memory evolution across `revisions` and `probes` confined to

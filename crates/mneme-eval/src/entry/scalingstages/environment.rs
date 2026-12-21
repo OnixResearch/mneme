@@ -98,14 +98,14 @@ impl BuildIdentity {
         let source = compiled_source();
         Ok(BuildIdentity {
             executable_sha256: format!("{:x}", sha2::Digest::finalize(hasher)),
-            compiled_engine_rev: env!("MNEME_BUILD_ENGINE_REV").to_owned(),
+            compiled_engine_rev: mneme_build_info::engine_rev().to_owned(),
             source_origin: source.origin,
             build_source_rev: source.app_rev.to_owned(),
             build_source_dirty: source.app_dirty,
             rats_rev: source.rats_rev.to_owned(),
             rats_dirty: source.rats_dirty,
             rats_pinned_rev: source.rats_pinned_rev.to_owned(),
-            cargo_lock_blake3: env!("MNEME_BUILD_LOCK_BLAKE3").to_owned(),
+            cargo_lock_blake3: mneme_build_info::lock_blake3().to_owned(),
         })
     }
 }
@@ -134,9 +134,9 @@ fn compiled_dirty(text: &str) -> Option<bool> {
     }
 }
 
-/// What `build.rs` compiled in.
+/// What `mneme-build-info`'s `build.rs` compiled in.
 fn compiled_source() -> CompiledSource {
-    let origin = match env!("MNEME_BUILD_SOURCE_ORIGIN") {
+    let origin = match mneme_build_info::source_origin() {
         "git" => SourceOrigin::Git,
         "build_input" => SourceOrigin::BuildInput,
         "unverified_build_input" => SourceOrigin::UnverifiedBuildInput,
@@ -144,11 +144,11 @@ fn compiled_source() -> CompiledSource {
     };
     CompiledSource {
         origin,
-        app_rev: env!("MNEME_BUILD_SOURCE_REV"),
-        app_dirty: compiled_dirty(env!("MNEME_BUILD_SOURCE_DIRTY")),
-        rats_rev: env!("MNEME_BUILD_RATS_REV"),
-        rats_dirty: compiled_dirty(env!("MNEME_BUILD_RATS_DIRTY")),
-        rats_pinned_rev: env!("MNEME_BUILD_RATS_PIN"),
+        app_rev: mneme_build_info::source_rev(),
+        app_dirty: compiled_dirty(mneme_build_info::source_dirty()),
+        rats_rev: mneme_build_info::rats_rev(),
+        rats_dirty: compiled_dirty(mneme_build_info::rats_dirty()),
+        rats_pinned_rev: mneme_build_info::rats_pin(),
     }
 }
 

@@ -111,7 +111,7 @@ fn build_report(
         version: 1,
         parameters,
         executable_blake3: executable_digest()?,
-        cargo_lock_blake3: env!("MNEME_BUILD_LOCK_BLAKE3"),
+        cargo_lock_blake3: mneme_build_info::lock_blake3(),
         platform: format!("{}-{}", std::env::consts::ARCH, std::env::consts::OS),
         failure: outcome.as_ref().err().map(std::string::ToString::to_string),
         samples,

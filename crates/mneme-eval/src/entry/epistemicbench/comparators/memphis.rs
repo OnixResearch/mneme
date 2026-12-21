@@ -140,7 +140,7 @@ impl MemphisSeedingAdapter {
 
     /// Immutable engine-revision pin for this evaluator.
     pub fn runtime_version() -> String {
-        format!("{MEMPHIS_RUNTIME_ID}@{}", env!("MNEME_BUILD_ENGINE_REV"))
+        format!("{MEMPHIS_RUNTIME_ID}@{}", mneme_build_info::engine_rev())
     }
 
     /// Build the compact provenance-bounded seed handoff for one `task` within

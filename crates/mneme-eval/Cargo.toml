@@ -20,6 +20,7 @@ image.workspace = true
 # The phone shell's capture editor takes iced editor actions.
 iced = { git = "https://github.com/ibaryshnikov/iced", rev = "1296490", default-features = false, optional = true }
 mneme-app.workspace = true
+mneme-build-info.workspace = true
 mneme-desktop = { workspace = true, optional = true }
 mneme-kernel.workspace = true
 mneme-core.workspace = true

@@ -190,7 +190,7 @@ impl MeMoReflectionAdapter {
 
     /// Immutable engine-revision pin for this evaluator.
     pub fn runtime_version() -> String {
-        format!("{MEMO_RUNTIME_ID}@{}", env!("MNEME_BUILD_ENGINE_REV"))
+        format!("{MEMO_RUNTIME_ID}@{}", mneme_build_info::engine_rev())
     }
 
     /// Execute the 5-step reflection synthesis and 3-stage multi-turn

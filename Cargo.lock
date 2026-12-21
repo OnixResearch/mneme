@@ -3413,6 +3413,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "mneme-build-info"
+version = "0.1.0"
+dependencies = [
+ "blake3",
+]
+
+[[package]]
 name = "mneme-cli"
 version = "0.1.0"
 dependencies = [
@@ -3556,6 +3563,7 @@ dependencies = [
  "image",
  "mneme-api",
  "mneme-app",
+ "mneme-build-info",
  "mneme-consolidation",
  "mneme-core",
  "mneme-datalog",

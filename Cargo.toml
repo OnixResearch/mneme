@@ -2,6 +2,7 @@
 resolver = "3"
 members = [
   "crates/mneme-app",
+  "crates/mneme-build-info",
   "crates/mneme-desktop",
   "crates/mneme-eval",
   "crates/mneme-cli",
@@ -32,6 +33,7 @@ mneme-recall = { git = "https://github.com/OnixResearch/mneme-core.git", rev = "
 mneme-api = { git = "https://github.com/OnixResearch/mneme-core.git", rev = "cf19c9034ed73dd5f23c5b9aa15147ba17fba67a" }
 mneme-sync = { git = "https://github.com/OnixResearch/mneme-core.git", rev = "cf19c9034ed73dd5f23c5b9aa15147ba17fba67a" }
 mneme-app = { path = "crates/mneme-app" }
+mneme-build-info = { path = "crates/mneme-build-info" }
 mneme-desktop = { path = "crates/mneme-desktop" }
 mneme-eval = { path = "crates/mneme-eval" }
 mneme-notes = { path = "crates/mneme-notes" }
