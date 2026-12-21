@@ -3,12 +3,44 @@ import assert from 'node:assert/strict';
 import { chmod, copyFile, mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
-import { spawnSync } from 'node:child_process';
-import { test } from 'node:test';
+import { spawn } from 'node:child_process';
+import { describe, test } from 'node:test';
 import { fileURLToPath } from 'node:url';
 
 const project = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const originalPlan = JSON.parse(await readFile(path.join(project, 'docs/plan.json'), 'utf8'));
+
+function spawnAsync(command, args, options = {}) {
+  return new Promise((resolve, reject) => {
+    const child = spawn(command, args, {
+      cwd: options.cwd,
+      env: options.env,
+      stdio: ['ignore', 'pipe', 'pipe'],
+    });
+    const stdoutChunks = [];
+    const stderrChunks = [];
+    let settled = false;
+    child.stdout.on('data', (chunk) => stdoutChunks.push(chunk));
+    child.stderr.on('data', (chunk) => stderrChunks.push(chunk));
+    child.on('error', (error) => {
+      if (!settled) {
+        settled = true;
+        reject(error);
+      }
+    });
+    child.on('close', (status, signal) => {
+      if (!settled) {
+        settled = true;
+        resolve({
+          status,
+          signal,
+          stdout: Buffer.concat(stdoutChunks).toString('utf8'),
+          stderr: Buffer.concat(stderrChunks).toString('utf8'),
+        });
+      }
+    });
+  });
+}
 
 async function fixture(t, { implemented = true } = {}) {
   const temporary = await mkdtemp(path.join(os.tmpdir(), 'mneme-loop-test-'));
@@ -91,8 +123,8 @@ if (command === process.env.MNEME_TEST_FAIL) process.exit(Number(process.env.MNE
     await writeFile(path.join(bin, name), fakeTool, { mode: 0o755 });
   }
   const env = { ...process.env, PATH: `${bin}${path.delimiter}${process.env.PATH}`, MNEME_TEST_LOG: calls };
-  const run = (args, extraEnv = {}) => spawnSync(process.execPath, [path.join(root, 'scripts/loop-state.mjs'), ...args], {
-    cwd: root, env: { ...env, ...extraEnv }, encoding: 'utf8', maxBuffer: 4 * 1024 * 1024,
+  const run = (args, extraEnv = {}) => spawnAsync(process.execPath, [path.join(root, 'scripts/loop-state.mjs'), ...args], {
+    cwd: root, env: { ...env, ...extraEnv },
   });
   const getState = async () => JSON.parse(await readFile(path.join(root, 'docs/implementation-state.json'), 'utf8'));
   return { root, put, run, getState, env, calls };
@@ -124,10 +156,11 @@ async function registerOptional(f) {
   return { experiment, inventory, base };
 }
 
+describe('loop-state', { concurrency: true }, () => {
 test('an unfinished repository cannot verify or stop as complete', async (t) => {
   const f = await fixture(t, { implemented: false });
-  expectExit(f.run(['stop']), 1);
-  const result = f.run(['verify']);
+  expectExit(await f.run(['stop']), 1);
+  const result = await f.run(['verify']);
   expectExit(result, 1);
   assert.match(result.stderr, /Cargo.lock/);
   assert.match(result.stderr, /implemented status/);
@@ -136,33 +169,33 @@ test('an unfinished repository cannot verify or stop as complete', async (t) => 
   assert.equal(state.verification, null);
   assert.equal(state.lastAttempt.outcome, 'incomplete');
   await assert.rejects(readFile(f.calls), { code: 'ENOENT' });
-  expectExit(f.run(['stop']), 1);
+  expectExit(await f.run(['stop']), 1);
 });
 
 test('blocking is explicit, detailed and distinct from completion', async (t) => {
   const f = await fixture(t, { implemented: false });
-  expectExit(f.run(['block', 'Too little detail']), 2);
-  expectExit(f.run(['block', 'Required fixture service is unavailable', 'Connection refused on the documented local port', 'Start the fixture service and resume']), 0);
+  expectExit(await f.run(['block', 'Too little detail']), 2);
+  expectExit(await f.run(['block', 'Required fixture service is unavailable', 'Connection refused on the documented local port', 'Start the fixture service and resume']), 0);
   const blocked = await f.getState();
   assert.equal(blocked.status, 'blocked');
   assert.equal(blocked.verification, null);
   assert.ok(blocked.blocker.evidence);
-  const stop = f.run(['stop']);
+  const stop = await f.run(['stop']);
   expectExit(stop, 0);
   assert.match(stop.stdout, /^BLOCKED:/);
   assert.doesNotMatch(stop.stdout, /COMPLETE/);
-  expectExit(f.run(['resume']), 0);
-  expectExit(f.run(['stop']), 1);
+  expectExit(await f.run(['resume']), 0);
+  expectExit(await f.run(['stop']), 1);
 });
 
 test('all gates run in order, and source changes invalidate successful evidence', async (t) => {
   const f = await fixture(t);
-  const gitInit = spawnSync('git', ['init', '--quiet'], { cwd: f.root, encoding: 'utf8' });
+  const gitInit = await spawnAsync('git', ['init', '--quiet'], { cwd: f.root });
   assert.equal(gitInit.status, 0, gitInit.stderr);
-  const gitAdd = spawnSync('git', ['add', '.'], { cwd: f.root, encoding: 'utf8' });
+  const gitAdd = await spawnAsync('git', ['add', '.'], { cwd: f.root });
   assert.equal(gitAdd.status, 0, gitAdd.stderr);
-  expectExit(f.run(['verify']), 0);
-  expectExit(f.run(['stop']), 0);
+  expectExit(await f.run(['verify']), 0);
+  expectExit(await f.run(['stop']), 0);
   const state = await f.getState();
   assert.equal(state.status, 'complete');
   assert.equal(state.verification.gates.length, 10);
@@ -179,25 +212,25 @@ test('all gates run in order, and source changes invalidate successful evidence'
   await f.put('.local/acceptance/screenshot.png', 'generated image bytes\n');
   await f.put('.octet/cache/lint-cache.json', '{"cache":true}\n');
   await f.put('docs/implementation-progress.md', 'New handoff notes\n');
-  expectExit(f.run(['stop']), 0);
+  expectExit(await f.run(['stop']), 0);
   await f.put('src/lib.rs', 'pub fn answer() -> u32 { 43 }\n');
-  expectExit(f.run(['stop']), 1);
-  const status = f.run(['status']);
+  expectExit(await f.run(['stop']), 1);
+  const status = await f.run(['status']);
   expectExit(status, 0);
   assert.equal(JSON.parse(status.stdout).effectiveStatus, 'in_progress');
   await f.put('src/lib.rs', 'pub fn answer() -> u32 { 42 }\n');
-  expectExit(f.run(['stop']), 0);
+  expectExit(await f.run(['stop']), 0);
   await f.put('new-untracked-source.rs', '// not in the Git index\n');
-  expectExit(f.run(['stop']), 1);
+  expectExit(await f.run(['stop']), 1);
   await rm(path.join(f.root, 'new-untracked-source.rs'));
   await f.put('ignored-source.rs', '// ignored by Git, still source\n');
-  expectExit(f.run(['stop']), 1);
+  expectExit(await f.run(['stop']), 1);
   await rm(path.join(f.root, 'ignored-source.rs'));
   await chmod(path.join(f.root, 'src/lib.rs'), 0o755);
-  expectExit(f.run(['stop']), 1);
+  expectExit(await f.run(['stop']), 1);
   await chmod(path.join(f.root, 'src/lib.rs'), 0o644);
-  expectExit(f.run(['stop']), 0);
-  const wrapper = spawnSync('bash', [path.join(f.root, 'scripts/loop-stop.sh')], { cwd: os.tmpdir(), env: f.env, encoding: 'utf8' });
+  expectExit(await f.run(['stop']), 0);
+  const wrapper = await spawnAsync('bash', [path.join(f.root, 'scripts/loop-stop.sh')], { cwd: os.tmpdir(), env: f.env });
   expectExit(wrapper, 0);
 });
 
@@ -209,14 +242,14 @@ for (const command of [
 ]) {
   test(`failed gate is pending, preserving its original exit code: ${command}`, async (t) => {
     const f = await fixture(t);
-    const result = f.run(['verify'], { MNEME_TEST_FAIL: command, MNEME_TEST_EXIT: '101' });
+    const result = await f.run(['verify'], { MNEME_TEST_FAIL: command, MNEME_TEST_EXIT: '101' });
     expectExit(result, 1);
     const state = await f.getState();
     assert.equal(state.status, 'in_progress');
     assert.equal(state.verification, null);
     assert.equal(state.lastAttempt.gates.at(-1).exitCode, 101);
     assert.equal(state.lastAttempt.gates.at(-1).argv.join(' '), command);
-    expectExit(f.run(['stop']), 1);
+    expectExit(await f.run(['stop']), 1);
     const calls = (await readFile(f.calls, 'utf8')).trim().split('\n').map((line) => JSON.parse(line));
     assert.equal(calls.at(-1).join(' '), command);
   });
@@ -224,26 +257,26 @@ for (const command of [
 
 test('a source mutation during a successful gate prevents completion', async (t) => {
   const f = await fixture(t);
-  const result = f.run(['verify'], { MNEME_TEST_MUTATE: 'just acceptance' });
+  const result = await f.run(['verify'], { MNEME_TEST_MUTATE: 'just acceptance' });
   expectExit(result, 1);
   assert.match(result.stderr, /Source changed during verification/);
   assert.equal((await f.getState()).verification, null);
-  expectExit(f.run(['stop']), 1);
+  expectExit(await f.run(['stop']), 1);
 });
 
 test('missing gate logs invalidate evidence; a bare complete marker is broken control', async (t) => {
   const f = await fixture(t);
-  expectExit(f.run(['verify']), 0);
+  expectExit(await f.run(['verify']), 0);
   const state = await f.getState();
   await rm(path.join(f.root, state.verification.gates[0].log));
-  const missing = f.run(['stop']);
+  const missing = await f.run(['stop']);
   expectExit(missing, 1);
   assert.match(missing.stdout, /missing or changed verification log/);
   state.verification = null;
   await f.put('docs/implementation-state.json', JSON.stringify(state));
-  expectExit(f.run(['stop']), 2);
-  expectExit(f.run(['resume']), 0);
-  expectExit(f.run(['stop']), 1);
+  expectExit(await f.run(['stop']), 2);
+  expectExit(await f.run(['resume']), 0);
+  expectExit(await f.run(['stop']), 1);
 });
 
 test('dropping planned scope or leaving unchecked archived tasks cannot complete', async (t) => {
@@ -251,13 +284,13 @@ test('dropping planned scope or leaving unchecked archived tasks cannot complete
   const plan = JSON.parse(await readFile(path.join(f.root, 'docs/plan.json'), 'utf8'));
   const removed = plan.changes.pop();
   await f.put('docs/plan.json', JSON.stringify(plan));
-  const missing = f.run(['verify']);
+  const missing = await f.run(['verify']);
   expectExit(missing, 1);
   assert.match(missing.stderr, /Required scope missing/);
   plan.changes.push(removed);
   await f.put('docs/plan.json', JSON.stringify(plan));
   await f.put(`${removed.archivePath}/tasks.md`, '# Tasks\n- [x] 1.1 Done\n- [ ] 1.2 Not done\n');
-  const unchecked = f.run(['verify']);
+  const unchecked = await f.run(['verify']);
   expectExit(unchecked, 1);
   assert.match(unchecked.stderr, /no unchecked tasks/);
 });
@@ -265,20 +298,20 @@ test('dropping planned scope or leaving unchecked archived tasks cannot complete
 test('a registered unfinished experiment is excluded but its source remains fingerprinted', async (t) => {
   const f = await fixture(t);
   const optional = await registerOptional(f);
-  expectExit(f.run(['verify']), 0);
-  expectExit(f.run(['stop']), 0);
+  expectExit(await f.run(['verify']), 0);
+  expectExit(await f.run(['stop']), 0);
 
   const originalInventory = await readFile(path.join(f.root, 'docs/experiments.json'), 'utf8');
   optional.experiment.dependencies = ['add-image-attachments'];
   await f.put('docs/experiments.json', JSON.stringify(optional.inventory));
-  const changedInventory = f.run(['stop']);
+  const changedInventory = await f.run(['stop']);
   expectExit(changedInventory, 1);
   assert.match(changedInventory.stdout, /source changed/);
   await f.put('docs/experiments.json', originalInventory);
-  expectExit(f.run(['stop']), 0);
+  expectExit(await f.run(['stop']), 0);
 
   await f.put(`${optional.base}/design.md`, 'Optional source changed after verification.\n');
-  const changedOptionalSource = f.run(['stop']);
+  const changedOptionalSource = await f.run(['stop']);
   expectExit(changedOptionalSource, 1);
   assert.match(changedOptionalSource.stdout, /source changed/);
 });
@@ -293,7 +326,7 @@ test('optional registration cannot replace an omitted required owner', async (t)
   optional.experiment.capability = owner.capability;
   await f.put('docs/plan.json', JSON.stringify(plan));
   await f.put('docs/experiments.json', JSON.stringify(optional.inventory));
-  const result = f.run(['verify']);
+  const result = await f.run(['verify']);
   expectExit(result, 1);
   assert.match(result.stderr, /Required scope missing/);
   assert.match(result.stderr, /collides with reserved required scope|collides with required ownership/);
@@ -316,9 +349,9 @@ test('an optional archive suffix does not duplicate a required archive', async (
   await f.put(`${archivePath}/tasks.md`, '# Tasks\n- [x] 1.1 Complete the trial\n');
   await f.put(`${archivePath}/specs/${capability}/spec.md`, spec);
   await f.put(`openspec/specs/${capability}/spec.md`, spec);
-  expectExit(f.run(['verify']), 0);
+  expectExit(await f.run(['verify']), 0);
   assert.equal((await f.getState()).status, 'complete');
-  expectExit(f.run(['stop']), 0);
+  expectExit(await f.run(['stop']), 0);
 });
 
 test('unknown archive paths remain outside the optional allowlist', async (t) => {
@@ -326,7 +359,7 @@ test('unknown archive paths remain outside the optional allowlist', async (t) =>
   await registerOptional(f);
   await f.put('openspec/changes/archive/2026-11-13-add-unknown/tasks.md', '# Unknown\n');
   await f.put('openspec/changes/archive/2026-11-13-stray', 'not an owned archive directory\n');
-  const result = f.run(['verify']);
+  const result = await f.run(['verify']);
   expectExit(result, 1);
   assert.match(result.stderr, /Unlisted archive: openspec\/changes\/archive\/2026-11-13-add-unknown/);
   await assert.rejects(readFile(f.calls), { code: 'ENOENT' });
@@ -340,13 +373,13 @@ test('the acceptance manifest must require every product capability with suites'
   const removed = structuredClone(original);
   const dropped = removed.capabilities.pop();
   await save(removed);
-  const missing = f.run(['verify']);
+  const missing = await f.run(['verify']);
   expectExit(missing, 1);
   assert.match(missing.stderr, new RegExp(`Acceptance manifest is missing required capability: ${dropped.capability}`));
   const empty = structuredClone(original);
   empty.capabilities[0].suites = [];
   await save(empty);
-  const vacuous = f.run(['verify']);
+  const vacuous = await f.run(['verify']);
   expectExit(vacuous, 1);
   assert.match(vacuous.stderr, /must require at least one suite/);
   const unowned = structuredClone(original);
@@ -354,15 +387,15 @@ test('the acceptance manifest must require every product capability with suites'
     capability: 'not-planned', change: 'add-not-planned', suites: ['synthetic'], cases: { synthetic: ['synthetic-case'] },
   });
   await save(unowned);
-  const extra = f.run(['verify']);
+  const extra = await f.run(['verify']);
   expectExit(extra, 1);
   assert.match(extra.stderr, /Acceptance manifest lists a capability outside the plan: not-planned/);
   await rm(path.join(f.root, manifestPath));
-  const absent = f.run(['verify']);
+  const absent = await f.run(['verify']);
   expectExit(absent, 1);
   assert.match(absent.stderr, /Cannot read acceptance\/required-capabilities\.json/);
   await save(original);
-  expectExit(f.run(['verify']), 0);
+  expectExit(await f.run(['verify']), 0);
 });
 
 test('the acceptance manifest must declare the cases of every required suite', async (t) => {
@@ -375,35 +408,35 @@ test('the acceptance manifest must declare the cases of every required suite', a
   const withoutMember = structuredClone(original);
   delete withoutMember.capabilities[0].cases;
   await save(withoutMember);
-  const undeclared = f.run(['verify']);
+  const undeclared = await f.run(['verify']);
   expectExit(undeclared, 1);
   assert.match(undeclared.stderr, new RegExp(`${capability} must declare the cases of every required suite`));
   const missingSuite = structuredClone(original);
   delete missingSuite.capabilities[0].cases[suite];
   await save(missingSuite);
-  const incomplete = f.run(['verify']);
+  const incomplete = await f.run(['verify']);
   expectExit(incomplete, 1);
   assert.match(incomplete.stderr, new RegExp(`${capability} must declare the cases of suite ${suite}`));
   const extraSuite = structuredClone(original);
   extraSuite.capabilities[0].cases['unlisted-suite'] = ['some-case'];
   await save(extraSuite);
-  const unlisted = f.run(['verify']);
+  const unlisted = await f.run(['verify']);
   expectExit(unlisted, 1);
   assert.match(unlisted.stderr, new RegExp(`${capability} declares cases for unlisted suite unlisted-suite`));
   const emptyList = structuredClone(original);
   emptyList.capabilities[0].cases[suite] = [];
   await save(emptyList);
-  const vacuous = f.run(['verify']);
+  const vacuous = await f.run(['verify']);
   expectExit(vacuous, 1);
   assert.match(vacuous.stderr, new RegExp(`${capability} suite ${suite} must declare at least one non-empty case identifier`));
   const repeated = structuredClone(original);
   repeated.capabilities[0].cases[suite] = ['case-identifier', 'case-identifier'];
   await save(repeated);
-  const duplicated = f.run(['verify']);
+  const duplicated = await f.run(['verify']);
   expectExit(duplicated, 1);
   assert.match(duplicated.stderr, new RegExp(`${capability} suite ${suite} repeats a case identifier`));
   await save(original);
-  expectExit(f.run(['verify']), 0);
+  expectExit(await f.run(['verify']), 0);
 });
 
 test('vendored Rats must match the pinned revision and stay clean', async (t) => {
@@ -412,27 +445,28 @@ test('vendored Rats must match the pinned revision and stay clean', async (t) =>
   await mkdir(path.join(rats, 'ratcore/src'), { recursive: true });
   await writeFile(path.join(rats, 'ratcore/Cargo.toml'), '[package]\nname = "ratcore"\nversion = "0.1.0"\nedition = "2024"\n');
   await writeFile(path.join(rats, 'ratcore/src/lib.rs'), 'pub fn answer() -> u32 { 1 }\n');
-  const git = (...args) => {
-    const result = spawnSync('git', ['-c', 'user.name=Fixture', '-c', 'user.email=fixture@example.invalid', ...args], {
-      cwd: rats, encoding: 'utf8',
+  const git = async (...args) => {
+    const result = await spawnAsync('git', ['-c', 'user.name=Fixture', '-c', 'user.email=fixture@example.invalid', ...args], {
+      cwd: rats,
     });
     assert.equal(result.status, 0, result.stderr);
     return result.stdout.trim();
   };
-  git('init', '--quiet');
-  git('add', '.');
-  git('commit', '--quiet', '-m', 'pinned');
-  const revision = git('rev-parse', 'HEAD');
+  await git('init', '--quiet');
+  await git('add', '.');
+  await git('commit', '--quiet', '-m', 'pinned');
+  const revision = await git('rev-parse', 'HEAD');
   await f.put('crates/mneme-desktop/Cargo.toml', '[package]\nname = "mneme-desktop"\nversion = "0.1.0"\nedition = "2024"\n\n[dependencies]\nratcore = { path = "../../vendor/rats/ratcore" }\n');
   await f.put('flake.nix', `{ outputs = _: { ratsSrc = builtins.fetchTree { type = "git"; rev = "${revision}"; }; }; }\n`);
-  expectExit(f.run(['verify']), 0);
+  expectExit(await f.run(['verify']), 0);
   await writeFile(path.join(rats, 'ratcore/src/lib.rs'), 'pub fn answer() -> u32 { 2 }\n');
-  const dirty = f.run(['stop']);
+  const dirty = await f.run(['stop']);
   expectExit(dirty, 1);
   assert.match(dirty.stdout, /uncommitted changes in the crates Mneme consumes/);
-  git('commit', '--quiet', '-a', '-m', 'unpinned');
-  const drifted = f.run(['stop']);
+  await git('commit', '--quiet', '-a', '-m', 'unpinned');
+  const drifted = await f.run(['stop']);
   expectExit(drifted, 1);
   assert.match(drifted.stdout, /differs from the pinned Rats revision/);
-  expectExit(f.run(['verify']), 1);
+  expectExit(await f.run(['verify']), 1);
+});
 });
