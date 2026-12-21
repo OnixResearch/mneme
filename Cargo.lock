@@ -3427,7 +3427,6 @@ dependencies = [
  "mneme-consolidation",
  "mneme-core",
  "mneme-datalog",
- "mneme-desktop",
  "mneme-doc",
  "mneme-eval",
  "mneme-kernel",

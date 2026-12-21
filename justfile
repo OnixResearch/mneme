@@ -2,7 +2,7 @@ set shell := ["bash", "-eu", "-o", "pipefail", "-c"]
 
 # Every workspace member, named explicitly. `--all` would follow the `vendor/rats`
 # symlink and format the external Rats checkout, so formatting is scoped here.
-rust_packages := "-p mneme-notes -p mneme-desktop -p mneme-eval -p mneme-cli -p mneme-tablet"
+rust_packages := "-p mneme-notes -p mneme-app -p mneme-desktop -p mneme-eval -p mneme-cli -p mneme-tablet"
 
 default:
     @just --list
@@ -85,12 +85,12 @@ verify-core-pin:
 # Real behavioral acceptance: every required suite must pass and no required
 # capability may remain unimplemented.
 acceptance:
-    cargo run --locked -q -p mneme-cli -- eval run --fixtures fixtures/evaluation --required acceptance/required-capabilities.json --report target/acceptance/report.json
+    cargo run --locked -q -p mneme-cli --features desktop-ui -- eval run --fixtures fixtures/evaluation --required acceptance/required-capabilities.json --report target/acceptance/report.json
 
 # Development run: tolerates unimplemented or skipped suites so a partial slice
 # can be inspected; any failed case still fails the run.
 acceptance-dev:
-    cargo run --locked -q -p mneme-cli -- eval run --fixtures fixtures/evaluation --required acceptance/required-capabilities.json --report target/acceptance/report.json --allow-incomplete
+    cargo run --locked -q -p mneme-cli --features desktop-ui -- eval run --fixtures fixtures/evaluation --required acceptance/required-capabilities.json --report target/acceptance/report.json --allow-incomplete
 
 specs:
     npm run spec:list

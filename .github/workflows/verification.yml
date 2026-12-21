@@ -258,11 +258,11 @@ jobs:
           GIT_CONFIG_NOSYSTEM=1
           GIT_TERMINAL_PROMPT=0
           bash -euo pipefail -c '
-            cargo fmt -p mneme-notes -p mneme-cli -p mneme-eval -- --check
-            cargo clippy --locked -p mneme-notes -p mneme-cli -p mneme-eval --all-targets --all-features -- -D warnings
-            cargo nextest run --locked -p mneme-notes -p mneme-cli -p mneme-eval
-            cargo test --locked --doc -p mneme-notes -p mneme-cli -p mneme-eval
-            cargo-octet check --cache -p mneme-notes -p mneme-cli -p mneme-eval -- --all-targets --all-features --ignore-rust-version
+            cargo fmt -p mneme-notes -p mneme-app -p mneme-cli -p mneme-eval -- --check
+            cargo clippy --locked -p mneme-notes -p mneme-app -p mneme-cli -p mneme-eval --all-targets --all-features -- -D warnings
+            cargo nextest run --locked -p mneme-notes -p mneme-app -p mneme-cli -p mneme-eval
+            cargo test --locked --doc -p mneme-notes -p mneme-app -p mneme-cli -p mneme-eval
+            cargo-octet check --cache -p mneme-notes -p mneme-app -p mneme-cli -p mneme-eval -- --all-targets --all-features --ignore-rust-version
           '
       - name: Remove the deploy key
         if: always()

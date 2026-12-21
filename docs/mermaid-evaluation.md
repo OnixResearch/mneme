@@ -45,7 +45,7 @@ kinds, malformed input, and two hostile-looking labels. The exact sources and
 generators are data, not executable test scripts.
 
 The current contract is in
-[`diagram.rs`](../crates/mneme-desktop/src/preview/rich/diagram.rs),
+[`diagram.rs`](../crates/mneme-app/src/preview/rich/diagram.rs),
 [`rich.json`](../fixtures/evaluation/ui/rich.json) and the
 [`rich-rendering`](../openspec/specs/rich-rendering/spec.md) and
 [`export-publish`](../openspec/specs/export-publish/spec.md) baselines. The

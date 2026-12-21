@@ -1965,8 +1965,7 @@ fn first_journey_single_note_paths_match_canonical_reads() -> Result {
         },
     )?;
     let scope = mneme_core::ScopeId::new(mneme_core::ScopeClass::User, "first-journey")?;
-    let vault =
-        mneme_desktop::notes::Vault::ensure_folder(&vault_dir, "first-journey-stages", scope)?;
+    let vault = mneme_app::notes::Vault::ensure_folder(&vault_dir, "first-journey-stages", scope)?;
     let catalog = vault.catalog()?;
     let target_note = catalog
         .notes
@@ -2004,7 +2003,7 @@ fn first_journey_single_note_paths_match_canonical_reads() -> Result {
     let edited = format!("{}\nParity check edit.\n", controller.draft_source());
     controller.set_draft(edited.as_str())?;
     let outcome = controller
-        .apply(mneme_desktop::model::views::runtime::UiIntent::SaveDraft)?
+        .apply(mneme_app::model::views::runtime::UiIntent::SaveDraft)?
         .ok_or("save returned no outcome")?;
     require(
         outcome.status == "committed"
@@ -2013,7 +2012,7 @@ fn first_journey_single_note_paths_match_canonical_reads() -> Result {
             && std::fs::read_to_string(vault_dir.join(&target_path))? == edited,
         "save publishes exact bytes and updates controller state",
     )?;
-    controller.apply(mneme_desktop::model::views::runtime::UiIntent::Refresh)?;
+    controller.apply(mneme_app::model::views::runtime::UiIntent::Refresh)?;
     require(
         controller.state().revision == outcome.revision && controller.state().source == edited,
         "refresh reloads the exact saved revision",

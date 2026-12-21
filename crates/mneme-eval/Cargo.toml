@@ -40,11 +40,6 @@ sha2.workspace = true
 tempfile.workspace = true
 wat.workspace = true
 
-[dev-dependencies]
-# Temporary dev-only dep until `tests/first_journey_stages.rs` switches its
-# 3 headless `mneme_desktop::{model,notes}` references to `mneme_app`.
-mneme-desktop.workspace = true
-
 [build-dependencies]
 blake3.workspace = true
 

@@ -14,13 +14,13 @@ mod trail;
 use std::collections::BTreeMap;
 use std::path::Path;
 
+use mneme_app::model::research::Select;
+use mneme_app::notes::Vault;
+use mneme_app::notes::creation::AuthoredNote;
 use mneme_core::{
     Lifecycle, Origin, Payload, RecordId, RecordKind, Reference, RevisionId, ScopeClass, ScopeId,
     Symbol, ValidTime, Value,
 };
-use mneme_desktop::model::research::Select;
-use mneme_desktop::notes::Vault;
-use mneme_desktop::notes::creation::AuthoredNote;
 use mneme_doc::{DocumentPolicy, Documents, ImportRequest, RenderConfig};
 use mneme_memory::{
     DecisionKind, DecisionOptions, EvidenceOptions, ProposedAssertionOptions, SourceOptions,

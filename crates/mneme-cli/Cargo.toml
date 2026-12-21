@@ -60,9 +60,6 @@ tree-sitter-typescript.workspace = true
 
 [dev-dependencies]
 ed25519-dalek = "=2.2.0"
-# Temporary dev-only dep until `tests/{cli,direction,explore_trails_glass}.rs`
-# switch their headless `mneme_desktop::{model,notes}` paths to `mneme_app`.
-mneme-desktop.workspace = true
 
 [lints]
 workspace = true

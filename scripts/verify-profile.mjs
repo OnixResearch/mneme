@@ -21,6 +21,7 @@ const defaultRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '
 
 const WORKSPACE_PACKAGES = [
   'mneme-notes',
+  'mneme-app',
   'mneme-desktop',
   'mneme-eval',
   'mneme-cli',

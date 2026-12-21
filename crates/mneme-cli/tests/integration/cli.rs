@@ -200,12 +200,19 @@ fn eval_reports_typed_records_and_complete_plan() {
     let rendered = stdout(&output);
     assert!(output.status.success(), "{}\n{rendered}", stderr(&output));
     assert!(rendered.contains("typed-records (add-preserves-record-model): passed"));
-    assert!(rendered.contains("result: satisfied"));
     let report_json: serde_json::Value =
         serde_json::from_str(&std::fs::read_to_string(&report).expect("machine report"))
             .expect("report JSON");
     assert_eq!(report_json["format"], "mneme.evaluation-report");
-    assert_eq!(report_json["satisfied"], true);
+    #[cfg(feature = "desktop-ui")]
+    {
+        assert!(rendered.contains("result: satisfied"));
+        assert_eq!(report_json["satisfied"], true);
+    }
+    #[cfg(not(feature = "desktop-ui"))]
+    {
+        assert_eq!(report_json["totals"]["unimplemented"], 8);
+    }
     let typed = report_json["capabilities"]
         .as_array()
         .expect("capabilities")
@@ -217,19 +224,22 @@ fn eval_reports_typed_records_and_complete_plan() {
     assert_eq!(totals["failed"], 0);
     assert!(totals["passed"].as_u64().unwrap_or(0) >= 1);
 
-    // Strict mode accepts the completed plan without the development override.
-    let strict = run(&[
-        "eval",
-        "run",
-        "--fixtures",
-        "fixtures/evaluation",
-        "--required",
-        "acceptance/required-capabilities.json",
-        "--report",
-        report.to_str().expect("utf8 path"),
-    ]);
-    assert!(strict.status.success(), "{}", stderr(&strict));
-    assert!(stdout(&strict).contains("result: satisfied"));
+    #[cfg(feature = "desktop-ui")]
+    {
+        // Strict mode accepts the completed plan without the development override.
+        let strict = run(&[
+            "eval",
+            "run",
+            "--fixtures",
+            "fixtures/evaluation",
+            "--required",
+            "acceptance/required-capabilities.json",
+            "--report",
+            report.to_str().expect("utf8 path"),
+        ]);
+        assert!(strict.status.success(), "{}", stderr(&strict));
+        assert!(stdout(&strict).contains("result: satisfied"));
+    }
 }
 
 #[test]
@@ -1668,10 +1678,10 @@ fn research_cli_and_native_library_agree_on_revision_scope_and_retained_passage(
     let initialized = run(&["workspace", "init", root_text]);
     assert!(initialized.status.success(), "{}", stderr(&initialized));
     let scope = mneme_core::ScopeId::new(mneme_core::ScopeClass::Project, "cedar").expect("scope");
-    let vault = mneme_desktop::notes::Vault::open(&root, "cli", scope);
+    let vault = mneme_app::notes::Vault::open(&root, "cli", scope);
     let source = "# Captured source\n\nFirst é é. Second é é.\n";
     let document = vault
-        .create_note_from_source(mneme_desktop::notes::creation::AuthoredNote {
+        .create_note_from_source(mneme_app::notes::creation::AuthoredNote {
             title: "CLI citation",
             format: mneme_notes::Format::Markdown,
             source,
@@ -1687,7 +1697,7 @@ fn research_cli_and_native_library_agree_on_revision_scope_and_retained_passage(
         "What should be retained?",
     ]);
     assert!(prepared.status.success(), "{}", stderr(&prepared));
-    let edit: mneme_desktop::model::research::Edit =
+    let edit: mneme_app::model::research::Edit =
         serde_json::from_str(&stdout(&prepared)).expect("edit intent");
     let edit_file = temporary.path().join("intent.json");
     std::fs::write(&edit_file, stdout(&prepared)).expect("retain edit intent");
@@ -1726,7 +1736,7 @@ fn research_cli_and_native_library_agree_on_revision_scope_and_retained_passage(
     let request_file = temporary.path().join("selection-request.json");
     let start = source.rfind("é é").expect("second Unicode quotation");
     let workspace = vault.open_workspace_handle().expect("workspace handle");
-    let request = mneme_desktop::model::research::Select {
+    let request = mneme_app::model::research::Select {
         document: document.to_hex(),
         view: "cli-source".to_owned(),
         view_generation: 4,
@@ -1749,7 +1759,7 @@ fn research_cli_and_native_library_agree_on_revision_scope_and_retained_passage(
         request_file.to_str().expect("request path"),
     ]);
     assert!(selected.status.success(), "{}", stderr(&selected));
-    let selection: mneme_desktop::model::research::passage::Selection =
+    let selection: mneme_app::model::research::passage::Selection =
         serde_json::from_str(&stdout(&selected)).expect("selection");
     let opened = run(&[
         "research",
@@ -1765,7 +1775,7 @@ fn research_cli_and_native_library_agree_on_revision_scope_and_retained_passage(
     assert_eq!(opened["source"], source);
     assert_eq!(opened["quote"], "é é");
     let retained = std::fs::read(&edit_file).expect("retained intent");
-    let mut stale: mneme_desktop::model::research::Edit =
+    let mut stale: mneme_app::model::research::Edit =
         serde_json::from_slice(&retained).expect("retained intent JSON");
     stale.operation_key.push_str("-stale");
     stale.proposal.interpretation = "Keep my proposed text".to_owned();
@@ -1784,7 +1794,7 @@ fn research_cli_and_native_library_agree_on_revision_scope_and_retained_passage(
     ]);
     assert!(!refused.status.success());
     assert!(stderr(&refused).contains("proposed edit remains"));
-    let preserved: mneme_desktop::model::research::Edit =
+    let preserved: mneme_app::model::research::Edit =
         serde_json::from_slice(&std::fs::read(&edit_file).expect("preserved proposal"))
             .expect("proposal JSON");
     assert_eq!(preserved.proposal.interpretation, "Keep my proposed text");

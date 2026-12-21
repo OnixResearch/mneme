@@ -18,7 +18,7 @@ fn direction_context_cli_mcp_and_application_are_semantically_equivalent_and_rea
     )
     .expect("create workspace");
     let scope = mneme_core::ScopeId::new(mneme_core::ScopeClass::Project, "cedar").expect("scope");
-    let service = mneme_desktop::model::direction::Service::new(
+    let service = mneme_app::model::direction::Service::new(
         &root,
         "local-operator",
         scope,
@@ -27,7 +27,7 @@ fn direction_context_cli_mcp_and_application_are_semantically_equivalent_and_rea
     let (base, generation) = service.metadata().expect("metadata");
     let id = mneme_core::RecordId::from_bytes([0xe0; 16]).to_hex();
     let receipt = service
-        .save(&mneme_desktop::model::direction::Edit {
+        .save(&mneme_app::model::direction::Edit {
             id: id.clone(),
             expected: None,
             base,
@@ -44,7 +44,7 @@ fn direction_context_cli_mcp_and_application_are_semantically_equivalent_and_rea
             },
         })
         .expect("direction");
-    let query = mneme_desktop::model::direction::Query::new(
+    let query = mneme_app::model::direction::Query::new(
         id,
         "cedar investigation".to_owned(),
         "2026-11-17T00:00:00Z".to_owned(),
@@ -69,7 +69,7 @@ fn direction_context_cli_mcp_and_application_are_semantically_equivalent_and_rea
         "{}",
         String::from_utf8_lossy(&output.stderr)
     );
-    let cli: mneme_desktop::model::direction::Manifest =
+    let cli: mneme_app::model::direction::Manifest =
         serde_json::from_slice(&output.stdout).expect("CLI manifest");
     assert_eq!(direct.semantic_identity, cli.semantic_identity);
     assert_eq!(direct.selected.items, cli.selected.items);
@@ -108,7 +108,7 @@ fn direction_context_cli_mcp_and_application_are_semantically_equivalent_and_rea
         .find(|frame| frame["id"] == 3)
         .expect("context frame");
     assert_eq!(frame["result"]["isError"], false);
-    let mcp: mneme_desktop::model::direction::Manifest = serde_json::from_str(
+    let mcp: mneme_app::model::direction::Manifest = serde_json::from_str(
         frame["result"]["content"][0]["text"]
             .as_str()
             .expect("MCP context text"),
@@ -147,7 +147,7 @@ fn direction_context_cli_mcp_and_application_are_semantically_equivalent_and_rea
     );
     let unchanged = std::fs::read(&destination).expect("retained export");
     assert_eq!(
-        serde_json::from_slice::<mneme_desktop::model::direction::Manifest>(&unchanged)
+        serde_json::from_slice::<mneme_app::model::direction::Manifest>(&unchanged)
             .expect("manifest")
             .semantic_identity,
         direct.semantic_identity

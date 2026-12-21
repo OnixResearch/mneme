@@ -558,7 +558,7 @@
                 cp -R ${self} source
                 chmod -R u+w source
                 cd source
-                cargo fmt -p mneme-notes -p mneme-desktop -p mneme-eval -p mneme-cli -p mneme-tablet -- --check
+                cargo fmt -p mneme-notes -p mneme-app -p mneme-desktop -p mneme-eval -p mneme-cli -p mneme-tablet -- --check
                 touch "$out"
               '';
           notes-tests =

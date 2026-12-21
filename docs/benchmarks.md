@@ -1785,7 +1785,7 @@ implements an in-process bounded-arena Lafont Interaction Combinator reducer
 topological Rust DAG baseline and `consumer::decision::superseded` admission
 checks (`Snapshot`, `Schema`, `Authorization`, `Erasure`).
 
-**Confluence & parity verification** ([`crates/mneme-eval/tests/inet_counterfactual.rs`](../crates/mneme-eval/tests/inet_counterfactual.rs)):
+**Confluence & parity verification** ([`crates/mneme-eval/tests/inet_counterfactual.rs`](../crates/mneme-eval/tests/integration/inet_counterfactual.rs)):
 1,000 randomized active-pair reduction schedules (`Lifo`, `Fifo`, and 998
 deterministic PRNG schedules) on a shared counterfactual provenance net (`K=16`)
 yielded 0 parity mismatches against an independent oracle, identical canonical
