@@ -133,18 +133,18 @@ struct PrimaryDocData {
     external_ids: std::collections::BTreeSet<String>,
 }
 
-struct PeerSnapshot {
-    name: String,
-    entities: Vec<mneme_store::EntityMetadata>,
-    docs: Vec<PeerDocLite>,
+pub(super) struct PeerSnapshot {
+    pub(super) name: String,
+    pub(super) entities: Vec<mneme_store::EntityMetadata>,
+    pub(super) docs: Vec<PeerDocLite>,
 }
 
-struct PeerDocLite {
-    record_id: mneme_core::RecordId,
-    scope: mneme_core::ScopeId,
-    title: String,
-    terms: std::collections::BTreeMap<String, u32>,
-    external_ids: std::collections::BTreeSet<String>,
+pub(super) struct PeerDocLite {
+    pub(super) record_id: mneme_core::RecordId,
+    pub(super) scope: mneme_core::ScopeId,
+    pub(super) title: String,
+    pub(super) terms: std::collections::BTreeMap<String, u32>,
+    pub(super) external_ids: std::collections::BTreeSet<String>,
 }
 
 /// Execute `mneme explore frontier` and return deterministic JSON.
@@ -189,15 +189,16 @@ pub fn compute_frontier(args: &FrontierArgs) -> Result<FrontierReport, ExploreEr
     )?;
 
     let peer_snapshots = load_peer_snapshots(args)?;
-    let near_bridge_sparks = compute_near_bridge_sparks(
-        &args.root,
-        scope_filter.as_ref(),
-        &all_entities,
-        &primary_docs,
-        &all_relations,
-        &peer_snapshots,
+    let near_bridge_sparks = compute_near_bridge_sparks(NearBridgeInputs {
+        root: &args.root,
+        scope_filter: scope_filter.as_ref(),
+        entities: &all_entities,
+        docs: &primary_docs,
+        relations: &all_relations,
+        tension_hotspots: &tension_hotspots,
+        peers: &peer_snapshots,
         limit,
-    );
+    });
 
     let unbound_gold = compute_unbound_gold(
         scope_filter.as_ref(),
@@ -486,15 +487,28 @@ fn open_peer_snapshot(entry: &AtlasVaultConfig) -> Option<PeerSnapshot> {
     })
 }
 
-fn compute_near_bridge_sparks(
-    root: &std::path::Path,
-    scope_filter: Option<&mneme_core::ScopeId>,
-    entities: &[mneme_store::EntityMetadata],
-    docs: &[PrimaryDocData],
-    relations: &[mneme_store::RelationMetadata],
-    peers: &[PeerSnapshot],
+struct NearBridgeInputs<'a> {
+    root: &'a std::path::Path,
+    scope_filter: Option<&'a mneme_core::ScopeId>,
+    entities: &'a [mneme_store::EntityMetadata],
+    docs: &'a [PrimaryDocData],
+    relations: &'a [mneme_store::RelationMetadata],
+    tension_hotspots: &'a [TensionHotspot],
+    peers: &'a [PeerSnapshot],
     limit: usize,
-) -> Vec<NearBridgeSpark> {
+}
+
+fn compute_near_bridge_sparks(inputs: NearBridgeInputs<'_>) -> Vec<NearBridgeSpark> {
+    let NearBridgeInputs {
+        root,
+        scope_filter,
+        entities,
+        docs,
+        relations,
+        tension_hotspots,
+        peers,
+        limit,
+    } = inputs;
     let primary_vault_name = root
         .file_name()
         .and_then(|value| value.to_str())
@@ -547,6 +561,20 @@ fn compute_near_bridge_sparks(
         docs,
         peers,
         &bridged_external_targets,
+        &mut sparks_by_key,
+    );
+    super::sparks::collect_swanson_abc_sparks(
+        &primary_vault_name,
+        scope_filter,
+        entities,
+        relations,
+        &linked_pairs,
+        &mut sparks_by_key,
+    );
+    super::sparks::collect_tension_bridge_sparks(
+        &primary_vault_name,
+        tension_hotspots,
+        peers,
         &mut sparks_by_key,
     );
 
@@ -1070,7 +1098,7 @@ fn top_shared_rare_terms(
     pairs
 }
 
-fn insert_stronger_spark(
+pub(super) fn insert_stronger_spark(
     out: &mut std::collections::BTreeMap<String, NearBridgeSpark>,
     key: String,
     candidate: NearBridgeSpark,

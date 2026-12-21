@@ -71,6 +71,9 @@ pub(crate) struct CurateArgs {
     /// Optional RFC 3339 timestamp for deterministic valid-time metadata.
     #[arg(long)]
     at: Option<String>,
+    /// Optional Vault Atlas JSON path to emit strictly-`proposed` cross-vault spark bridge links.
+    #[arg(long, value_name = "PATH")]
+    atlas: Option<std::path::PathBuf>,
 }
 
 /// Typed curator proposal category.
@@ -537,6 +540,11 @@ fn build_curator_batch(inputs: CuratorInputs<'_>) -> Result<CuratorBatch, crate:
     // 3. Backlink proposals (Tier 1 links + reciprocal backlink candidates)
     collect_backlink_proposals(&context, &tier1.entities, &tier1.relations, &mut batch)?;
 
+    // 4. Optional cross-vault spark proposals via Vault Atlas (--atlas)
+    if let Some(atlas_path) = args.atlas.as_deref() {
+        collect_cross_vault_spark_proposals(&context, args, atlas_path, &mut batch)?;
+    }
+
     Ok(batch)
 }
 
@@ -993,6 +1001,106 @@ fn push_backlink_relation(
             rel.to.to_hex()
         ),
     });
+    Ok(())
+}
+
+fn collect_cross_vault_spark_proposals(
+    ctx: &ProposalBuildContext<'_>,
+    args: &CurateArgs,
+    atlas_path: &std::path::Path,
+    batch: &mut CuratorBatch,
+) -> Result<(), crate::CliError> {
+    if !batch.has_budget() {
+        return Ok(());
+    }
+    let frontier_args = mneme_cli::explorecmd::frontier::FrontierArgs {
+        root: args.root.clone(),
+        scope: Some(ctx.scope.to_string()),
+        atlas: Some(atlas_path.to_path_buf()),
+        vaults: Vec::new(),
+        limit: u32::try_from(batch.budget_remaining.min(32)).unwrap_or(32),
+        at: args.at.clone(),
+    };
+    let report = mneme_cli::explorecmd::frontier::compute_frontier(&frontier_args)
+        .map_err(|err| crate::CliError::Message(err.to_string()))?;
+    for spark in &report.near_bridge_sparks {
+        if !batch.has_budget() {
+            break;
+        }
+        let Ok(from_id) = mneme_core::RecordId::from_hex(&spark.left.record_id) else {
+            continue;
+        };
+        let bridge_locator = format!(
+            "mneme-vault:{}:{}",
+            spark.right.scope, spark.right.record_id
+        );
+        let target_id = deterministic_record_id(&format!("cross-vault-stub:{bridge_locator}"));
+        let rel_key = format!(
+            "cross-vault-spark:{}:{}:{}",
+            from_id.to_hex(),
+            target_id.to_hex(),
+            spark.bridge_key
+        );
+        let rel_id = deterministic_record_id(&rel_key);
+        if batch.seen_records.contains(&rel_id)
+            || record_exists_or_suppressed(ctx.workspace, rel_id)?
+        {
+            continue;
+        }
+        if !batch.consume_slot() {
+            break;
+        }
+        batch.seen_records.insert(rel_id);
+        batch
+            .entities
+            .entry(target_id)
+            .or_insert_with(|| ProposedEntity {
+                record_id: target_id,
+                revision_id: deterministic_revision_id(&format!(
+                    "cross-vault-stub-rev:{bridge_locator}:1"
+                )),
+                external_id: bridge_locator.clone(),
+                entity_type: "external_document".to_owned(),
+                label: format!("[{}] {}", spark.right.vault, spark.right.label),
+            });
+        let mut properties = std::collections::BTreeMap::new();
+        properties.insert(
+            "curator-category",
+            ProposalCategory::Backlink.label().to_owned(),
+        );
+        properties.insert("status", "proposed".to_owned());
+        properties.insert("spark-kind", spark.kind.to_owned());
+        properties.insert("bridge-key", spark.bridge_key.clone());
+        properties.insert("peer-vault", spark.right.vault.clone());
+        properties.insert("peer-locator", bridge_locator);
+        let proposed = ProposedRelation {
+            record_id: rel_id,
+            revision_id: deterministic_revision_id(&format!("{rel_key}:rev:1")),
+            from: from_id,
+            to: target_id,
+            relation_type: "cross_vault_spark".to_owned(),
+            properties,
+        };
+        batch.relations.insert(rel_id, proposed);
+        batch.items.push(CuratorProposalItem {
+            category: ProposalCategory::Backlink,
+            relation_type: "cross_vault_spark".to_owned(),
+            record_id: rel_id.to_hex(),
+            assertion_id: None,
+            evidence_id: None,
+            source_document: Some(spark.left.record_id.clone()),
+            source_revision: None,
+            status: "proposed",
+            summary: format!(
+                "[{}] {} <-> [{}] {} ({})",
+                spark.kind,
+                spark.left.label,
+                spark.right.vault,
+                spark.right.label,
+                spark.bridge_key
+            ),
+        });
+    }
     Ok(())
 }
 

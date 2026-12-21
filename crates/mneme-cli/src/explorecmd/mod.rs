@@ -17,6 +17,7 @@ pub mod frontier;
 pub mod peek;
 pub mod platonic;
 pub mod resonance;
+pub mod sparks;
 pub mod timelapse;
 pub mod trail;
 
@@ -93,6 +94,11 @@ pub enum Command {
     },
     /// Extract Platonic code forms, proof-transfer gaps, bug-contagion sparks, and theory<->code resonances from Vein + Mneme graphs.
     Platonic(platonic::PlatonicArgs),
+    /// Automatic delta-only spark discovery, living AsciiDoc inbox, and accept/defer/dismiss triage.
+    Sparks {
+        #[command(subcommand)]
+        command: sparks::SparksCommand,
+    },
 }
 
 /// Errors produced by `mneme explore` commands.
@@ -140,6 +146,7 @@ pub fn run(command: Command) -> Result<serde_json::Value, ExploreError> {
         Command::Platonic(args) => {
             platonic::run_platonic_json(&args).map_err(ExploreError::Message)
         }
+        Command::Sparks { command } => sparks::run_sparks(command),
     }
 }
 

@@ -171,3 +171,11 @@ self-improve-validate:
 # Validate the typed Lattice campaign DAG and bounded policy (Issues #3 & #4).
 campaign-validate:
     tmp=$(mktemp -d) && trap 'rm -rf "$tmp"' EXIT && lattice import --data-dir "$tmp/data" workflows/mneme-campaign.ncl && lattice workflow show --data-dir "$tmp/data" mneme-campaign && lattice authority inspect --data-dir "$tmp/data" mneme-campaign
+
+# Scan Vault Atlas for net-new sparks and refresh the living AsciiDoc Spark Inbox.
+sparks limit="8":
+    mneme explore sparks scan "${MNEME_PRIMARY_VAULT:-$HOME/.local/share/mneme}" --atlas "${MNEME_ATLAS:-$HOME/.config/mneme/vaults.json}" --limit {{limit}} --inbox-adoc "${MNEME_SPARKS_INBOX:-$HOME/.local/state/mneme/sparks-inbox.adoc}" --record-seen
+
+# Validate the typed Lattice spark gardener DAG (`workflows/mneme-spark-gardener.ncl`).
+sparks-gardener-validate:
+    tmp=$(mktemp -d) && trap 'rm -rf "$tmp"' EXIT && lattice import --data-dir "$tmp/data" workflows/mneme-spark-gardener.ncl && lattice workflow show --data-dir "$tmp/data" mneme-spark-gardener && lattice authority inspect --data-dir "$tmp/data" mneme-spark-gardener
