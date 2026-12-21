@@ -3,8 +3,10 @@
 use super::oracle;
 use super::payloads::{prop_string, retained_digest_of};
 
+pub(super) type RepoRecordMeta = (mneme_core::RecordId, mneme_core::RevisionId, Option<String>);
+
 pub(super) struct ExistingRepoState {
-    pub(super) repo_record: Option<(mneme_core::RecordId, mneme_core::RevisionId, Option<String>)>,
+    pub(super) repo_record: Option<RepoRecordMeta>,
     pub(super) files_by_path: std::collections::BTreeMap<String, mneme_core::RecordEnvelope>,
     pub(super) sources_by_path: std::collections::BTreeMap<String, mneme_core::RecordEnvelope>,
     pub(super) symbols_by_file: std::collections::BTreeMap<String, Vec<mneme_core::RecordEnvelope>>,
@@ -139,9 +141,9 @@ pub(super) fn collect_existing_state_indexed(
     scope: &mneme_core::ScopeId,
     repo_name: &str,
     repo_entity_id: mneme_core::RecordId,
+    repo_record: Option<RepoRecordMeta>,
 ) -> Result<ExistingRepoState, crate::CliError> {
-    let mut state = empty_existing_state();
-    collect_repo_record(workspace, scope, repo_entity_id, &mut state)?;
+    let mut state = empty_existing_state(repo_record);
     let prefix = format!("{repo_name}/");
     let context = ExistingStateContext {
         workspace,
@@ -159,9 +161,9 @@ pub(super) fn collect_existing_state_indexed(
     Ok(state)
 }
 
-fn empty_existing_state() -> ExistingRepoState {
+fn empty_existing_state(repo_record: Option<RepoRecordMeta>) -> ExistingRepoState {
     ExistingRepoState {
-        repo_record: None,
+        repo_record,
         files_by_path: std::collections::BTreeMap::new(),
         sources_by_path: std::collections::BTreeMap::new(),
         symbols_by_file: std::collections::BTreeMap::new(),
@@ -170,21 +172,19 @@ fn empty_existing_state() -> ExistingRepoState {
     }
 }
 
-fn collect_repo_record(
+pub(super) fn collect_repo_record(
     workspace: &mneme_store::Workspace,
     scope: &mneme_core::ScopeId,
     repo_entity_id: mneme_core::RecordId,
-    state: &mut ExistingRepoState,
-) -> Result<(), crate::CliError> {
+) -> Result<Option<RepoRecordMeta>, crate::CliError> {
     let Some(repo_rec) = lookup_current_record(workspace, repo_entity_id)? else {
-        return Ok(());
+        return Ok(None);
     };
     if repo_rec.scope != *scope || repo_rec.kind != mneme_core::RecordKind::Entity {
-        return Ok(());
+        return Ok(None);
     }
     let prev_rev = prop_string(&repo_rec, "git-rev").map(str::to_owned);
-    state.repo_record = Some((repo_rec.record_id, repo_rec.revision_id, prev_rev));
-    Ok(())
+    Ok(Some((repo_rec.record_id, repo_rec.revision_id, prev_rev)))
 }
 
 fn is_indexed_entity(

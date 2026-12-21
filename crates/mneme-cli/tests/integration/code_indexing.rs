@@ -1558,3 +1558,231 @@ fn code_analysis_bundle_and_repl_budgets_handle_deep_chain_without_silent_trunca
     verify_repl_raised_and_ceiling_budgets(&vault)?;
     Ok(())
 }
+
+#[test]
+fn code_index_avoids_false_cross_file_call_edges_and_short_circuits_noop_incremental()
+-> Result<(), Box<dyn std::error::Error>> {
+    let tmp = tempfile::tempdir().expect("tempdir");
+    let vault = tmp.path().join("vault");
+    let repo = tmp.path().join("precision-repo");
+    std::fs::create_dir_all(&repo)?;
+    init_git_repo(&repo)?;
+
+    write_file(
+        &repo.join("src/types.rs"),
+        r#"pub struct ZeroizingTopicKeys;
+impl ZeroizingTopicKeys {
+    pub fn with_capacity(_n: usize) -> Self { Self }
+}
+
+pub struct Delivery;
+impl Delivery {
+    pub fn clone(&self) -> Self { Self }
+}
+
+pub struct Recording;
+impl Recording {
+    pub fn format(&self) {}
+}
+
+pub struct Cursor;
+impl Cursor {
+    pub fn expect(&self, _msg: &str) {}
+}
+"#,
+    )?;
+    write_file(&repo.join("src/helper.rs"), "pub fn legit_target() {}\n")?;
+    write_file(
+        &repo.join("src/lib.rs"),
+        r#"mod helper;
+mod types;
+
+pub fn caller(opt: Option<u8>, text: String) {
+    let _v: Vec<u8> = Vec::with_capacity(16);
+    let _ = std::fmt::format(format_args!("x"));
+    let _ = text.clone();
+    let _ = text.format();
+    let _ = opt.expect("present");
+    helper::legit_target();
+}
+
+pub fn exact_type_caller() {
+    let _ = types::ZeroizingTopicKeys::with_capacity(4);
+}
+"#,
+    )?;
+
+    run_git(&repo, &["add", "."])?;
+    run_git(&repo, &["commit", "-m", "rev1"])?;
+    let rev1 = run_git(&repo, &["rev-parse", "HEAD"])?;
+
+    let vault_str = vault.to_str().ok_or("utf8 vault")?;
+    let repo_str = repo.to_str().ok_or("utf8 repo")?;
+    assert!(
+        run_mneme(&["workspace", "init", vault_str])?
+            .status
+            .success()
+    );
+
+    let idx1 = run_mneme(&[
+        "code",
+        "index",
+        vault_str,
+        repo_str,
+        "--scope",
+        "project:code",
+        "--repo",
+        "precision-repo",
+    ])?;
+    assert!(
+        idx1.status.success(),
+        "initial index failed: {}",
+        String::from_utf8_lossy(&idx1.stderr)
+    );
+    let idx1_json: serde_json::Value = serde_json::from_slice(&idx1.stdout)?;
+    assert_eq!(idx1_json["committed"], true);
+    let head_rev_hex = idx1_json["revision"]
+        .as_str()
+        .ok_or("head revision hex")?
+        .to_owned();
+
+    // Verify call-graph precision in indexed snapshot.
+    let ws = open_ws(&vault)?;
+    let snap = ws.snapshot()?;
+    let entities = entity_facts(&snap.records)?;
+    let id_to_label: std::collections::BTreeMap<String, &str> = entities
+        .iter()
+        .map(|e| (e.record.record_id.to_hex(), e.label))
+        .collect();
+    let label_to_id: std::collections::BTreeMap<&str, String> = entities
+        .iter()
+        .filter(|e| indexed_symbol_kind(e.etype))
+        .map(|e| (e.label, e.record.record_id.to_hex()))
+        .collect();
+
+    let caller_id = label_to_id.get("caller").ok_or("caller id")?;
+    let exact_caller_id = label_to_id
+        .get("exact_type_caller")
+        .ok_or("exact_type_caller id")?;
+    let mut caller_targets = std::collections::BTreeSet::new();
+    let mut exact_targets = std::collections::BTreeSet::new();
+    for rec in &snap.records {
+        if rec.kind != mneme_core::RecordKind::Relation {
+            continue;
+        }
+        let rel_type = rec
+            .payload
+            .get("relation-type")
+            .and_then(mneme_core::Value::as_symbol)
+            .map(mneme_core::Symbol::as_str);
+        if rel_type != Some("calls") {
+            continue;
+        }
+        let Some(from_hex) = reference_target_hex(rec.payload.get("from")) else {
+            continue;
+        };
+        let Some(to_hex) = reference_target_hex(rec.payload.get("to")) else {
+            continue;
+        };
+        if &from_hex == caller_id
+            && let Some(&label) = id_to_label.get(&to_hex)
+        {
+            caller_targets.insert(label);
+        }
+        if &from_hex == exact_caller_id
+            && let Some(&label) = id_to_label.get(&to_hex)
+        {
+            exact_targets.insert(label);
+        }
+    }
+
+    assert!(
+        caller_targets.contains("legit_target"),
+        "expected legit_target call edge, got {caller_targets:?}"
+    );
+    for forbidden in [
+        "ZeroizingTopicKeys::with_capacity",
+        "Delivery::clone",
+        "Recording::format",
+        "Cursor::expect",
+    ] {
+        assert!(
+            !caller_targets.contains(forbidden),
+            "caller must not have bogus edge to {forbidden}; got {caller_targets:?}"
+        );
+    }
+    assert!(
+        exact_targets.contains("ZeroizingTopicKeys::with_capacity"),
+        "explicit qualified call must still resolve; got {exact_targets:?}"
+    );
+
+    // No-op incremental re-index must short-circuit with exact expected JSON summary.
+    let noop = run_mneme(&[
+        "code",
+        "index",
+        vault_str,
+        repo_str,
+        "--scope",
+        "project:code",
+        "--repo",
+        "precision-repo",
+    ])?;
+    assert!(
+        noop.status.success(),
+        "noop re-index failed: {}",
+        String::from_utf8_lossy(&noop.stderr)
+    );
+    let noop_json: serde_json::Value = serde_json::from_slice(&noop.stdout)?;
+    assert_eq!(
+        noop_json,
+        serde_json::json!({
+            "repo": "precision-repo",
+            "scope": "project:code",
+            "prevRev": rev1,
+            "gitRev": rev1,
+            "incremental": true,
+            "dryRun": false,
+            "committed": false,
+            "baseRevision": head_rev_hex,
+            "revision": head_rev_hex,
+            "filesIndexed": 0,
+            "filesDeleted": 0,
+            "recordsWritten": 0,
+            "tombstonedRecords": 0,
+        })
+    );
+
+    // Dry-run no-op incremental re-index must also preserve dryRun: true in exact JSON summary.
+    let noop_dry = run_mneme(&[
+        "code",
+        "index",
+        vault_str,
+        repo_str,
+        "--scope",
+        "project:code",
+        "--repo",
+        "precision-repo",
+        "--dry-run",
+    ])?;
+    assert!(noop_dry.status.success());
+    let noop_dry_json: serde_json::Value = serde_json::from_slice(&noop_dry.stdout)?;
+    assert_eq!(
+        noop_dry_json,
+        serde_json::json!({
+            "repo": "precision-repo",
+            "scope": "project:code",
+            "prevRev": rev1,
+            "gitRev": rev1,
+            "incremental": true,
+            "dryRun": true,
+            "committed": false,
+            "baseRevision": head_rev_hex,
+            "revision": head_rev_hex,
+            "filesIndexed": 0,
+            "filesDeleted": 0,
+            "recordsWritten": 0,
+            "tombstonedRecords": 0,
+        })
+    );
+    Ok(())
+}

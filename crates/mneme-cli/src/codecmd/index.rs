@@ -5,12 +5,27 @@ use super::emit::{
     apply_scip_overlay, emit_parsed_file, reconcile_relation_drafts, tombstone_stale_relations,
 };
 use super::payloads::{build_repo_payload, indexed_symbol_from_envelope, symbol_record_id};
-use super::state::{ExistingRepoState, collect_existing_state_indexed};
+use super::state::{
+    ExistingRepoState, RepoRecordMeta, collect_existing_state_indexed, collect_repo_record,
+};
 use super::{CommitMode, IndexMode, IndexRequest, git, oracle, treesitter};
 
 pub(super) fn run_index(req: IndexRequest) -> Result<std::process::ExitCode, crate::CliError> {
     let inputs = prepare_index_inputs(&req)?;
-    let mut opened = open_index_workspace(&req, &inputs.scope, &inputs.repo_name)?;
+    let head = open_repo_head(&req, &inputs)?;
+    let prev_rev = head
+        .repo_record
+        .as_ref()
+        .and_then(|(_, _, rev)| rev.as_deref());
+    if is_incremental_noop(&req, &inputs, prev_rev) {
+        print_index_summary(noop_index_summary(
+            &inputs,
+            head.ws_status.revision,
+            req.commit_mode,
+        ))?;
+        return Ok(std::process::ExitCode::SUCCESS);
+    }
+    let mut opened = open_index_workspace(head, &inputs)?;
     let loaded = load_index_changes(&inputs, &opened, &req)?;
     let build = assemble_index(&inputs, &opened, &loaded, req.scip.as_deref())?;
     let is_dry_run = req.commit_mode == CommitMode::DryRun;
@@ -19,6 +34,35 @@ pub(super) fn run_index(req: IndexRequest) -> Result<std::process::ExitCode, cra
         &inputs, &opened, &loaded, is_dry_run, outcome,
     ))?;
     Ok(std::process::ExitCode::SUCCESS)
+}
+
+fn is_incremental_noop(req: &IndexRequest, inputs: &IndexInputs, prev_rev: Option<&str>) -> bool {
+    req.mode == IndexMode::Incremental
+        && prev_rev == Some(inputs.new_rev.as_str())
+        && req.scip.is_none()
+        && req.doc_scopes.is_empty()
+}
+
+fn noop_index_summary<'a>(
+    inputs: &'a IndexInputs,
+    base_revision: mneme_core::WorkspaceRevisionId,
+    commit_mode: CommitMode,
+) -> IndexSummary<'a> {
+    IndexSummary {
+        repo_name: &inputs.repo_name,
+        scope: &inputs.scope,
+        prev_rev: Some(inputs.new_rev.as_str()),
+        new_rev: &inputs.new_rev,
+        incremental: true,
+        dry_run: commit_mode == CommitMode::DryRun,
+        committed: false,
+        base_revision,
+        revision: base_revision,
+        files_indexed: 0,
+        files_deleted: 0,
+        records_written: 0,
+        tombstoned_records: 0,
+    }
 }
 
 /// One index build ready to commit: emitted records plus the retention plan.
@@ -193,6 +237,29 @@ fn resolve_repo_name(repo: Option<&str>, canonical_repo: &std::path::Path) -> St
     })
 }
 
+struct RepoWorkspaceHead {
+    workspace: mneme_store::Workspace,
+    ws_status: mneme_store::WorkspaceStatus,
+    repo_entity_id: mneme_core::RecordId,
+    repo_record: Option<RepoRecordMeta>,
+}
+
+fn open_repo_head(
+    req: &IndexRequest,
+    inputs: &IndexInputs,
+) -> Result<RepoWorkspaceHead, crate::CliError> {
+    let workspace = open_index_storage(req)?;
+    let ws_status = workspace_status(&workspace)?;
+    let repo_entity_id = oracle::det_record_id(&format!("code:repo:{}", inputs.repo_name));
+    let repo_record = collect_repo_record(&workspace, &inputs.scope, repo_entity_id)?;
+    Ok(RepoWorkspaceHead {
+        workspace,
+        ws_status,
+        repo_entity_id,
+        repo_record,
+    })
+}
+
 struct OpenedIndex {
     workspace: mneme_store::Workspace,
     ws_status: mneme_store::WorkspaceStatus,
@@ -203,21 +270,23 @@ struct OpenedIndex {
 }
 
 fn open_index_workspace(
-    req: &IndexRequest,
-    scope: &mneme_core::ScopeId,
-    repo_name: &str,
+    head: RepoWorkspaceHead,
+    inputs: &IndexInputs,
 ) -> Result<OpenedIndex, crate::CliError> {
-    let workspace = open_index_storage(req)?;
-    let ws_status = workspace_status(&workspace)?;
-    let next_sequence = ws_status.sequence.saturating_add(1);
-    let repo_entity_id = oracle::det_record_id(&format!("code:repo:{repo_name}"));
-    let state = collect_existing_state_indexed(&workspace, scope, repo_name, repo_entity_id)?;
+    let next_sequence = head.ws_status.sequence.saturating_add(1);
+    let state = collect_existing_state_indexed(
+        &head.workspace,
+        &inputs.scope,
+        &inputs.repo_name,
+        head.repo_entity_id,
+        head.repo_record,
+    )?;
     let prev_rev = previous_repo_revision(&state);
     Ok(OpenedIndex {
-        workspace,
-        ws_status,
+        workspace: head.workspace,
+        ws_status: head.ws_status,
         next_sequence,
-        repo_entity_id,
+        repo_entity_id: head.repo_entity_id,
         state,
         prev_rev,
     })
@@ -954,5 +1023,202 @@ fn retention_suppression(
         mode: mneme_store::SuppressionMode::Forgotten,
         content_digest: None,
         generation,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    struct ParsedTableFixture {
+        parsed_map: std::collections::BTreeMap<String, treesitter::ParsedFile>,
+        table: treesitter::RepoSymbolTable,
+        ids: std::collections::BTreeMap<(String, String), mneme_core::RecordId>,
+    }
+
+    fn build_parsed_table(sources: &[(&str, &str)]) -> Result<ParsedTableFixture, String> {
+        let mut parsed_map = std::collections::BTreeMap::new();
+        let mut file_ids = std::collections::BTreeMap::new();
+        let mut symbols = Vec::new();
+        let mut ids = std::collections::BTreeMap::new();
+        for &(path, src) in sources {
+            let parsed = treesitter::parse_file(path, src.as_bytes())?;
+            file_ids.insert(
+                path.to_owned(),
+                oracle::det_record_id(&format!("code:file:test:{path}")),
+            );
+            for sym in &parsed.symbols {
+                let record_id = symbol_record_id("test", &parsed, sym);
+                ids.insert((path.to_owned(), sym.qualified_name.clone()), record_id);
+                symbols.push(treesitter::IndexedSymbolRef {
+                    record_id,
+                    file_path: path.to_owned(),
+                    kind: sym.kind,
+                    name: sym.name.clone(),
+                    qualified_name: sym.qualified_name.clone(),
+                });
+            }
+            parsed_map.insert(path.to_owned(), parsed);
+        }
+        let table = treesitter::RepoSymbolTable::build(file_ids, symbols);
+        Ok(ParsedTableFixture {
+            parsed_map,
+            table,
+            ids,
+        })
+    }
+
+    #[test]
+    fn treesitter_resolve_symbol_blocks_false_method_and_qualified_calls() -> Result<(), String> {
+        let sources = [
+            (
+                "src/lib.rs",
+                "mod caller;\nmod delivery;\nmod helper;\nmod keys;\nmod nested;\nmod rec;\nmod cursor;\nmod unique;\n",
+            ),
+            (
+                "src/keys.rs",
+                "pub struct ZeroizingTopicKeys;\nimpl ZeroizingTopicKeys {\n    pub fn with_capacity(_n: usize) -> Self { Self }\n}\n",
+            ),
+            (
+                "src/rec.rs",
+                "pub struct Recording;\nimpl Recording {\n    pub fn format(&self) {}\n}\npub fn dup_free() {}\n",
+            ),
+            (
+                "src/delivery.rs",
+                "pub struct Delivery;\nimpl Delivery {\n    pub fn clone(&self) -> Self { Self }\n}\n",
+            ),
+            (
+                "src/cursor.rs",
+                "pub struct Cursor;\nimpl Cursor {\n    pub fn expect(&self, _m: &str) {}\n}\n",
+            ),
+            (
+                "src/nested.rs",
+                "pub mod inner {\n    pub struct Codec;\n    impl Codec {\n        pub fn decode() {}\n    }\n}\n",
+            ),
+            (
+                "src/helper.rs",
+                "pub fn compute() {}\npub fn imported_free() {}\n",
+            ),
+            (
+                "src/unique.rs",
+                "pub fn unique_repo_free() {}\npub fn imported_free() {}\npub fn dup_free() {}\n",
+            ),
+            (
+                "src/caller.rs",
+                concat!(
+                    "use crate::delivery;\n",
+                    "use crate::helper::{self, imported_free};\n",
+                    "fn local_helper() {}\n",
+                    "pub fn bad_calls(opt: Option<u8>, s: String) {\n",
+                    "    let _ = Vec::with_capacity(8);\n",
+                    "    let _ = std::fmt::format(format_args!(\"ok\"));\n",
+                    "    let _ = s.clone();\n",
+                    "    let _ = s.format();\n",
+                    "    let _ = opt.expect(\"msg\");\n",
+                    "    dup_free();\n",
+                    "}\n",
+                    "pub fn good_calls() {\n",
+                    "    local_helper();\n",
+                    "    imported_free();\n",
+                    "    helper::compute();\n",
+                    "    unique_repo_free();\n",
+                    "    let _ = ZeroizingTopicKeys::with_capacity(4);\n",
+                    "    Codec::decode();\n",
+                    "}\n",
+                ),
+            ),
+        ];
+
+        let ParsedTableFixture {
+            parsed_map,
+            table,
+            ids,
+        } = build_parsed_table(&sources)?;
+        let caller = parsed_map
+            .get("src/caller.rs")
+            .ok_or_else(|| "missing src/caller.rs".to_owned())?;
+        let edges = table.resolve_file_references(caller);
+
+        let bad_id = ids
+            .get(&("src/caller.rs".to_owned(), "bad_calls".to_owned()))
+            .copied()
+            .ok_or_else(|| "missing bad_calls".to_owned())?;
+        let bad_call_targets: Vec<mneme_core::RecordId> = edges
+            .iter()
+            .filter(|e| e.relation_type == "calls" && e.from == bad_id)
+            .map(|e| e.to)
+            .collect();
+        assert!(
+            bad_call_targets.is_empty(),
+            "external qualified calls and bare method calls must emit zero bogus edges, got {bad_call_targets:?}"
+        );
+
+        let good_id = ids
+            .get(&("src/caller.rs".to_owned(), "good_calls".to_owned()))
+            .copied()
+            .ok_or_else(|| "missing good_calls".to_owned())?;
+        let good_targets: std::collections::BTreeSet<mneme_core::RecordId> = edges
+            .iter()
+            .filter(|e| e.relation_type == "calls" && e.from == good_id)
+            .map(|e| e.to)
+            .collect();
+        for expected in [
+            ("src/caller.rs", "local_helper"),
+            ("src/helper.rs", "imported_free"),
+            ("src/helper.rs", "compute"),
+            ("src/unique.rs", "unique_repo_free"),
+            ("src/keys.rs", "ZeroizingTopicKeys::with_capacity"),
+            ("src/nested.rs", "inner::Codec::decode"),
+        ] {
+            let target_id = ids
+                .get(&(expected.0.to_owned(), expected.1.to_owned()))
+                .copied()
+                .ok_or_else(|| format!("missing {expected:?}"))?;
+            assert!(
+                good_targets.contains(&target_id),
+                "expected legitimate call edge to {expected:?}"
+            );
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn incremental_noop_guard_checks_mode_rev_scip_and_doc_scopes() -> Result<(), crate::CliError> {
+        let scope = crate::parse_scope_id("project:code")?;
+        let inputs = IndexInputs {
+            scope,
+            doc_scope_filters: Vec::new(),
+            canonical_repo: std::path::PathBuf::from("/tmp/repo"),
+            repo_name: "demo".to_owned(),
+            new_rev: "abc123".to_owned(),
+        };
+        let mut req = IndexRequest {
+            vault_root: std::path::PathBuf::from("/tmp/vault"),
+            repo_root: std::path::PathBuf::from("/tmp/repo"),
+            scope: "project:code".to_owned(),
+            repo: Some("demo".to_owned()),
+            rev: "HEAD".to_owned(),
+            actor: "code-indexer".to_owned(),
+            idempotency_key: None,
+            scip: None,
+            doc_scopes: Vec::new(),
+            mode: IndexMode::Incremental,
+            commit_mode: CommitMode::Apply,
+        };
+        assert!(is_incremental_noop(&req, &inputs, Some("abc123")));
+        assert!(!is_incremental_noop(&req, &inputs, Some("def456")));
+        assert!(!is_incremental_noop(&req, &inputs, None));
+
+        req.mode = IndexMode::Full;
+        assert!(!is_incremental_noop(&req, &inputs, Some("abc123")));
+        req.mode = IndexMode::Incremental;
+
+        req.scip = Some(std::path::PathBuf::from("/tmp/index.scip.json"));
+        assert!(!is_incremental_noop(&req, &inputs, Some("abc123")));
+        req.scip = None;
+
+        req.doc_scopes = vec!["user:*".to_owned()];
+        assert!(!is_incremental_noop(&req, &inputs, Some("abc123")));
+        Ok(())
     }
 }
