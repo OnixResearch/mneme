@@ -117,7 +117,7 @@ source Nix builds.
 | Project dependencies | `Cargo.lock`; all engine crates select one Git commit, and Nix vendors that same source |
 | Charon and Aeneas | selected engine's flake input `aeneas` at revision `505b6ca35217e7be5c96c3e2f8045edfbdf47291` |
 | Lean and the Aeneas Lean library | selected engine's Lean 4.35.0 and `proofs/kernel/lake-manifest.json` |
-| Octet | flake input at revision `63d79312c133567b66465ec15d452474ce2f2e25` |
+| Octet | flake input at revision `85444553f272409f657d074d6d9fbf50dd42650c` |
 | Scryer Prolog | `scryer-prolog` from the pinned Nixpkgs; exported as `MNEME_SCRYER_PROLOG` |
 
 The shell also supplies Node 22 for development tooling, Git, jq, ripgrep, fd,

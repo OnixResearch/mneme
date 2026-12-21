@@ -4,7 +4,7 @@
   inputs = {
     # Pinned Octet checked path: lint runner, Dylint library, and its toolchain.
     # Octet remains a development/CI tool; it is not linked into Mneme.
-    octet.url = "git+https://github.com/OnixResearch/octet?rev=63d79312c133567b66465ec15d452474ce2f2e25";
+    octet.url = "git+https://github.com/OnixResearch/octet?rev=85444553f272409f657d074d6d9fbf50dd42650c";
     # Public engine source is fetched during flake evaluation and content-pinned
     # by flake.lock. Cargo uses the same immutable Git revision.
     mnemeCore = {
