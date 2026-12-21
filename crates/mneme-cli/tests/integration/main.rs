@@ -1,0 +1,59 @@
+#![forbid(unsafe_code)]
+#![cfg_attr(dylint_lib = "octet", feature(register_tool), register_tool(octet))]
+
+mod agent;
+mod aspen_exchange;
+mod aspic_opinion;
+mod backup;
+mod branches_cli_mcp;
+mod calm_hlc;
+mod caremote;
+mod causal_skeleton;
+mod cli;
+mod code_indexing;
+mod comparators;
+mod context_compiler;
+mod curator_precision_eval;
+mod daemon;
+mod daemon_iroh_http;
+mod datalog_ontology;
+mod direction;
+mod discover_relations;
+mod dsl;
+#[cfg(unix)]
+mod dual_graph_brakes;
+mod ephyra_workspace_invariants;
+mod epistemic_v2_cal_warrant;
+mod epistemic_v2_mcp;
+mod epistemic_v2_regime_causal;
+mod epistemic_v2_voi_aumann;
+mod explore_epistemic;
+mod explore_federated;
+mod explore_platonic;
+mod explore_trails_glass;
+mod fleet_dogfood_trace;
+mod fleet_trace;
+mod global_workspace;
+mod hansson_revise;
+mod hipporag_salience;
+mod history_pcc;
+mod ingest;
+mod inline_datalog;
+mod lab_ingest;
+mod mcp_code_mode;
+mod metadata_projection;
+#[cfg(unix)]
+mod minersecurity;
+mod office_import;
+mod oracle_verdicts;
+mod pages_convert;
+mod playbooks_watches_cli_mcp;
+mod retrievability_orchestra;
+mod scope_policy_cli_mcp;
+mod sdk_contracts;
+mod sync;
+mod sync_doctor;
+mod sync_ticket_ping;
+mod tiered_relations;
+mod verify;
+mod wave2_seams;

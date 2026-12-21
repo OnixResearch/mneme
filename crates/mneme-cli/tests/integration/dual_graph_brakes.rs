@@ -10,8 +10,6 @@
 //!     `anchored_to`, `supersedes_asset`, passing/failing verdicts, `Proposed`
 //!     non-promotion, `Withdrawn`/`Forgotten` non-coverage, `--at-revision`, read-only).
 
-#![cfg(unix)]
-
 use std::os::unix::fs::PermissionsExt as _;
 
 type TestResult<T = ()> = Result<T, Box<dyn std::error::Error>>;

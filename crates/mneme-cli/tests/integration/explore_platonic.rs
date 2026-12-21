@@ -10,7 +10,7 @@ pub enum CliError {
     Message(String),
 }
 
-#[path = "../src/explorecmd/platonic.rs"]
+#[path = "../../src/explorecmd/platonic.rs"]
 mod platonic;
 
 use sha2::Digest as _;

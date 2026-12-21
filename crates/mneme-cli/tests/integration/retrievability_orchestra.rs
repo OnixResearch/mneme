@@ -4,7 +4,6 @@
 //!   and strict retention-suppression invariance)
 //! - `mneme memory orchestra` (dependency ordering, provenance witnesses, regime-drift blocking,
 //!   budget exhaustion, cyclic fail-closed, and strict read-only non-mutation)
-#![cfg_attr(dylint_lib = "octet", feature(register_tool), register_tool(octet))]
 
 type TestResult = Result<(), Box<dyn std::error::Error>>;
 

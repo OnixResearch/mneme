@@ -11,7 +11,6 @@
 //! one note shape reaches would hide what another allocates. The test runs
 //! each shape in a fresh child process of this binary, measured from that
 //! process's own baseline.
-#![cfg(target_os = "linux")]
 
 use std::fmt::Write as _;
 
@@ -21,7 +20,7 @@ use mneme_notes::linking::tags::{NOTE_TAG_LIMIT, of_source};
 /// The environment variable naming the note shape a child process measures.
 const SHAPE: &str = "MNEME_TAG_SCAN_SHAPE";
 /// The test a child process runs.
-const CHILD: &str = "one_list_shape_is_scanned_in_bounded_memory";
+const CHILD: &str = "tag_scan_bounds::one_list_shape_is_scanned_in_bounded_memory";
 /// The note shapes a child process measures: a front matter flow list, a
 /// front matter block list, prose that fills the list before a long line of
 /// backtick runs, a flow line that fills the list before one huge item, and

@@ -5,7 +5,7 @@ use std::io::{Read as _, Write as _};
 
 /// The relay probe's RFC 6455 key and accept derivation, compiled into this
 /// test so the mock relay answers each request's own key.
-#[path = "../src/synccmd/websocket.rs"]
+#[path = "../../src/synccmd/websocket.rs"]
 mod websocket;
 
 type TestResult = Result<(), Box<dyn std::error::Error>>;

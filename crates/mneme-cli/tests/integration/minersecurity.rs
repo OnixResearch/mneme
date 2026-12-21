@@ -1,8 +1,6 @@
 //! Security regression tests for external miner `filePath` containment,
 //! `O_NOFOLLOW | O_NONBLOCK`, bounded byte budgets, and seek-and-read quote verification.
 
-#![cfg(unix)]
-
 use std::os::unix::fs::PermissionsExt;
 
 /// Fixtures fail the test through `?`; no fixture path panics on I/O errors.
