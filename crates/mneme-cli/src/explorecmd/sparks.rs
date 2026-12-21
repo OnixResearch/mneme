@@ -17,8 +17,8 @@ use serde::{Deserialize, Serialize};
 use sha2::Digest as _;
 
 use super::frontier::{
-    FrontierArgs, FrontierReport, NearBridgeSpark, PeerDocLite, PeerSnapshot, SparkEndpoint,
-    TensionHotspot, compute_frontier, insert_stronger_spark,
+    FrontierArgs, NearBridgeSpark, PeerDocLite, PeerSnapshot, SparkEndpoint, TensionHotspot,
+    compute_frontier, insert_stronger_spark,
 };
 use super::{DEFAULT_LIMIT, ExploreError, is_stop_word, parse_scope_id, round4, store_error};
 
@@ -33,6 +33,8 @@ const MAX_TENSION_PEER_DF_RATIO: f64 = 0.15;
 const MIN_TENSION_TERM_IDF: f64 = 1.6;
 const MAX_STATE_ENTRIES: usize = 4096;
 const MAX_SPARK_SCAN_LIMIT: u32 = 64;
+const DEFAULT_MAX_PER_KEY: u32 = 2;
+const MAX_PER_KEY_CEILING: u32 = 16;
 
 /// High-frequency boilerplate words excluded from tension-bridge matching.
 const TENSION_BOILERPLATE: &[&str] = &[
@@ -90,6 +92,12 @@ pub struct SparksScanArgs {
     /// Maximum net-new sparks surfaced per scan (capped at 64).
     #[arg(long, default_value_t = DEFAULT_LIMIT)]
     pub limit: u32,
+    /// Maximum sparks emitted per `(kind, bridge_key)` to enforce inbox diversity (default 2).
+    #[arg(long, default_value_t = DEFAULT_MAX_PER_KEY)]
+    pub max_per_key: u32,
+    /// Optional code-graph vault (e.g. `.runtime/dogfood-vault`) to merge Platonic bug-contagion and theory<->code sparks.
+    #[arg(long, value_name = "PATH")]
+    pub code_vault: Option<PathBuf>,
     /// Path to persistent spark triage/seen JSON state.
     #[arg(long, value_name = "PATH")]
     pub state_file: Option<PathBuf>,
@@ -438,6 +446,59 @@ fn rare_matched_terms(
     matched
 }
 
+struct TensionBridgeSpec<'a> {
+    vault_name: &'a str,
+    hotspot: &'a TensionHotspot,
+    subject_label: &'a str,
+    peer_name: &'a str,
+    score: f64,
+    bridge_key: String,
+    peer_doc: &'a PeerDocLite,
+}
+
+fn insert_tension_bridge(spec: TensionBridgeSpec<'_>, out: &mut BTreeMap<String, NearBridgeSpark>) {
+    let TensionBridgeSpec {
+        vault_name,
+        hotspot,
+        subject_label,
+        peer_name,
+        score,
+        bridge_key,
+        peer_doc,
+    } = spec;
+    let dedup_key = format!(
+        "tension-bridge:{}:{}:{}",
+        hotspot.record_id,
+        peer_name,
+        peer_doc.record_id.to_hex()
+    );
+    insert_stronger_spark(
+        out,
+        dedup_key,
+        NearBridgeSpark {
+            kind: "tension_bridge",
+            bridge_key: bridge_key.clone(),
+            score,
+            left: SparkEndpoint {
+                vault: vault_name.to_owned(),
+                scope: hotspot.scope.clone(),
+                record_id: hotspot.record_id.clone(),
+                label: format!("{subject_label} [{}]", hotspot.predicate),
+            },
+            right: SparkEndpoint {
+                vault: peer_name.to_owned(),
+                scope: peer_doc.scope.to_string(),
+                record_id: peer_doc.record_id.to_hex(),
+                label: peer_doc.title.clone(),
+            },
+            reason: format!(
+                "peer vault '{peer_name}' matches open tension ({}) on rare terms [{bridge_key}]",
+                hotspot.argumentation_status
+            ),
+        },
+    );
+}
+
 /// Collect IDF-filtered cross-vault tension-resolution bridges matching open
 /// tension hotspots against peer-vault documents in the Vault Atlas.
 pub(super) fn collect_tension_bridge_sparks(
@@ -458,57 +519,41 @@ pub(super) fn collect_tension_bridge_sparks(
             .clone()
             .unwrap_or_else(|| hotspot.subject.clone());
         for peer in peers {
-            let mut ranked: Vec<(f64, String, &PeerDocLite)> = Vec::new();
-            for peer_doc in &peer.docs {
-                let matched = rare_matched_terms(&tokens, peer_doc, &df, total_docs);
-                if matched.len() < 2 {
-                    continue;
-                }
-                let idf_sum: f64 = matched.iter().map(|(w, _)| *w).sum();
-                let bridge_key = matched
-                    .iter()
-                    .map(|(_, t)| t.as_str())
-                    .collect::<Vec<_>>()
-                    .join("+");
-                let score = round4(3.0 + (idf_sum * 0.45).min(2.6) + hotspot.score.min(0.6));
-                ranked.push((score, bridge_key, peer_doc));
-            }
+            let mut ranked: Vec<(f64, String, &PeerDocLite)> = peer
+                .docs
+                .iter()
+                .filter_map(|peer_doc| {
+                    let matched = rare_matched_terms(&tokens, peer_doc, &df, total_docs);
+                    if matched.len() < 2 {
+                        return None;
+                    }
+                    let idf_sum: f64 = matched.iter().map(|(w, _)| *w).sum();
+                    let bridge_key = matched
+                        .iter()
+                        .map(|(_, t)| t.as_str())
+                        .collect::<Vec<_>>()
+                        .join("+");
+                    let score = round4(3.0 + (idf_sum * 0.45).min(2.6) + hotspot.score.min(0.6));
+                    Some((score, bridge_key, peer_doc))
+                })
+                .collect();
             ranked.sort_by(|a, b| b.0.total_cmp(&a.0).then_with(|| a.1.cmp(&b.1)));
             for (score, bridge_key, peer_doc) in ranked.into_iter().take(MAX_TENSION_PER_PEER_VAULT)
             {
                 if emitted >= MAX_TENSION_SPARKS {
                     return;
                 }
-                let dedup_key = format!(
-                    "tension-bridge:{}:{}:{}",
-                    hotspot.record_id,
-                    peer.name,
-                    peer_doc.record_id.to_hex()
-                );
-                insert_stronger_spark(
-                    out,
-                    dedup_key,
-                    NearBridgeSpark {
-                        kind: "tension_bridge",
-                        bridge_key: bridge_key.clone(),
+                insert_tension_bridge(
+                    TensionBridgeSpec {
+                        vault_name,
+                        hotspot,
+                        subject_label: &subject_label,
+                        peer_name: &peer.name,
                         score,
-                        left: SparkEndpoint {
-                            vault: vault_name.to_owned(),
-                            scope: hotspot.scope.clone(),
-                            record_id: hotspot.record_id.clone(),
-                            label: format!("{subject_label} [{}]", hotspot.predicate),
-                        },
-                        right: SparkEndpoint {
-                            vault: peer.name.clone(),
-                            scope: peer_doc.scope.to_string(),
-                            record_id: peer_doc.record_id.to_hex(),
-                            label: peer_doc.title.clone(),
-                        },
-                        reason: format!(
-                            "peer vault '{}' matches open tension ({}) on rare terms [{}]",
-                            peer.name, hotspot.argumentation_status, bridge_key
-                        ),
+                        bridge_key,
+                        peer_doc,
                     },
+                    out,
                 );
                 emitted = emitted.saturating_add(1);
             }
@@ -589,24 +634,104 @@ fn should_suppress(
     }
 }
 
+fn collect_platonic_sparks(
+    code_vault: &Path,
+    atlas: Option<&Path>,
+    limit: usize,
+) -> Vec<NearBridgeSpark> {
+    let Ok(report) = super::platonic::analyze_platonic(code_vault, None, atlas, 1.0, limit) else {
+        return Vec::new();
+    };
+    let vault_name = code_vault
+        .file_name()
+        .and_then(|s| s.to_str())
+        .filter(|s| !s.is_empty())
+        .unwrap_or("code-vault")
+        .to_owned();
+    let mut out = Vec::new();
+    for bug in report.bug_contagion_sparks {
+        out.push(NearBridgeSpark {
+            kind: "platonic_bug_contagion",
+            bridge_key: bug.link_kind.clone(),
+            score: if bug.cross_repo { 6.2 } else { 5.1 },
+            left: SparkEndpoint {
+                vault: vault_name.clone(),
+                scope: bug.failing_unit.repo,
+                record_id: bug.failing_unit.record_id,
+                label: format!("{} ({})", bug.failing_unit.symbol, bug.failing_unit.path),
+            },
+            right: SparkEndpoint {
+                vault: vault_name.clone(),
+                scope: bug.sibling_unit.repo,
+                record_id: bug.sibling_unit.record_id,
+                label: format!("{} ({})", bug.sibling_unit.symbol, bug.sibling_unit.path),
+            },
+            reason: format!(
+                "structural sibling contagion risk ({}) via {}",
+                bug.failure_signals.join(", "),
+                bug.link_context
+            ),
+        });
+    }
+    for res in report.theory_code_resonance {
+        let key = if res.matched_terms.is_empty() {
+            res.cluster_kind.clone()
+        } else {
+            res.matched_terms.join("+")
+        };
+        out.push(NearBridgeSpark {
+            kind: "platonic_theory_code",
+            bridge_key: key,
+            score: round4(4.8 + res.score.min(1.6)),
+            left: SparkEndpoint {
+                vault: vault_name.clone(),
+                scope: res.cluster_kind,
+                record_id: res.cluster_id,
+                label: res.cluster_label,
+            },
+            right: SparkEndpoint {
+                vault: res.peer_vault.clone(),
+                scope: res.peer_scope,
+                record_id: res.peer_record_id,
+                label: res.peer_title,
+            },
+            reason: format!(
+                "theory<->code homology with peer vault '{}': {}",
+                res.peer_vault, res.snippet
+            ),
+        });
+    }
+    out
+}
+
 fn filter_delta_sparks(
-    frontier: &FrontierReport,
+    candidates: &[NearBridgeSpark],
+    current_revision: &str,
     state: &SparksStateFile,
     now_secs: u64,
     include_seen: bool,
     limit: usize,
+    max_per_key: usize,
 ) -> (Vec<SurfacedSpark>, usize) {
     let mut surfaced = Vec::new();
     let mut suppressed = 0usize;
-    for spark in &frontier.near_bridge_sparks {
+    let mut key_counts = BTreeMap::<(&str, &str), usize>::new();
+    for spark in candidates {
         let spark_id = deterministic_spark_id(spark);
         let existing = state.entries.get(&spark_id);
         if let Some(entry) = existing
-            && should_suppress(entry, &frontier.revision, now_secs, include_seen)
+            && should_suppress(entry, current_revision, now_secs, include_seen)
         {
             suppressed = suppressed.saturating_add(1);
             continue;
         }
+        let count_entry = key_counts
+            .entry((spark.kind, spark.bridge_key.as_str()))
+            .or_insert(0);
+        if *count_entry >= max_per_key {
+            continue;
+        }
+        *count_entry = count_entry.saturating_add(1);
         let is_new = existing.is_none_or(|entry| entry.status != "seen");
         surfaced.push(SurfacedSpark {
             spark_id,
@@ -707,7 +832,8 @@ fn entry_from_surfaced(
 
 fn run_sparks_scan(args: SparksScanArgs) -> Result<serde_json::Value, ExploreError> {
     let limit = args.limit.clamp(1, MAX_SPARK_SCAN_LIMIT) as usize;
-    let frontier_limit = args.limit.saturating_mul(4).clamp(24, 128);
+    let max_per_key = args.max_per_key.clamp(1, MAX_PER_KEY_CEILING) as usize;
+    let frontier_limit = args.limit.saturating_mul(6).clamp(32, 192);
     let frontier_args = FrontierArgs {
         root: args.root.clone(),
         scope: args.scope.clone(),
@@ -717,12 +843,33 @@ fn run_sparks_scan(args: SparksScanArgs) -> Result<serde_json::Value, ExploreErr
         at: args.at.clone(),
     };
     let frontier = compute_frontier(&frontier_args)?;
+    let mut all_candidates = frontier.near_bridge_sparks.clone();
+    if let Some(code_vault) = args.code_vault.as_deref() {
+        all_candidates.extend(collect_platonic_sparks(
+            code_vault,
+            args.atlas.as_deref(),
+            limit.saturating_mul(2),
+        ));
+        all_candidates.sort_by(|a, b| {
+            b.score
+                .total_cmp(&a.score)
+                .then_with(|| a.bridge_key.cmp(&b.bridge_key))
+                .then_with(|| a.left.record_id.cmp(&b.left.record_id))
+        });
+    }
     let state_path = args.state_file.unwrap_or_else(default_state_path);
     let mut state = load_state(&state_path)?;
     let now_secs = now_epoch_secs();
 
-    let (sparks, suppressed_count) =
-        filter_delta_sparks(&frontier, &state, now_secs, args.include_seen, limit);
+    let (sparks, suppressed_count) = filter_delta_sparks(
+        &all_candidates,
+        &frontier.revision,
+        &state,
+        now_secs,
+        args.include_seen,
+        limit,
+        max_per_key,
+    );
     let new_count = sparks.iter().filter(|s| s.is_new).count();
 
     if args.record_seen {
@@ -746,7 +893,7 @@ fn run_sparks_scan(args: SparksScanArgs) -> Result<serde_json::Value, ExploreErr
         revision: frontier.revision,
         state_file: state_path.display().to_string(),
         inbox_adoc: args.inbox_adoc.as_ref().map(|p| p.display().to_string()),
-        total_candidates: frontier.near_bridge_sparks.len(),
+        total_candidates: all_candidates.len(),
         suppressed_count,
         new_count,
         sparks,
@@ -1061,6 +1208,25 @@ mod tests {
             },
             reason: "test bridge".to_owned(),
         }
+    }
+
+    #[test]
+    fn diversity_cap_prevents_single_bridge_key_monopoly() {
+        let candidates = vec![
+            sample_spark("cross_vault_identifier", "arXiv:1111", "a1", "b1"),
+            sample_spark("cross_vault_identifier", "arXiv:1111", "a2", "b2"),
+            sample_spark("cross_vault_identifier", "arXiv:1111", "a3", "b3"),
+            sample_spark("cross_vault_identifier", "arXiv:2222", "a4", "b4"),
+            sample_spark("platonic_theory_code", "semiring", "c1", "d1"),
+        ];
+        let state = SparksStateFile::default();
+        let (surfaced, _) = filter_delta_sparks(&candidates, "rev-1", &state, 1000, false, 8, 2);
+        let key1_count = surfaced
+            .iter()
+            .filter(|s| s.bridge_key == "arXiv:1111")
+            .count();
+        assert_eq!(key1_count, 2);
+        assert_eq!(surfaced.len(), 4);
     }
 
     #[test]

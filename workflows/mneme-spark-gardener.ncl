@@ -179,7 +179,7 @@ let condition_config = fun id branches => {
       false,
     shell_config
       2
-      "MNEME=\"${MNEME_BIN:-/home/brittonr/.local/bin/mneme}\"; VAULT=\"${MNEME_PRIMARY_VAULT:-$HOME/.local/share/mneme}\"; ATLAS=\"${MNEME_ATLAS:-$HOME/.config/mneme/vaults.json}\"; STATE=\"${MNEME_SPARKS_STATE:-$HOME/.local/state/mneme/sparks-state.json}\"; INBOX=\"${MNEME_SPARKS_INBOX:-$HOME/.local/state/mneme/sparks-inbox.adoc}\"; OUT=$(\"$MNEME\" explore sparks scan \"$VAULT\" --atlas \"$ATLAS\" --limit \"${MNEME_SPARK_LIMIT:-8}\" --state-file \"$STATE\" --inbox-adoc \"$INBOX\" --record-seen); if printf '%s' \"$OUT\" | grep -q '\"newCount\": 0'; then printf '{\"status\":\"idle\",\"scan\":%s}\\n' \"$OUT\"; else printf '{\"status\":\"has_new\",\"scan\":%s}\\n' \"$OUT\"; fi"
+      "MNEME=\"${MNEME_BIN:-/home/brittonr/.local/bin/mneme}\"; VAULT=\"${MNEME_PRIMARY_VAULT:-$HOME/.local/share/mneme}\"; ATLAS=\"${MNEME_ATLAS:-$HOME/.config/mneme/vaults.json}\"; STATE=\"${MNEME_SPARKS_STATE:-$HOME/.local/state/mneme/sparks-state.json}\"; INBOX=\"${MNEME_SPARKS_INBOX:-$HOME/.local/state/mneme/sparks-inbox.adoc}\"; CODE_ARG=\"\"; if [ -n \"${MNEME_CODE_VAULT:-}\" ] && [ -d \"${MNEME_CODE_VAULT}\" ]; then CODE_ARG=\"--code-vault ${MNEME_CODE_VAULT}\"; fi; OUT=$(\"$MNEME\" explore sparks scan \"$VAULT\" --atlas \"$ATLAS\" --limit \"${MNEME_SPARK_LIMIT:-8}\" --max-per-key \"${MNEME_SPARK_MAX_PER_KEY:-2}\" $CODE_ARG --state-file \"$STATE\" --inbox-adoc \"$INBOX\" --record-seen); if printf '%s' \"$OUT\" | grep -q '\"newCount\": 0'; then printf '{\"status\":\"idle\",\"scan\":%s}\\n' \"$OUT\"; else printf '{\"status\":\"has_new\",\"scan\":%s}\\n' \"$OUT\"; fi"
       180
       false,
     condition_config
