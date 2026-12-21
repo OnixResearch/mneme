@@ -4,7 +4,7 @@
   inputs = {
     # Pinned Octet checked path: lint runner, Dylint library, and its toolchain.
     # Octet remains a development/CI tool; it is not linked into Mneme.
-    octet.url = "git+ssh://git@github.com/OnixResearch/octet?rev=1a8d55c0ecb300759f59e737ec48b632ee719030";
+    octet.url = "git+https://github.com/OnixResearch/octet?rev=1a8d55c0ecb300759f59e737ec48b632ee719030";
     # Public engine source is fetched during flake evaluation and content-pinned
     # by flake.lock. Cargo uses the same immutable Git revision.
     mnemeCore = {
@@ -47,7 +47,7 @@
       toolchainFor = pkgs: pkgs.rust-bin.fromRustupToolchainFile ./rust-toolchain.toml;
       ratsSrc = builtins.fetchTree {
         type = "git";
-        url = "ssh://git@github.com/brittonr/rats.git";
+        url = "https://github.com/brittonr/rats.git";
         rev = "d5f195c4311b7a0fcb18e837553a21672f8149a7";
         narHash = "sha256-iVDcVtlDGxbKgzgwEoKJmPLB+d2B7RH+KlGDYcI+CXc=";
       };

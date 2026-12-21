@@ -23,7 +23,7 @@ required-features = ["measure"]
 [dependencies]
 # The application's exact engine revision supplies the identifier contract that
 # the frozen fixture's record pins are validated against.
-mneme-core = { git = "ssh://git@github.com/OnixResearch/mneme-core.git", rev = "9f17d7e59ff954dab7390c4db7f655f5e6fb011d" }
+mneme-core = { git = "https://github.com/OnixResearch/mneme-core.git", rev = "9f17d7e59ff954dab7390c4db7f655f5e6fb011d" }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 sha2 = "0.10"

@@ -483,12 +483,12 @@
         "rev": "1a8d55c0ecb300759f59e737ec48b632ee719030",
         "revCount": 1378,
         "type": "git",
-        "url": "ssh://git@github.com/OnixResearch/octet"
+        "url": "https://github.com/OnixResearch/octet"
       },
       "original": {
         "rev": "1a8d55c0ecb300759f59e737ec48b632ee719030",
         "type": "git",
-        "url": "ssh://git@github.com/OnixResearch/octet"
+        "url": "https://github.com/OnixResearch/octet"
       }
     },
     "pre-commit-hooks": {

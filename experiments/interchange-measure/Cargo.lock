@@ -170,7 +170,7 @@ checksum = "cf8baf1c55e62ffcace7a9f06f4bd9cd3f0c4beb022d3b367256b91b87513d98"
 [[package]]
 name = "mneme-core"
 version = "0.1.0"
-source = "git+ssh://git@github.com/OnixResearch/mneme-core.git?rev=9f17d7e59ff954dab7390c4db7f655f5e6fb011d#9f17d7e59ff954dab7390c4db7f655f5e6fb011d"
+source = "git+https://github.com/OnixResearch/mneme-core.git?rev=9f17d7e59ff954dab7390c4db7f655f5e6fb011d#9f17d7e59ff954dab7390c4db7f655f5e6fb011d"
 dependencies = [
  "mneme-kernel",
  "num-bigint",
@@ -183,7 +183,7 @@ dependencies = [
 [[package]]
 name = "mneme-kernel"
 version = "0.1.0"
-source = "git+ssh://git@github.com/OnixResearch/mneme-core.git?rev=9f17d7e59ff954dab7390c4db7f655f5e6fb011d#9f17d7e59ff954dab7390c4db7f655f5e6fb011d"
+source = "git+https://github.com/OnixResearch/mneme-core.git?rev=9f17d7e59ff954dab7390c4db7f655f5e6fb011d#9f17d7e59ff954dab7390c4db7f655f5e6fb011d"
 
 [[package]]
 name = "num-bigint"

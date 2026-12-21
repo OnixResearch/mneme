@@ -7,7 +7,7 @@ pinned toolchain on Linux and macOS. Windows is not a supported platform.
 
 ```bash
 nix build .#desktop
-nix profile add 'git+ssh://git@github.com/OnixResearch/mneme?ref=main#default'
+nix profile add 'github:OnixResearch/mneme#default'
 ```
 
 The package installs `bin/mneme`, `bin/mneme-desktop` and
@@ -27,7 +27,7 @@ On an Apple Silicon or Intel Mac with Nix:
 ```bash
 nix build .#desktop
 open result/Applications/Mneme.app
-nix profile add 'git+ssh://git@github.com/OnixResearch/mneme?ref=main#default'
+nix profile add 'github:OnixResearch/mneme#default'
 ```
 
 The package adds `Applications/Mneme.app` beside the binaries. Its

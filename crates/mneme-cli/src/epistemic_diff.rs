@@ -905,8 +905,17 @@ fn validate_digest(value: &str, field: &str) -> Result<(), EpistemicDiffError> {
     Ok(())
 }
 
+fn usize_to_u64(value: usize) -> u64 {
+    const { assert!(usize::BITS <= u64::BITS) };
+    let mut bytes = [0u8; 8];
+    for (dst, src) in bytes.iter_mut().zip(value.to_le_bytes()) {
+        *dst = src;
+    }
+    u64::from_le_bytes(bytes)
+}
+
 fn push_framed(buf: &mut Vec<u8>, bytes: &[u8]) {
-    let len = u64::try_from(bytes.len()).unwrap_or(u64::MAX);
+    let len = usize_to_u64(bytes.len());
     buf.extend_from_slice(&len.to_be_bytes());
     buf.extend_from_slice(bytes);
 }
@@ -917,7 +926,7 @@ fn push_field(buf: &mut Vec<u8>, label: &str, value: &[u8]) {
 }
 
 fn push_str_slice(buf: &mut Vec<u8>, label: &str, values: &[String]) {
-    let count = u64::try_from(values.len()).unwrap_or(u64::MAX);
+    let count = usize_to_u64(values.len());
     push_field(buf, label, &count.to_be_bytes());
     for item in values {
         push_framed(buf, item.as_bytes());
@@ -1010,7 +1019,7 @@ fn compute_blast_radius_digest(radius: &CounterfactualBlastRadius) -> String {
         "impacted_decision_ids",
         &radius.impacted_decision_ids,
     );
-    let wn_count = u64::try_from(radius.why_not_witnesses.len()).unwrap_or(u64::MAX);
+    let wn_count = usize_to_u64(radius.why_not_witnesses.len());
     push_field(&mut buf, "why_not_witnesses", &wn_count.to_be_bytes());
     for w in &radius.why_not_witnesses {
         push_field(&mut buf, "predicate", w.predicate.as_bytes());
@@ -1018,7 +1027,7 @@ fn compute_blast_radius_digest(radius: &CounterfactualBlastRadius) -> String {
         push_str_slice(&mut buf, "missing_premises", &w.missing_premises);
         push_str_slice(&mut buf, "undefeated_defeaters", &w.undefeated_defeaters);
     }
-    let tl_count = u64::try_from(radius.timelapse.len()).unwrap_or(u64::MAX);
+    let tl_count = usize_to_u64(radius.timelapse.len());
     push_field(&mut buf, "timelapse", &tl_count.to_be_bytes());
     for point in &radius.timelapse {
         push_field(&mut buf, "sequence", &point.sequence.to_be_bytes());
@@ -1066,7 +1075,7 @@ fn compute_tile_replay_digest(receipt: &TileWorkspaceReplayReceiptV1) -> String 
         "dec_2026_framing_enforced",
         &[u8::from(receipt.dec_2026_framing_enforced)],
     );
-    let count = u64::try_from(receipt.resize_events.len()).unwrap_or(u64::MAX);
+    let count = usize_to_u64(receipt.resize_events.len());
     push_field(&mut buf, "resize_events", &count.to_be_bytes());
     for event in &receipt.resize_events {
         push_field(&mut buf, "step", &event.step.to_be_bytes());
@@ -1111,7 +1120,7 @@ fn compute_epistemic_diff_digest(receipt: &EpistemicDiffReceiptV1) -> String {
         "blast_radius_digest",
         receipt.blast_radius.blast_radius_digest.as_bytes(),
     );
-    let spark_count = u64::try_from(receipt.platonic_sparks.len()).unwrap_or(u64::MAX);
+    let spark_count = usize_to_u64(receipt.platonic_sparks.len());
     push_field(&mut buf, "platonic_sparks", &spark_count.to_be_bytes());
     for spark in &receipt.platonic_sparks {
         push_field(&mut buf, "spark_id", spark.spark_id.as_bytes());
