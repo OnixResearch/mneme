@@ -206,6 +206,7 @@ jobs:
             cargo-octet check --cache -p mneme-notes -p mneme-build-info -p mneme-app -p mneme-cli -p mneme-eval -p mneme-tablet -- --all-targets --ignore-rust-version
             cargo build --locked -p mneme-cli --bin mneme --bin mnemed
             target_dir="${CARGO_TARGET_DIR:-$PWD/target}"
+            "$target_dir/debug/mneme" check docs/architecture.mneme --strict --json
             MNEME_BIN="$target_dir/debug/mneme" MNEMED_BIN="$target_dir/debug/mnemed" python3 -m unittest discover -s sdks/python/tests -v
             MNEME_BIN="$target_dir/debug/mneme" MNEMED_BIN="$target_dir/debug/mnemed" node --test sdks/typescript/tests/sdk.test.mts
           '

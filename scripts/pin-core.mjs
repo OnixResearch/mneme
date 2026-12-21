@@ -28,6 +28,7 @@ const PIN_FILES = [
 const TRACEABILITY_MANIFEST_REL = '.cairn/traceability/pilot-manifest.json';
 const TRACEABILITY_RECEIPT_REL = '.cairn/traceability/pilot-receipt.json';
 const TRACEABILITY_SCRIPT_REL = 'scripts/verify-traceability-pilot.mjs';
+const ARCHITECTURE_CONTRACT_REL = 'docs/architecture.mneme';
 
 function run(label, command, args, cwd = root) {
   const result = spawnSync(command, args, {
@@ -124,6 +125,10 @@ async function main() {
   if (hadTraceabilityReceipt) {
     backups.set(TRACEABILITY_RECEIPT_REL, await readFile(path.join(root, TRACEABILITY_RECEIPT_REL), 'utf8'));
   }
+  const hasArchContract = await exists(ARCHITECTURE_CONTRACT_REL);
+  if (hasArchContract) {
+    backups.set(ARCHITECTURE_CONTRACT_REL, await readFile(path.join(root, ARCHITECTURE_CONTRACT_REL), 'utf8'));
+  }
 
   try {
     // 1. Update Cargo.toml
@@ -165,6 +170,19 @@ async function main() {
         [TRACEABILITY_SCRIPT_REL, 'generate', '--format', 'human'],
       ).trim();
       console.log(`  [traceability] ${receiptOut}`);
+    }
+
+    // 7. Keep declarative architecture contract engine_pin in lockstep.
+    if (hasArchContract) {
+      const archText = backups.get(ARCHITECTURE_CONTRACT_REL);
+      const nextArch = archText.replace(
+        /^(propose\s+c_engine_pin:\s+mneme-core\s+engine_pin\s+)[0-9a-f]{40}(\b.*)$/m,
+        `$1${targetRev}$2`,
+      );
+      if (nextArch !== archText) {
+        await writeFile(path.join(root, ARCHITECTURE_CONTRACT_REL), nextArch, 'utf8');
+        console.log(`  [architecture] Updated ${ARCHITECTURE_CONTRACT_REL} engine_pin`);
+      }
     }
   } catch (error) {
     console.error(`Pinning failed; restoring backed-up pin files to prior state: ${error.message}`);

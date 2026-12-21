@@ -1,0 +1,22 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+# Non-blocking incremental dogfood vault refresh after commits.
+# Only runs when `.runtime/dogfood-vault/ledger.sqlite3` and a local `mneme`
+# binary already exist, keeping `git commit` instant (<5ms overhead).
+vault_dir="${MNEME_DOGFOOD_VAULT:-.runtime/dogfood-vault}"
+if [ ! -f "$vault_dir/ledger.sqlite3" ]; then
+  exit 0
+fi
+
+mneme_bin="${MNEME_BIN:-${CARGO_TARGET_DIR:-$PWD/target}/debug/mneme}"
+if [ ! -x "$mneme_bin" ] && [ -x "target/debug/mneme" ]; then
+  mneme_bin="target/debug/mneme"
+fi
+if [ ! -x "$mneme_bin" ]; then
+  exit 0
+fi
+
+mkdir -p .runtime
+nohup "$mneme_bin" code index "$vault_dir" . --scope project:mneme --repo OnixResearch/mneme \
+  >.runtime/dogfood-post-commit.log 2>&1 </dev/null &

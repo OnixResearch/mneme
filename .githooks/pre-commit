@@ -12,6 +12,7 @@ set -euo pipefail
 staged_rs=()
 forbidden_manifests=()
 touches_openspec=0
+touches_arch=0
 
 while IFS= read -r -d '' file; do
   base="${file##*/}"
@@ -22,6 +23,9 @@ while IFS= read -r -d '' file; do
   esac
   if [[ "$file" == openspec/* ]]; then
     touches_openspec=1
+  fi
+  if [[ "$file" == "docs/architecture.mneme" ]]; then
+    touches_arch=1
   fi
   if [[ "$file" == *.rs && "$file" != vendor/* && -f "$file" ]]; then
     staged_rs+=("$file")
@@ -48,15 +52,33 @@ if [ "$touches_openspec" -eq 1 ] && [ -f scripts/openspec.mjs ] && command -v no
   node scripts/openspec.mjs validate --all --strict --no-interactive
 fi
 
-if command -v cargo-octet >/dev/null 2>&1; then
-  guard_args=(guard --changed-only --fail-on-errors)
-  daemon_socket="${MNEME_OCTET_DAEMON_SOCKET:-.runtime/octet-daemon.sock}"
-  if [ -S "$daemon_socket" ]; then
-    guard_args+=(--daemon-socket "$daemon_socket")
+if [ "$touches_arch" -eq 1 ] && [ -f docs/architecture.mneme ]; then
+  mneme_bin="${MNEME_BIN:-${CARGO_TARGET_DIR:-$PWD/target}/debug/mneme}"
+  if [ ! -x "$mneme_bin" ] && [ -x "target/debug/mneme" ]; then
+    mneme_bin="target/debug/mneme"
   fi
+  if [ -x "$mneme_bin" ]; then
+    "$mneme_bin" check docs/architecture.mneme --strict --json >/dev/null
+  fi
+fi
 
-  cargo-octet "${guard_args[@]}"
-  if git rev-parse --verify HEAD >/dev/null 2>&1; then
-    cargo-octet seams --changed-only --diff-base HEAD .
+octet_bin="${OCTET_BIN:-}"
+if [ -z "$octet_bin" ] && command -v cargo-octet >/dev/null 2>&1; then
+  octet_bin="$(command -v cargo-octet)"
+fi
+if [ -n "$octet_bin" ] && [ -x "$octet_bin" ]; then
+  if "$octet_bin" guard --help >/dev/null 2>&1; then
+    guard_args=(guard --changed-only --fail-on-errors)
+    daemon_socket="${MNEME_OCTET_DAEMON_SOCKET:-.runtime/octet-daemon.sock}"
+    if [ -S "$daemon_socket" ]; then
+      guard_args+=(--daemon-socket "$daemon_socket")
+    fi
+
+    "$octet_bin" "${guard_args[@]}"
+    if git rev-parse --verify HEAD >/dev/null 2>&1 && "$octet_bin" seams --help >/dev/null 2>&1; then
+      "$octet_bin" seams --changed-only --diff-base HEAD .
+    fi
+  else
+    echo "pre-commit: skipping cargo-octet guard ($octet_bin predates guard; enter 'nix develop' or set OCTET_BIN)" >&2
   fi
 fi

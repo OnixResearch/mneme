@@ -7,8 +7,8 @@ rust_packages := "-p mneme-notes -p mneme-build-info -p mneme-app -p mneme-deskt
 default:
     @just --list
 
-# Planning checks plus Rust formatting and lint checks.
-check: planning rust-lint
+# Planning checks, Rust formatting/lint, and declarative architecture contract check.
+check: planning rust-lint check-arch
 
 planning:
     node scripts/check-planning.mjs
@@ -62,10 +62,11 @@ daemon socket=".runtime/octet-daemon.sock":
     mkdir -p "$(dirname "{{socket}}")"
     exec cargo-octet daemon --socket "{{socket}}" --repo .
 
-# Install the tracked `.githooks/` hooks (including the `<300ms` staged-only multi-gate pre-commit hook).
+# Install the tracked `.githooks/` hooks (`<300ms` pre-commit + async dogfood post-commit).
 install-hooks:
     git config core.hooksPath .githooks
     test -x .githooks/pre-commit
+    test -x .githooks/post-commit
     @echo "Installed git hooks from .githooks (core.hooksPath=.githooks)."
 
 # Find duplicated Rust code seams in files changed relative to `base` (default: HEAD).
