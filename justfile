@@ -156,6 +156,18 @@ check-arch:
 dogfood-sync:
     node scripts/dogfood.mjs
 
+# Run Mneme's self-telemetry benchmark probe and ingest the mneme.lab-run.v1 receipt into `.runtime/dogfood-vault`.
+self-observe:
+    node scripts/self-bench.mjs --ingest
+
+# Deterministically propose the next highest-ROI bounded self-improvement target.
+self-propose:
+    node scripts/propose-self-improve.mjs
+
+# Validate the typed Lattice self-improvement DAG (`workflows/mneme-self-improve.ncl`).
+self-improve-validate:
+    tmp=$(mktemp -d) && trap 'rm -rf "$tmp"' EXIT && lattice import --data-dir "$tmp/data" workflows/mneme-self-improve.ncl && lattice workflow show --data-dir "$tmp/data" mneme-self-improve && lattice authority inspect --data-dir "$tmp/data" mneme-self-improve
+
 # Validate the typed Lattice campaign DAG and bounded policy (Issues #3 & #4).
 campaign-validate:
     tmp=$(mktemp -d) && trap 'rm -rf "$tmp"' EXIT && lattice import --data-dir "$tmp/data" workflows/mneme-campaign.ncl && lattice workflow show --data-dir "$tmp/data" mneme-campaign && lattice authority inspect --data-dir "$tmp/data" mneme-campaign

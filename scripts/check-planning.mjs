@@ -24,6 +24,7 @@ const steps = [
       'scripts/test-core-dependency.mjs',
       'scripts/test-candidate-gates.mjs',
       'scripts/test-campaign-workflow.mjs',
+      'scripts/test-self-improve.mjs',
       'scripts/test-traceability-pilot.mjs',
     ],
   ],
