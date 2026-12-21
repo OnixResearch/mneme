@@ -25,7 +25,6 @@ async function fixture(t, files, ceilings = {}) {
     await mkdir(path.dirname(path.join(root, file)), { recursive: true });
     await writeFile(path.join(root, file), text);
   };
-  await write('package.json', JSON.stringify({ private: true, devDependencies: { tool: '1.0.0' } }));
   await write(CEILINGS_PATH, ceilingFile(ceilings));
   for (const [file, text] of Object.entries(files)) await write(file, text);
   const run = (...args) => {
@@ -138,7 +137,7 @@ test('comments and string literals are not suppressions; multi-line, expect and 
   );
 });
 
-test('JavaScript and TypeScript outside planning tooling or thin SDKs, or a runtime package, fail', async (t) => {
+test('JavaScript and TypeScript outside planning tooling or thin SDKs, or any npm manifest, fail', async (t) => {
   const f = await fixture(t, {
     'scripts/tool.mjs': 'export {};\n',
     'experiments/x/run.mjs': 'export {};\n',
@@ -148,10 +147,11 @@ test('JavaScript and TypeScript outside planning tooling or thin SDKs, or a runt
   await f.write('crates/a/web/app.ts', 'export const app = 1;\n');
   fails(f.run(), /crates\/a\/web\/app\.ts: the product is Rust/);
   await rm(path.join(f.root, 'crates/a/web/app.ts'));
-  await f.write('package.json', JSON.stringify({ private: true, dependencies: { express: '5' } }));
-  fails(f.run(), /package\.json: "dependencies" declares a Node runtime/);
-  await f.write('package.json', JSON.stringify({ devDependencies: {} }));
-  fails(f.run(), /package\.json: must stay "private": true/);
+  await f.write('package.json', JSON.stringify({ private: true, devDependencies: { tool: '1.0.0' } }));
+  fails(f.run(), /package\.json: npm\/JavaScript package manifests and lockfiles are forbidden/);
+  await rm(path.join(f.root, 'package.json'));
+  await f.write('package-lock.json', '{}\n');
+  fails(f.run(), /package-lock\.json: npm\/JavaScript package manifests and lockfiles are forbidden/);
 });
 
 test('credential material fails the scan without being echoed', async (t) => {

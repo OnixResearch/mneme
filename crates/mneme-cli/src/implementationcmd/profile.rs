@@ -13,8 +13,8 @@ const PROFILE_SOURCE_PATHS: &[&str] = &[
     "docs/rats-integration.md",
     "flake.lock",
     "flake.nix",
-    "package.json",
     "rust-toolchain.toml",
+    "scripts/check-planning.mjs",
     "scripts/loop-state.mjs",
     "scripts/test-candidate-gates.mjs",
     "scripts/verify-core-dependency.mjs",
@@ -23,7 +23,7 @@ const PROFILE_SOURCE_PATHS: &[&str] = &[
 ];
 
 const ADMITTED_GATES: &[(&str, &[&str])] = &[
-    ("specifications", &["npm", "run", "check"]),
+    ("specifications", &["node", "scripts/check-planning.mjs"]),
     (
         "format",
         &[
@@ -31,6 +31,10 @@ const ADMITTED_GATES: &[(&str, &[&str])] = &[
             "fmt",
             "-p",
             "mneme-notes",
+            "-p",
+            "mneme-build-info",
+            "-p",
+            "mneme-app",
             "-p",
             "mneme-desktop",
             "-p",
@@ -499,8 +503,10 @@ fn parse_workspace_packages(source_text: &str) -> Result<Vec<String>, String> {
 }
 
 /// The workspace members the format gate names, in the controller's order.
-const REVIEWED_FORMAT_PACKAGES: [&str; 5] = [
+const REVIEWED_FORMAT_PACKAGES: [&str; 7] = [
     "mneme-notes",
+    "mneme-build-info",
+    "mneme-app",
     "mneme-desktop",
     "mneme-eval",
     "mneme-cli",

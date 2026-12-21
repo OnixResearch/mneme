@@ -7,15 +7,11 @@ rust_packages := "-p mneme-notes -p mneme-build-info -p mneme-app -p mneme-deskt
 default:
     @just --list
 
-# Install only the pinned OpenSpec development tooling.
-setup:
-    npm ci --ignore-scripts --no-audit --no-fund
-
 # Planning checks plus Rust formatting and lint checks.
 check: planning rust-lint
 
 planning:
-    npm run check
+    node scripts/check-planning.mjs
 
 rust-lint:
     cargo fmt {{rust_packages}} -- --check
@@ -100,10 +96,10 @@ acceptance-changed base="HEAD" jobs="8" *args:
     cargo run --locked -q -p mneme-cli -- eval run --fixtures fixtures/evaluation --required acceptance/required-capabilities.json --report target/acceptance/report.json --changed --diff-base {{base}} --jobs {{jobs}} {{args}}
 
 specs:
-    npm run spec:list
+    node scripts/openspec.mjs list --json
 
 status:
-    npm run spec:status
+    node scripts/openspec.mjs status --all
 
 fmt-nix:
     nixfmt flake.nix

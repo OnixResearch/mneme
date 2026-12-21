@@ -2585,7 +2585,7 @@ mod tests {
 
     fn create_candidate_fixture(root: &std::path::Path, check_script: &str) {
         copy_profile_sources(root);
-        write_fixture_package(root, check_script);
+        write_fixture_planning_script(root, check_script);
         write_fixture_specs(root);
         write_fixture_plan(root);
         commit_candidate_fixture(root);
@@ -2599,8 +2599,8 @@ mod tests {
             "docs/rats-integration.md",
             "flake.lock",
             "flake.nix",
-            "package.json",
             "rust-toolchain.toml",
+            "scripts/check-planning.mjs",
             "scripts/loop-state.mjs",
             "scripts/test-candidate-gates.mjs",
             "scripts/verify-core-dependency.mjs",
@@ -2612,18 +2612,8 @@ mod tests {
         }
     }
 
-    fn write_fixture_package(root: &std::path::Path, check_script: &str) {
-        let package = serde_json::json!({
-            "name": "mneme-verification-fixture",
-            "version": "1.0.0",
-            "private": true,
-            "scripts": { "check": check_script },
-        });
-        write_fixture_file(
-            root,
-            "package.json",
-            &serde_json::to_vec(&package).expect("package JSON"),
-        );
+    fn write_fixture_planning_script(root: &std::path::Path, check_script: &str) {
+        write_fixture_file(root, "scripts/check-planning.mjs", check_script.as_bytes());
         write_fixture_file(root, "drift-target.txt", b"unchanged\n");
     }
 
@@ -2976,7 +2966,7 @@ mod tests {
 
     #[test]
     fn candidate_work_refuses_blocked_or_invalid_projection() {
-        let fixture = CandidateFixture::new("/bin/sh -c 'printf fixture-check'");
+        let fixture = CandidateFixture::new("process.stdout.write('fixture-check');\n");
         assert_eq!(fixture.projection["status"], "projected");
         let blocked = fixture.projection["slices"]
             .as_array()
@@ -3027,7 +3017,7 @@ mod tests {
     #[cfg(unix)]
     #[test]
     fn verifier_executes_and_rechecks_real_logs_and_acceptance_boundary() {
-        let fixture = CandidateFixture::new("/bin/sh -c 'printf fixture-check'");
+        let fixture = CandidateFixture::new("process.stdout.write('fixture-check');\n");
         let run_id = "1700000000000-1";
         let observation = observation_with_real_gate(&fixture, run_id);
         assert_eq!(observation.status, "infrastructure-failure");
@@ -3072,7 +3062,9 @@ mod tests {
     #[cfg(unix)]
     #[test]
     fn verifier_stops_after_candidate_source_drift_and_check_rejects_it() {
-        let fixture = CandidateFixture::new("/bin/sh -c 'printf changed > drift-target.txt'");
+        let fixture = CandidateFixture::new(
+            "import { writeFileSync } from 'node:fs';\nwriteFileSync('drift-target.txt', 'changed');\n",
+        );
         let output = super::execute(fixture.inputs(), None).expect("execute candidate profile");
         assert!(!output.passed);
         assert_eq!(output.summary["status"], "source-drift");

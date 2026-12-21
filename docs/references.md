@@ -9,8 +9,8 @@ chosen dependencies and verify their actual contracts.
 
 - [OpenSpec repository](https://github.com/Fission-AI/OpenSpec) and
   [CLI documentation](https://openspec.dev/docs/cli): change proposals, delta
-  requirements, scenarios, design and tasks. This scaffold pins the npm CLI to
-  `@fission-ai/openspec` **1.17.0** and uses the `spec-driven` schema.
+  requirements, scenarios, design and tasks (`spec-driven` schema), validated
+  locally with zero npm dependencies by `scripts/openspec.mjs`.
 - [OnixResearch contribution defaults](https://github.com/OnixResearch/.github/blob/main/CONTRIBUTING.md):
   follow each repository's selected workflow and bind verification claims to the
   actual source and tooling. Mneme uses OpenSpec because it was requested for this

@@ -39,7 +39,6 @@
     "Cargo.lock",
     "crates/mneme-android/Cargo.lock",
     "flake.lock",
-    "package-lock.json",
     "octet-baseline.json",
     "*.generated.toml",
     "*.generated.json",
@@ -47,7 +46,6 @@
   shared_append = [
     "Cargo.toml",
     "flake.nix",
-    "package.json",
     "README.md",
     "docs/benchmarks.md",
     "docs/plan.json",

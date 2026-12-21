@@ -15,7 +15,6 @@ Use a Nix installation with `nix-command` and `flakes` enabled:
 
 ```sh
 nix develop
-just setup
 just check
 just rust-test
 ```
@@ -27,10 +26,10 @@ command is:
 nix --extra-experimental-features 'nix-command flakes' develop
 ```
 
-The shell does not install tools globally or run npm automatically. `just setup`
-installs the pinned OpenSpec development dependencies with lifecycle scripts
-disabled. `just check` validates the specifications, links, plan lifecycle, and
-loop-control tooling and runs Rust formatting and Clippy. `just rust-test` runs
+The shell does not install tools globally or require npm (`package.json` and
+`node_modules` are forbidden; planning checks run directly on Node 22+ stdlib).
+`just check` validates the specifications, links, plan lifecycle, repository
+policy, and loop-control tooling and runs Rust formatting and Clippy. `just rust-test` runs
 the locked workspace tests and doctests. `just acceptance` is the strict
 behavioral gate: it runs every registered suite against
 `acceptance/required-capabilities.json` and fails on a failed case, a missing
@@ -114,7 +113,7 @@ source Nix builds.
 | Rust overlay | Exact revision in flake.nix and content hash in flake.lock |
 | Rust compiler and Cargo | Rust 1.99.1 in rust-toolchain.toml |
 | rustfmt, Clippy, rust-analyzer, Rust sources | Components from the same Rust toolchain |
-| OpenSpec | Version 1.17.0 and npm integrity records in package-lock.json |
+| OpenSpec validation | Zero-dependency stdlib validator in `scripts/openspec.mjs` (no npm) |
 | Project dependencies | `Cargo.lock`; all engine crates select one Git commit, and Nix vendors that same source |
 | Charon and Aeneas | selected engine's flake input `aeneas` at revision `505b6ca35217e7be5c96c3e2f8045edfbdf47291` |
 | Lean and the Aeneas Lean library | selected engine's Lean 4.35.0 and `proofs/kernel/lake-manifest.json` |
@@ -138,7 +137,6 @@ target is limited by the selected Nixpkgs support window.
 ## Current commands
 
 ```sh
-just setup                      # npm ci for planning tools
 just check                      # planning checks, Rust format and Clippy
 just rust-test                  # locked workspace tests and doctests
 just acceptance                 # strict behavioral/acceptance gate
@@ -278,7 +276,7 @@ outputs in ignored directories; never ignore source files to hide failures.
 Change the exact input revision in flake.nix, update the lock with `nix flake
 lock`, and verify the result. Change rust-toolchain.toml only to a version
 available in the pinned overlay. Keep shell, application package, and check
-toolchains aligned. Review Cargo and npm lockfile changes, including licenses and
+toolchains aligned. Review Cargo and Nix lockfile changes, including licenses and
 native build requirements, with the corresponding feature change. A Rats or
 extractor revision change also needs the corresponding source pin in
 [the Rats integration note](docs/rats-integration.md) or

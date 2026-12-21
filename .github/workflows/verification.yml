@@ -32,8 +32,6 @@ jobs:
     name: Specifications
     runs-on: ubuntu-24.04
     timeout-minutes: 15
-    env:
-      OPENSPEC_TELEMETRY: "0"
     steps:
       - name: Check out the repository
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -43,12 +41,9 @@ jobs:
         uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
         with:
           node-version: "22.12.0"
-          cache: npm
-      - name: Install the locked planning tooling
-        run: npm ci --ignore-scripts --no-audit --no-fund
       # Exact argv of the completion controller's `specifications` gate.
       - name: Run the specifications gate
-        run: npm run check
+        run: node scripts/check-planning.mjs
 
   pr_fast_checks:
     name: PR fast checks
@@ -233,7 +228,6 @@ jobs:
         uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
         with:
           node-version: "22.12.0"
-          cache: npm
       - name: Install Nix
         uses: cachix/install-nix-action@bb0495a1086c46893eee56f32fd192dfe4a15bb9 # v32.0.0, installs Nix 2.36.0
       - name: Fetch public OnixResearch sources over HTTPS
@@ -244,8 +238,6 @@ jobs:
           git config --file "$config" --add url."https://github.com/OnixResearch/".insteadOf "git+ssh://git@github.com/OnixResearch/"
           git config --file "$config" --add url."https://github.com/OnixResearch/".insteadOf "git@github.com:OnixResearch/"
           echo "GIT_CONFIG_GLOBAL=$config" >>"$GITHUB_ENV"
-      - name: Install the locked planning tooling
-        run: npm ci --ignore-scripts --no-audit --no-fund
       # The local gates compile the desktop crate through the gitignored
       # vendor/rats path dependency, so materialize the exact pinned revision.
       - name: Check out the pinned Rats source

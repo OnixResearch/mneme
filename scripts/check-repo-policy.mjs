@@ -12,7 +12,7 @@
 //    in scripts/loc-ceilings.json may never grow past their ceiling.
 // 3. The product is Rust: JavaScript and TypeScript are planning tooling under
 //    scripts/ and experiments/, or thin zero-dependency client SDK bindings
-//    under sdks/typescript/, and package.json declares no runtime package.
+//    under sdks/typescript/, with zero npm manifests or lockfiles in the repo.
 // 4. Tracked text holds no credentials.
 import { readdir, readFile, writeFile } from 'node:fs/promises';
 import path from 'node:path';
@@ -44,7 +44,15 @@ const SCRIPT_EXTENSIONS = new Set(['.js', '.mjs', '.cjs', '.ts', '.mts', '.cts',
 const TOOLING_ROOTS = ['scripts/', 'experiments/'];
 const THIN_SDK_ROOTS = ['sdks/typescript/'];
 const ALLOWED_SCRIPT_ROOTS = [...TOOLING_ROOTS, ...THIN_SDK_ROOTS];
-const RUNTIME_PACKAGE_FIELDS = ['dependencies', 'optionalDependencies', 'peerDependencies', 'bundleDependencies', 'bundledDependencies', 'bin', 'main', 'exports'];
+const FORBIDDEN_JS_PACKAGE_FILES = new Set([
+  'package.json',
+  'package-lock.json',
+  'npm-shrinkwrap.json',
+  'yarn.lock',
+  'pnpm-lock.yaml',
+  'bun.lock',
+  'bun.lockb',
+]);
 const CREDENTIAL_PATTERNS = [
   ['private key block', /-----BEGIN (?:[A-Z0-9]+ )*PRIVATE KEY-----/],
   ['GitHub token', /\b(?:gh[pousr]_[A-Za-z0-9]{36}|github_pat_[A-Za-z0-9_]{22,})\b/],
@@ -411,16 +419,14 @@ export function loweredLocCeilings(locCounts, locCeilings) {
   return lowered;
 }
 
-export async function languageBoundaryErrors(root, files) {
+export async function languageBoundaryErrors(_root, files) {
   const errors = files
     .filter((file) => SCRIPT_EXTENSIONS.has(path.extname(file)) && !ALLOWED_SCRIPT_ROOTS.some((prefix) => file.startsWith(prefix)))
     .map((file) => `${file}: the product is Rust; JavaScript and TypeScript are allowed only in planning tooling (${TOOLING_ROOTS.join(', ')}) or thin client SDKs (${THIN_SDK_ROOTS.join(', ')})`);
-  const manifest = JSON.parse(await readFile(path.join(root, 'package.json'), 'utf8'));
-  if (manifest.private !== true) errors.push('package.json: must stay "private": true (tooling, never a published package)');
-  for (const field of RUNTIME_PACKAGE_FIELDS) {
-    const value = manifest[field];
-    const isEmpty = value === undefined || (typeof value === 'object' && value !== null && Object.keys(value).length === 0);
-    if (!isEmpty) errors.push(`package.json: "${field}" declares a Node runtime; only devDependencies for planning tooling are allowed`);
+  for (const file of files) {
+    if (FORBIDDEN_JS_PACKAGE_FILES.has(path.basename(file))) {
+      errors.push(`${file}: npm/JavaScript package manifests and lockfiles are forbidden; planning tooling and thin SDKs use Node 22+ stdlib with zero npm dependencies`);
+    }
   }
   return errors;
 }

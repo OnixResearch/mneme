@@ -18,7 +18,7 @@ external acceptance authority on their own.
 | `#2` | [scripts/verify-profile.mjs](../scripts/verify-profile.mjs) | Independent `rust`, `nix`, `rats`, and `all` verification profiles emitting `mneme.verification-profile.v1` receipts |
 | `#3` | [workflows/mneme-campaign.ncl](../workflows/mneme-campaign.ncl) | Typed Lattice Nickel DAG connecting readiness, attempt dispatch, parallel profiles, merge, and verdict routing |
 | `#4` | [workflows/campaign-policy.ncl](../workflows/campaign-policy.ncl) | Contract-checked bounded campaign policy (`mneme.campaign-policy.v1`) imported by the DAG |
-| Tests | [scripts/test-campaign-workflow.mjs](../scripts/test-campaign-workflow.mjs) | Automated `node:test` coverage wired into `npm run check:tooling` |
+| Tests | [scripts/test-campaign-workflow.mjs](../scripts/test-campaign-workflow.mjs) | Automated `node:test` coverage wired into `node scripts/check-planning.mjs` |
 
 ## 1. Versioned OpenSpec & Cairn Slices (`#1`)
 

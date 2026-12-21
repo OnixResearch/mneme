@@ -30,7 +30,7 @@ const workspacePackages = [
 const formatScope = workspacePackages.flatMap((name) => ['-p', name]);
 
 const gates = [
-  ['specifications', ['npm', 'run', 'check']],
+  ['specifications', ['node', 'scripts/check-planning.mjs']],
   ['format', ['cargo', 'fmt', ...formatScope, '--', '--check']],
   ['clippy', ['cargo', 'clippy', '--locked', '--workspace', '--all-targets', '--all-features', '--', '-D', 'warnings']],
   ['tests', ['cargo', 'test', '--locked', '--workspace', '--all-targets', '--all-features']],

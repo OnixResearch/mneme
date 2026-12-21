@@ -8,7 +8,7 @@ controller; it does not define a second gate set.
 
 | Event | Job | Gate |
 | --- | --- | --- |
-| Pull request or push to `main`, or manual dispatch | Specifications | `npm run check`, the controller's `specifications` argv |
+| Pull request or push to `main`, or manual dispatch | Specifications | `node scripts/check-planning.mjs`, the controller's `specifications` argv |
 | Same events, no deploy key needed | PR fast checks | `node scripts/verify-core-dependency.mjs verify`, Node tooling tests, and Rats-free Nix format, loop-control, and `mneme-notes` Rust tests |
 | Same events, with `MNEME_RATS_DEPLOY_KEY` available | Headless Rust fast lane | Scoped Rust format, Clippy, tests, and strict Octet checks |
 | Push or manual dispatch on `main`, with `MNEME_RATS_DEPLOY_KEY` set and Specifications passing | Ten completion gates | `nix develop --command node scripts/loop-state.mjs verify` |

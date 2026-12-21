@@ -9,7 +9,7 @@ Mneme ships thin, typed, zero-runtime-dependency client SDKs for Python and Type
 - **Zero external runtime dependencies**:
   - Python SDK ([sdks/python/mneme_sdk/](../sdks/python/mneme_sdk/__init__.py)) uses Python 3.11+ standard library only.
   - TypeScript SDK ([sdks/typescript/src/index.mts](../sdks/typescript/src/index.mts)) uses strict erasable ESM TypeScript runnable natively on Node 22+ with zero npm runtime dependencies.
-- **Repository policy**: [scripts/check-repo-policy.mjs](../scripts/check-repo-policy.mjs) permits thin zero-dependency client bindings strictly under `sdks/typescript/` while keeping `crates/` Rust-only and root [package.json](../package.json) `"private": true` with zero runtime dependencies.
+- **Repository policy**: [scripts/check-repo-policy.mjs](../scripts/check-repo-policy.mjs) permits thin zero-dependency client bindings strictly under `sdks/typescript/` while keeping `crates/` Rust-only and forbidding npm manifests (`package.json`, `package-lock.json`) repository-wide.
 
 ## Supported Operations
 

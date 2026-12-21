@@ -623,7 +623,7 @@
               nativeBuildInputs = commonArgs.nativeBuildInputs ++ [
                 pkgs.cargo-nextest
                 # Candidate-verification tests commit throwaway fixture repositories
-                # and run the profile's real first gate, `npm run check`.
+                # and run the profile's real first gate, `node scripts/check-planning.mjs`.
                 pkgs.git
                 pkgs.nodejs_22
                 # The offline ingest and PDF tests invoke these real tools.

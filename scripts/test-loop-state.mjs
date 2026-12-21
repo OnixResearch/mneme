@@ -73,7 +73,7 @@ async function fixture(t, { implemented = true } = {}) {
     await put('flake.lock', '{"version":7,"root":"root","nodes":{"root":{}}}\n');
     await put('justfile', 'acceptance:\n    @echo fixture\n');
   }
-  await put('package.json', '{"name":"loop-fixture","private":true}\n');
+  await put('scripts/check-planning.mjs', 'process.exit(0);\n');
   // Test doubles replace external executables through PATH, not a production
   // controller bypass. Their logs prove command order, failures and mutation
   // handling; they make no claim that Mneme itself has been implemented.
@@ -87,7 +87,7 @@ console.log('Synthetic gate: ' + command);
 if (command === process.env.MNEME_TEST_MUTATE) fs.writeFileSync(path.join(process.cwd(), 'source-added-during-verification.rs'), '// new source\\n');
 if (command === process.env.MNEME_TEST_FAIL) process.exit(Number(process.env.MNEME_TEST_EXIT || 101));
 `;
-  for (const name of ['npm', 'cargo', 'just', 'nix', 'node']) {
+  for (const name of ['cargo', 'just', 'nix', 'node']) {
     await writeFile(path.join(bin, name), fakeTool, { mode: 0o755 });
   }
   const env = { ...process.env, PATH: `${bin}${path.delimiter}${process.env.PATH}`, MNEME_TEST_LOG: calls };

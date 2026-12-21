@@ -104,7 +104,7 @@ that established this infrastructure; treat them as established to verify and
 extend, not as work to recreate. A further change starts from docs/plan.json and
 docs/implementation-progress.md.
 
-1. Enter `nix develop`, run `just setup` and `just check`, and record the baseline.
+1. Enter `nix develop`, run `just check`, and record the baseline.
    Set docs/plan.json state to `active` before completing product tasks. Set the
    selected change statuses to `in_progress`.
 2. Create a real Cargo workspace with sensible crate boundaries for the domain

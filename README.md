@@ -573,7 +573,6 @@ that keeps them.
 
 ```bash
 nix develop
-just setup
 just check
 just rust-test
 just acceptance-dev
@@ -765,13 +764,14 @@ budget ending does not imply completion.
 
 ## Work with the specifications
 
-Inside the Nix shell, use `just setup`, `npm run spec:list`, `npm run check`, and
-`npm run spec:status`. OpenSpec remains pinned to **1.17.0** in the npm lockfile.
+Inside the Nix shell, use `just specs`, `just planning` (`node scripts/check-planning.mjs`),
+and `just status`. All specification validation runs directly on Node 22+ stdlib
+in `scripts/openspec.mjs` with zero npm dependencies.
 
-`npm run check` runs OpenSpec strict validation plus local link, capability, task,
-and dependency checks. It validates the design artifacts, not a running system.
-The wrapper uses the pinned local CLI with usage telemetry disabled. No global
-OpenSpec installation or generated assistant skill is required.
+`node scripts/check-planning.mjs` runs OpenSpec strict validation plus local link,
+capability, task, repository-policy, and tooling checks. It validates the design
+artifacts, not a running system. No global OpenSpec installation, npm lockfile,
+or generated assistant skill is required.
 
 ## The decision kernel
 
