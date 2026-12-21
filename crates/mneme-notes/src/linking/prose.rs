@@ -778,8 +778,9 @@ impl<'a> CodeSpans<'a> {
     /// destination and title of the inline link or image it closes, or
     /// `after` when it closes none.
     fn close_bracket(self: Box<Self>, after: usize) -> (Box<CodeSpans<'a>>, usize) {
+        debug_assert!(after > 0, "a `]` ends right before `after`");
         debug_assert!(
-            after > 0 && self.known().get(after.saturating_sub(1)) == Some(&b']'),
+            self.known().get(after.saturating_sub(1)) == Some(&b']'),
             "a `]` ends right before `after`"
         );
         let mut spans = self;

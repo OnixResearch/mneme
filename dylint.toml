@@ -18,34 +18,19 @@
 core_source_scopes = ["crates/mneme-notes/src/"]
 disabled_lints = [
   "function_length",
-  "acronym_style",
   "numeric_units",
-  "unbounded_loop",
   "compound_condition",
-  "verified_purity",
   "ambient_env",
   "ambient_random",
-  "global_state_in_core",
-  "impure_call_in_core",
-  "interior_mutability_in_core",
-  "logging_in_core",
   "missing_const_fn",
   "mutating_input_in_pure",
-  "nondeterministic_output",
-  "pure_attr_contract",
-  "resource_return_from_core",
-  "spawn_in_core",
-  "zero_alloc_attr_contract",
   "unjustified_allow",
   "nested_conditionals",
   "assertion_density",
-  "multi_lock_ordering",
   "ignored_join_handle",
   "unbounded_collection_growth",
   "sentinel_fallback",
   "too_many_parameters",
-  "fat_trait",
-  "concrete_construction_in_core",
   "type_accumulation",
   "bool_naming",
   "ignored_result",
@@ -55,25 +40,16 @@ disabled_lints = [
   "foreign_enum_catch_all",
   "fragile_exhaustive_enum_match",
   "platform_dependent_cast",
-  "borrowed_argument_types",
-  "deref_polymorphism",
-  "clone_then_borrow",
   "allocation_in_loop",
-  "float_for_currency",
   "ambiguous_params",
-  "primitive_domain_alias",
-  "raw_domain_value",
-  "newtype_invariant_bypass",
   "raw_arithmetic_overflow",
   "no_unwrap",
-  "no_panic",
-  "public_unsafe_api",
-  "defaulting_trait_method",
-  "no_todo",
-  "unjustified_no_todo_allow",
   "no_recursion",
   # Structural style families deferred until the core is decomposed; these are
   # the same high-noise families other consumers defer during rollout.
+  # `excessive_file_length` stays disabled here because `dylint-all.toml` raises
+  # `excessive_file_length_max = 5000` while `scripts/check-repo-policy.mjs`
+  # enforces the 1,500-LoC ratchet with grandfathered ceilings.
   "explicit_defaults",
   "non_trait_imports",
   "path_segment_repetition",
@@ -81,20 +57,48 @@ disabled_lints = [
   "module_file_count",
 ]
 
-# Gate semantics: the 60 lints disabled above plus the 17 remaining active lints
-# (15 configured below plus `renamed_imports` and `underscore_in_module_filename`
-# at their defaults) account for all 77 the pinned runner registers. The eight
-# deny-level lints fail the check on a finding. The warn-level lints are visible
-# here, but only `octet-all` fails on them.
+# Gate semantics: the 33 lints disabled above plus the 44 remaining active lints
+# (42 configured below plus `renamed_imports` and `underscore_in_module_filename`
+# at their defaults) account for all 77 the pinned runner registers. The 35
+# deny-level lints fail the check on a finding (8 original + 27 zero-finding
+# lints promoted from `disabled_lints` against `octet-baseline.json`). The
+# warn-level lints are visible here, but only `octet-all` fails on them.
 [octet.lint_levels]
+acronym_style = "deny"
 ambient_clock = "deny"
+borrowed_argument_types = "deny"
+clone_then_borrow = "deny"
 compound_assertion = "deny"
+concrete_construction_in_core = "deny"
 contradictory_time = "deny"
-unbounded_channel = "deny"
-negated_predicate = "deny"
-raw_bool_parameter = "deny"
-usize_in_public_api = "deny"
+defaulting_trait_method = "deny"
+deref_polymorphism = "deny"
 fallible_int_fallback = "deny"
+fat_trait = "deny"
+float_for_currency = "deny"
+global_state_in_core = "deny"
+impure_call_in_core = "deny"
+interior_mutability_in_core = "deny"
+logging_in_core = "deny"
+multi_lock_ordering = "deny"
+negated_predicate = "deny"
+newtype_invariant_bypass = "deny"
+no_panic = "deny"
+no_todo = "deny"
+nondeterministic_output = "deny"
+primitive_domain_alias = "deny"
+public_unsafe_api = "deny"
+pure_attr_contract = "deny"
+raw_bool_parameter = "deny"
+raw_domain_value = "deny"
+resource_return_from_core = "deny"
+spawn_in_core = "deny"
+unbounded_channel = "deny"
+unbounded_loop = "deny"
+unjustified_no_todo_allow = "deny"
+usize_in_public_api = "deny"
+verified_purity = "deny"
+zero_alloc_attr_contract = "deny"
 discarded_sync_result = "warn"
 drop_must_use = "warn"
 flush_only_durability = "warn"

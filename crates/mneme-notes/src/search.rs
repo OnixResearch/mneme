@@ -329,6 +329,35 @@ fn unsearched_recognition(entry: &crate::vault::Entry) -> impl Iterator<Item = S
     })
 }
 
+fn page_hits<T>(
+    index: &crate::vault::NoteIndex,
+    document: mneme_core::RecordId,
+    query: &str,
+    limit: usize,
+    run: impl FnOnce(
+        &crate::vault::Entry,
+        &query::Parsed,
+        usize,
+    ) -> Result<(Vec<T>, usize, usize), (query::MatchError, usize)>,
+) -> Result<Vec<T>, Refusal> {
+    let query = validated_query(query)?;
+    let parsed = query::parse(&query)?;
+    let entry = index
+        .entries()
+        .iter()
+        .find(|entry| entry.summary.document == document)
+        .ok_or_else(|| Refusal::Syntax("the note is no longer in this index".to_owned()))?;
+    let limit = limit.min(SEARCH_LINE_PAGE_SIZE);
+    let (hits, _, _) = run(entry, &parsed, limit).map_err(|(error, _)| match error {
+        query::MatchError::Source(reason) => Refusal::Syntax(reason),
+        query::MatchError::RegexWork => Refusal::Syntax(format!(
+            "regular-expression work bound of {} checks was reached",
+            regex::WORK_LIMIT
+        )),
+    })?;
+    Ok(hits)
+}
+
 /// Read another page of matching passages of one note's recognized media text.
 #[allow(unknown_lints, usize_in_public_api)] // passage paging mirrors source line paging
 pub fn passages_for(
@@ -338,23 +367,9 @@ pub fn passages_for(
     offset: usize,
     limit: usize,
 ) -> Result<Vec<PassageMatch>, Refusal> {
-    let query = validated_query(query)?;
-    let parsed = query::parse(&query)?;
-    let entry = index
-        .entries()
-        .iter()
-        .find(|entry| entry.summary.document == document)
-        .ok_or_else(|| Refusal::Syntax("the note is no longer in this index".to_owned()))?;
-    let limit = limit.min(SEARCH_LINE_PAGE_SIZE);
-    let (passages, _, _) =
-        passages::hits(entry, &parsed, (offset, limit), 0).map_err(|(error, _)| match error {
-            query::MatchError::Source(reason) => Refusal::Syntax(reason),
-            query::MatchError::RegexWork => Refusal::Syntax(format!(
-                "regular-expression work bound of {} checks was reached",
-                regex::WORK_LIMIT
-            )),
-        })?;
-    Ok(passages)
+    page_hits(index, document, query, limit, |entry, parsed, limit| {
+        passages::hits(entry, parsed, (offset, limit), 0)
+    })
 }
 
 /// Read another page of matching source lines for one indexed note.
@@ -366,23 +381,9 @@ pub fn lines_for(
     offset: usize,
     limit: usize,
 ) -> Result<Vec<LineMatch>, Refusal> {
-    let query = validated_query(query)?;
-    let parsed = query::parse(&query)?;
-    let entry = index
-        .entries()
-        .iter()
-        .find(|entry| entry.summary.document == document)
-        .ok_or_else(|| Refusal::Syntax("the note is no longer in this index".to_owned()))?;
-    let limit = limit.min(SEARCH_LINE_PAGE_SIZE);
-    let (lines, _, _) =
-        line_hits(entry, &parsed, offset, limit, 0).map_err(|(error, _)| match error {
-            query::MatchError::Source(reason) => Refusal::Syntax(reason),
-            query::MatchError::RegexWork => Refusal::Syntax(format!(
-                "regular-expression work bound of {} checks was reached",
-                regex::WORK_LIMIT
-            )),
-        })?;
-    Ok(lines)
+    page_hits(index, document, query, limit, |entry, parsed, limit| {
+        line_hits(entry, parsed, offset, limit, 0)
+    })
 }
 
 #[cfg(test)]

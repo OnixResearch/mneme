@@ -756,6 +756,26 @@ fn notion_pages(
     Ok((notes, conversions, preserved))
 }
 
+fn next_markdown_link(source: &str, mut search: usize) -> Option<(usize, usize, usize)> {
+    while let Some(open_rel) = source.get(search..).and_then(|tail| tail.find('[')) {
+        let open = search.saturating_add(open_rel);
+        let close_rel = source
+            .get(open.saturating_add(1)..)
+            .and_then(|tail| tail.find(']'))?;
+        let close = open.saturating_add(1).saturating_add(close_rel);
+        if source.as_bytes().get(close.saturating_add(1)) != Some(&b'(') {
+            search = close.saturating_add(1);
+            continue;
+        }
+        let end_rel = source
+            .get(close.saturating_add(2)..)
+            .and_then(|tail| tail.find(')'))?;
+        let end = close.saturating_add(2).saturating_add(end_rel);
+        return Some((open, close, end));
+    }
+    None
+}
+
 fn rewrite_notion_links(
     source_path: &str,
     source: &str,
@@ -763,29 +783,9 @@ fn rewrite_notion_links(
 ) -> Result<(String, Vec<Preserved>, usize), String> {
     let mut output = String::with_capacity(source.len());
     let mut preserved = Vec::with_capacity(IMPORT_CONSTRUCT_LIMIT);
-    let mut search = 0usize;
     let mut emitted = 0usize;
     let mut rewritten_links = 0usize;
-    while let Some(open_rel) = source.get(search..).and_then(|tail| tail.find('[')) {
-        let open = search.saturating_add(open_rel);
-        let Some(close_rel) = source
-            .get(open.saturating_add(1)..)
-            .and_then(|tail| tail.find(']'))
-        else {
-            break;
-        };
-        let close = open.saturating_add(1).saturating_add(close_rel);
-        if source.as_bytes().get(close.saturating_add(1)) != Some(&b'(') {
-            search = close.saturating_add(1);
-            continue;
-        }
-        let Some(end_rel) = source
-            .get(close.saturating_add(2)..)
-            .and_then(|tail| tail.find(')'))
-        else {
-            break;
-        };
-        let end = close.saturating_add(2).saturating_add(end_rel);
+    while let Some((open, close, end)) = next_markdown_link(source, emitted) {
         let is_image = open > 0 && source.as_bytes().get(open.saturating_sub(1)) == Some(&b'!');
         let label = source
             .get(open.saturating_add(1)..close)
@@ -827,7 +827,6 @@ fn rewrite_notion_links(
             }
         }
         emitted = end.saturating_add(1);
-        search = emitted;
     }
     output.push_str(source.get(emitted..).unwrap_or_default());
     Ok((output, preserved, rewritten_links))

@@ -403,7 +403,7 @@ fn formula_column(value: &str) -> Result<FormulaColumn, String> {
         .split_once('=')
         .ok_or_else(|| "a formula needs `name = expression`".to_owned())?;
     let name = name.trim();
-    if !is_valid_column_name(name) {
+    if !crate::vault::properties::is_writable_name(name) {
         return Err("a formula needs a property-style column name".to_owned());
     }
     let program = crate::listing::query::formula::compile(expression.trim())?;
@@ -423,7 +423,9 @@ fn rollup(value: &str) -> Result<Rollup, String> {
         .split_once('.')
         .ok_or_else(|| "a rollup column needs relation.operation".to_owned())?;
     let (relation, property) = (relation.trim(), property.trim());
-    if !is_valid_column_name(relation) || !is_valid_column_name(property) {
+    if !crate::vault::properties::is_writable_name(relation)
+        || !crate::vault::properties::is_writable_name(property)
+    {
         return Err("a rollup needs valid relation and property names".to_owned());
     }
     if property.is_empty() {
@@ -442,13 +444,6 @@ fn rollup(value: &str) -> Result<Rollup, String> {
         operation,
         property: property.to_owned(),
     })
-}
-
-fn is_valid_column_name(name: &str) -> bool {
-    name.chars().next().is_some_and(char::is_alphanumeric)
-        && name
-            .chars()
-            .all(|character| character.is_alphanumeric() || matches!(character, '-' | '_' | ' '))
 }
 
 fn is_valid_month(month: &str) -> bool {

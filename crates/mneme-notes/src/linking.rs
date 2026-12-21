@@ -190,10 +190,15 @@ pub fn normalize(text: &str) -> String {
         .to_lowercase()
 }
 
+/// Whether a logical path lies strictly below a slash-terminated folder prefix.
+pub(crate) fn is_under_prefix(path: &str, prefix: &str) -> bool {
+    path.strip_prefix(prefix)
+        .is_some_and(|rest| !rest.is_empty())
+}
+
 /// Whether one logical path is under the archive prefix.
 pub fn is_archived_path(path: &str) -> bool {
-    path.strip_prefix(ARCHIVE_PREFIX)
-        .is_some_and(|rest| !rest.is_empty())
+    is_under_prefix(path, ARCHIVE_PREFIX)
 }
 
 /// Extract `[[target]]`, `[[target|alias]]`, and `[[target#heading]]` links

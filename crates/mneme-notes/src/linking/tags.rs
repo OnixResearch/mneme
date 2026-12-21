@@ -631,9 +631,20 @@ impl Header {
             }
             self.place = Place::Outside;
         }
-        if trimmed.is_empty() {
-            return;
+        if !trimmed.is_empty() {
+            self.mapping_line(content, text, quote, flow, tags);
         }
+    }
+
+    fn mapping_line(
+        &mut self,
+        content: &str,
+        text: &str,
+        quote: Option<char>,
+        flow: usize,
+        tags: &mut Tags,
+    ) {
+        let trimmed = text.trim();
         let depth = indent(content);
         let key = (!is_item(trimmed)).then(|| split_mapping(text)).flatten();
         let value = value_of(trimmed);

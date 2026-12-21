@@ -93,7 +93,7 @@ fn units<'a>(content: &str, segments: &'a [crate::ports::Segment]) -> Vec<Unit<'
     let mut units = Vec::with_capacity(ordered.len().saturating_mul(2).saturating_add(1));
     let mut cursor = 0_usize;
     for segment in ordered {
-        let Some((start, end)) = byte_range(content, segment.span) else {
+        let Some((start, end)) = crate::linking::media::byte_range(content, segment.span) else {
             continue;
         };
         if start < cursor {
@@ -109,16 +109,6 @@ fn units<'a>(content: &str, segments: &'a [crate::ports::Segment]) -> Vec<Unit<'
     }
     units.extend(lines(content, cursor, content.len()));
     units
-}
-
-/// The exclusive byte range of an inclusive span, when it lies on character
-/// boundaries within the text.
-fn byte_range(content: &str, span: mneme_core::SourceSpan) -> Option<(usize, usize)> {
-    let start = usize::try_from(span.start()).ok()?;
-    let end = usize::try_from(span.end()).ok()?.checked_add(1)?;
-    let is_inside =
-        end <= content.len() && content.is_char_boundary(start) && content.is_char_boundary(end);
-    is_inside.then_some((start, end))
 }
 
 /// The non-blank lines of `content[start..end]`, as unaligned units.

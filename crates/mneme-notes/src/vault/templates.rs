@@ -2,8 +2,7 @@
 
 /// Whether a logical path is below the vault's `templates/` folder.
 pub fn is_path(path: &str) -> bool {
-    path.strip_prefix("templates/")
-        .is_some_and(|remainder| !remainder.is_empty())
+    crate::linking::is_under_prefix(path, "templates/")
 }
 
 /// Filled source and variable names left unchanged because they were unknown.

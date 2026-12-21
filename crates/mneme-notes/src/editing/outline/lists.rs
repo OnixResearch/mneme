@@ -223,23 +223,24 @@ fn kinds(lines: &[&str]) -> Vec<Kind> {
         .collect()
 }
 
+fn lines_of_kind(lines: &[&str], target: Kind) -> Vec<bool> {
+    kinds(lines)
+        .into_iter()
+        .map(|kind| kind == target)
+        .collect()
+}
+
 /// Which lines are fenced code or front matter, where nothing is an item. A
 /// list item whose marker line opens a fence is still an item.
 pub(crate) fn code_lines(lines: &[&str]) -> Vec<bool> {
-    kinds(lines)
-        .into_iter()
-        .map(|kind| kind == Kind::Code)
-        .collect()
+    lines_of_kind(lines, Kind::Code)
 }
 
 /// Which lines are prose that block ids and references are read from: not
 /// fenced code, front matter or a fence, even one on a list item's marker
 /// line.
 pub(crate) fn prose_lines(lines: &[&str]) -> Vec<bool> {
-    kinds(lines)
-        .into_iter()
-        .map(|kind| kind == Kind::Prose)
-        .collect()
+    lines_of_kind(lines, Kind::Prose)
 }
 
 /// A Markdown list marker line's indent and the column its text starts at.
