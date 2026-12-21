@@ -42,7 +42,9 @@
 //! and the origin as `unverified_build_input`. Without either override and
 //! without git, every revision and cleanliness reading is `unknown`.
 //!
-//! The script reruns whenever anything under `crates/`, the workspace
+//! In release builds or whenever `MNEME_APP_REV` / `MNEME_RATS_REV` are set,
+//! source provenance is baked at compile time (`MNEME_BUILD_SOURCE_MODE=baked`)
+//! and the script reruns whenever anything under `crates/`, the workspace
 //! manifest, the lockfile, `flake.nix`, anything under a top-level
 //! `vendor/rats` entry that is not ignored, tracked or untracked (the whole
 //! tree where it has no repository of its own), either repository's HEAD,
@@ -51,6 +53,13 @@
 //! rats entry is not watched until something else reruns the script; Cargo
 //! compiles none without a watched change to the manifests that name its
 //! packages.
+//!
+//! In local non-release builds without explicit `MNEME_APP_REV` /
+//! `MNEME_RATS_REV` overrides, the script emits `MNEME_BUILD_SOURCE_MODE=runtime`
+//! and `MNEME_BUILD_WORKSPACE_ROOT`, watches only `Cargo.lock`, `flake.nix`,
+//! and the two env overrides, and lets `mneme-build-info` compute git source
+//! provenance lazily once at runtime so unrelated edits across `crates/` never
+//! recompile `mneme-build-info` or downstream crates.
 
 #[path = "build/provenance.rs"]
 mod provenance;
@@ -83,6 +92,12 @@ fn build_input(name: &str) -> Result<Option<String>> {
         Err(std::env::VarError::NotPresent) => Ok(None),
         Err(error) => Err(format!("{name}: {error}").into()),
     }
+}
+
+/// Whether Cargo is compiling the `release` profile.
+#[allow(unknown_lints, ambient_env)] // a build script's inputs are its environment
+fn is_release_profile() -> bool {
+    std::env::var("PROFILE").as_deref() == Ok("release")
 }
 
 /// The crate manifest directory supplied by Cargo at build-script runtime,
@@ -128,8 +143,13 @@ fn supplied_tree(
     })
 }
 
-fn sources(app: &std::path::Path, rats: &std::path::Path) -> Result<Sources> {
-    match (build_input(APP_REV_INPUT)?, build_input(RATS_REV_INPUT)?) {
+fn sources_from_inputs(
+    app: &std::path::Path,
+    rats: &std::path::Path,
+    app_rev: Option<String>,
+    rats_rev: Option<String>,
+) -> Result<Sources> {
+    match (app_rev, rats_rev) {
         (Some(app_rev), Some(rats_rev)) => {
             let app = supplied_tree(app, &[APP_EXCLUDED], app_rev)?;
             let rats = supplied_tree(rats, &[], rats_rev)?;
@@ -244,7 +264,7 @@ fn top_level_entries(root: &std::path::Path) -> std::collections::BTreeSet<Strin
 }
 
 fn watch_sources(workspace: &std::path::Path, rats: &std::path::Path) {
-    for path in ["crates", "Cargo.toml", "flake.nix"] {
+    for path in ["crates", "Cargo.toml"] {
         println!("cargo::rerun-if-changed={}", workspace.join(path).display());
     }
     watch_repository(workspace);
@@ -276,10 +296,42 @@ fn emit_lock_digest(workspace: &std::path::Path) -> Result<()> {
     Ok(())
 }
 
-/// Record the app's and `vendor/rats`'s revisions and the flake's rats pin.
+/// Record the `vendor/rats` revision pinned in `flake.nix`.
+fn emit_rats_pin(workspace: &std::path::Path) {
+    let flake = workspace.join("flake.nix");
+    println!("cargo::rerun-if-changed={}", flake.display());
+    let pin = std::fs::read_to_string(&flake)
+        .ok()
+        .and_then(|flake| flake_rats_pin(&flake).map(str::to_owned));
+    println!(
+        "cargo::rustc-env=MNEME_BUILD_RATS_PIN={}",
+        pin.as_deref().unwrap_or(UNKNOWN)
+    );
+}
+
+/// Record the app's and `vendor/rats`'s revisions, baking them into the binary
+/// for release or override builds and deferring them to runtime for local dev
+/// builds so source edits do not rerun this script.
 fn emit_sources(workspace: &std::path::Path) -> Result<()> {
+    let app_rev = build_input(APP_REV_INPUT)?;
+    let rats_rev = build_input(RATS_REV_INPUT)?;
+    let bake_source = is_release_profile() || app_rev.is_some() || rats_rev.is_some();
+    if !bake_source {
+        let workspace_root = std::fs::canonicalize(workspace)?;
+        println!("cargo::rustc-env=MNEME_BUILD_SOURCE_MODE=runtime");
+        println!(
+            "cargo::rustc-env=MNEME_BUILD_WORKSPACE_ROOT={}",
+            workspace_root.display()
+        );
+        println!("cargo::rustc-env=MNEME_BUILD_SOURCE_ORIGIN={UNKNOWN}");
+        println!("cargo::rustc-env=MNEME_BUILD_SOURCE_REV={UNKNOWN}");
+        println!("cargo::rustc-env=MNEME_BUILD_SOURCE_DIRTY={UNKNOWN}");
+        println!("cargo::rustc-env=MNEME_BUILD_RATS_REV={UNKNOWN}");
+        println!("cargo::rustc-env=MNEME_BUILD_RATS_DIRTY={UNKNOWN}");
+        return Ok(());
+    }
     let rats = workspace.join("vendor/rats");
-    let sources = sources(workspace, &rats)?;
+    let sources = sources_from_inputs(workspace, &rats, app_rev, rats_rev)?;
     for tree in [&sources.app, &sources.rats] {
         if tree.dirty.is_some() {
             debug_assert!(
@@ -292,19 +344,14 @@ fn emit_sources(workspace: &std::path::Path) -> Result<()> {
         }
     }
     watch_sources(workspace, &rats);
+    println!("cargo::rustc-env=MNEME_BUILD_SOURCE_MODE=baked");
+    println!("cargo::rustc-env=MNEME_BUILD_WORKSPACE_ROOT=");
     println!(
         "cargo::rustc-env=MNEME_BUILD_SOURCE_ORIGIN={}",
         sources.origin
     );
     emit_tree("MNEME_BUILD_SOURCE", &sources.app);
     emit_tree("MNEME_BUILD_RATS", &sources.rats);
-    let pin = std::fs::read_to_string(workspace.join("flake.nix"))
-        .ok()
-        .and_then(|flake| flake_rats_pin(&flake).map(str::to_owned));
-    println!(
-        "cargo::rustc-env=MNEME_BUILD_RATS_PIN={}",
-        pin.as_deref().unwrap_or(UNKNOWN)
-    );
     Ok(())
 }
 
@@ -312,5 +359,6 @@ fn main() -> Result<()> {
     let crate_root = crate_manifest_dir();
     let workspace = crate_root.join("../..");
     emit_lock_digest(&workspace)?;
+    emit_rats_pin(&workspace);
     emit_sources(&workspace)
 }
