@@ -136,6 +136,25 @@ campaign-ready:
 campaign-verify profile:
     node scripts/verify-profile.mjs --profile {{profile}}
 
+# Validate Mneme's declarative architectural contracts zero-write.
+check-arch:
+    #!/usr/bin/env bash
+    set -euo pipefail
+    target_dir="${CARGO_TARGET_DIR:-$PWD/target}"
+    if [ -n "${MNEME_BIN:-}" ] && { [ -x "$MNEME_BIN" ] || command -v "$MNEME_BIN" >/dev/null 2>&1; }; then
+      exec "$MNEME_BIN" check docs/architecture.mneme --strict --json
+    elif [ -x "$target_dir/debug/mneme" ]; then
+      exec "$target_dir/debug/mneme" check docs/architecture.mneme --strict --json
+    elif [ -x "target/debug/mneme" ]; then
+      exec target/debug/mneme check docs/architecture.mneme --strict --json
+    else
+      exec cargo run --locked -q -p mneme-cli -- check docs/architecture.mneme --strict --json
+    fi
+
+# Synchronize Mneme's local dogfood vault (`.runtime/dogfood-vault`).
+dogfood-sync:
+    node scripts/dogfood.mjs
+
 # Validate the typed Lattice campaign DAG and bounded policy (Issues #3 & #4).
 campaign-validate:
     tmp=$(mktemp -d) && trap 'rm -rf "$tmp"' EXIT && lattice import --data-dir "$tmp/data" workflows/mneme-campaign.ncl && lattice workflow show --data-dir "$tmp/data" mneme-campaign && lattice authority inspect --data-dir "$tmp/data" mneme-campaign

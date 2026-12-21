@@ -224,23 +224,18 @@ pub fn create_playbook(
     let idempotency_input =
         validate_optional_key(request.idempotency_key.as_deref(), "idempotency_key")?;
 
-    let snapshot = workspace.snapshot().map_err(PlaybookError::Store)?;
-    let suppressions = workspace
-        .active_suppressions()
-        .map_err(PlaybookError::Store)?;
-    let scope_map = same_scope_record_map(&snapshot, &request.scope);
-
-    for entity_id in &trigger_pattern.entities {
-        require_live_same_scope_record(&scope_map, &suppressions, *entity_id)?;
-    }
-    let pinned_dependencies =
-        resolve_pinned_dependencies(&scope_map, &suppressions, &request.pin_dependencies)?;
-    let outcome_evidence =
-        validate_outcome_evidence(&scope_map, &suppressions, &request.outcome_evidence)?;
+    let base_revision = workspace.current_revision().map_err(PlaybookError::Store)?;
+    let (pinned_dependencies, outcome_evidence) = resolve_playbook_refs(
+        workspace,
+        &request.scope,
+        &trigger_pattern.entities,
+        &request.pin_dependencies,
+        &request.outcome_evidence,
+    )?;
 
     let seed = derive_create_seed(
         &request.scope,
-        snapshot.revision,
+        base_revision,
         &title,
         &request.steps,
         &pinned_dependencies,
@@ -406,12 +401,7 @@ pub fn reverify_playbook(
         ));
     }
 
-    let snapshot = workspace.snapshot().map_err(PlaybookError::Store)?;
-    let suppressions = workspace
-        .active_suppressions()
-        .map_err(PlaybookError::Store)?;
-    let scope_map = same_scope_record_map(&snapshot, &request.scope);
-
+    let base_revision = workspace.current_revision().map_err(PlaybookError::Store)?;
     let access = mneme_memory::Access::scopes([request.scope.clone()]);
     let prior_view = mneme_memory::Engine::new(workspace, access.clone())
         .playbook(&request.scope, request.playbook_id)
@@ -424,25 +414,25 @@ pub fn reverify_playbook(
         ));
     }
 
-    if let Some(pattern) = &trigger_pattern {
-        for entity_id in &pattern.entities {
-            require_live_same_scope_record(&scope_map, &suppressions, *entity_id)?;
-        }
-    }
-    let dep_ids: Vec<mneme_core::RecordId> = match &request.pin_dependencies {
-        Some(ids) => ids.clone(),
-        None => prior
+    let trigger_entities = trigger_pattern.as_ref().map_or(&[][..], |p| &p.entities);
+    let dep_ids: Vec<_> = request.pin_dependencies.clone().unwrap_or_else(|| {
+        prior
             .pinned_dependencies
             .iter()
             .map(|dep| dep.record_id)
-            .collect(),
-    };
-    let pinned_dependencies = resolve_pinned_dependencies(&scope_map, &suppressions, &dep_ids)?;
-    let outcome_ids: Vec<mneme_core::RecordId> = match &request.outcome_evidence {
-        Some(ids) => ids.clone(),
-        None => prior.outcome_evidence.clone(),
-    };
-    let outcome_evidence = validate_outcome_evidence(&scope_map, &suppressions, &outcome_ids)?;
+            .collect()
+    });
+    let outcome_ids = request
+        .outcome_evidence
+        .as_deref()
+        .unwrap_or(&prior.outcome_evidence);
+    let (pinned_dependencies, outcome_evidence) = resolve_playbook_refs(
+        workspace,
+        &request.scope,
+        trigger_entities,
+        &dep_ids,
+        outcome_ids,
+    )?;
 
     let previous_version = prior.version;
     let seed = derive_transition_seed(
@@ -450,7 +440,7 @@ pub fn reverify_playbook(
         &request.scope,
         prior.playbook_id,
         prior.record.revision_id,
-        snapshot.revision,
+        base_revision,
         idempotency_input.as_deref(),
     );
     let idempotency_key = idempotency_input.unwrap_or_else(|| format!("playbook-reverify-{seed}"));
@@ -737,90 +727,100 @@ pub fn retract_json(output: &RetractOutput) -> serde_json::Value {
     })
 }
 
-fn same_scope_record_map<'a>(
-    snapshot: &'a mneme_store::Snapshot,
-    scope: &mneme_core::ScopeId,
-) -> std::collections::BTreeMap<mneme_core::RecordId, &'a mneme_core::RecordEnvelope> {
-    snapshot
-        .records
-        .iter()
-        .filter(|record| record.scope == *scope)
-        .map(|record| (record.record_id, record))
-        .collect()
+type ResolvedRefs = (
+    Vec<mneme_memory::PinnedDependency>,
+    Vec<mneme_core::RecordId>,
+);
+
+struct LiveRecordLookup<'a> {
+    workspace: &'a mneme_store::Workspace,
+    scope: &'a mneme_core::ScopeId,
+    suppressions: &'a [mneme_store::RetentionSuppression],
+    cache: std::collections::BTreeMap<mneme_core::RecordId, Option<mneme_core::RecordEnvelope>>,
 }
 
-fn require_live_same_scope_record<'a>(
-    scope_map: &std::collections::BTreeMap<mneme_core::RecordId, &'a mneme_core::RecordEnvelope>,
-    suppressions: &[mneme_store::RetentionSuppression],
-    record_id: mneme_core::RecordId,
-) -> Result<&'a mneme_core::RecordEnvelope, PlaybookError> {
-    let Some(record) = scope_map.get(&record_id).copied() else {
-        return Err(PlaybookError::NotFound(
-            UNAVAILABLE_REFERENCE_MESSAGE.to_owned(),
-        ));
-    };
-    if is_suppressed(suppressions, record.record_id, record.revision_id)
-        || is_source_unavailable(record)
-    {
-        return Err(PlaybookError::NotFound(
-            UNAVAILABLE_REFERENCE_MESSAGE.to_owned(),
-        ));
+impl LiveRecordLookup<'_> {
+    fn require(
+        &mut self,
+        record_id: mneme_core::RecordId,
+    ) -> Result<&mneme_core::RecordEnvelope, PlaybookError> {
+        use std::collections::btree_map::Entry;
+        let entry = match self.cache.entry(record_id) {
+            Entry::Occupied(entry) => entry.into_mut(),
+            Entry::Vacant(entry) => entry.insert(match self.workspace.current_record(record_id) {
+                Ok(Some(r))
+                    if r.scope == *self.scope
+                        && !is_suppressed(self.suppressions, r.record_id, r.revision_id)
+                        && !is_source_unavailable(&r) =>
+                {
+                    Some(r)
+                }
+                Ok(Some(_) | None) | Err(mneme_store::Failure::RetentionSuppressed { .. }) => None,
+                Err(err) => return Err(PlaybookError::Store(err)),
+            }),
+        };
+        entry
+            .as_ref()
+            .ok_or_else(|| PlaybookError::NotFound(UNAVAILABLE_REFERENCE_MESSAGE.to_owned()))
     }
-    Ok(record)
 }
 
-fn resolve_pinned_dependencies(
-    scope_map: &std::collections::BTreeMap<mneme_core::RecordId, &mneme_core::RecordEnvelope>,
-    suppressions: &[mneme_store::RetentionSuppression],
-    ids: &[mneme_core::RecordId],
-) -> Result<Vec<mneme_memory::PinnedDependency>, PlaybookError> {
+fn resolve_playbook_refs(
+    workspace: &mneme_store::Workspace,
+    scope: &mneme_core::ScopeId,
+    entities: &[mneme_core::RecordId],
+    dep_ids: &[mneme_core::RecordId],
+    outcome_ids: &[mneme_core::RecordId],
+) -> Result<ResolvedRefs, PlaybookError> {
+    let suppressions = workspace
+        .active_suppressions()
+        .map_err(PlaybookError::Store)?;
+    let mut lookup = LiveRecordLookup {
+        workspace,
+        scope,
+        suppressions: &suppressions,
+        cache: std::collections::BTreeMap::new(),
+    };
+    for &entity_id in entities {
+        lookup.require(entity_id)?;
+    }
     let max_deps = usize::try_from(mneme_memory::playbook::MAX_PLAYBOOK_DEPENDENCIES)
         .map_err(|_| PlaybookError::Limit("dependency limit out of range".to_owned()))?;
-    if ids.len() > max_deps {
+    if dep_ids.len() > max_deps {
         return Err(PlaybookError::Limit(format!(
-            "pinned_dependencies exceeds bound of {}",
-            mneme_memory::playbook::MAX_PLAYBOOK_DEPENDENCIES
+            "pinned_dependencies exceeds bound of {max_deps}"
         )));
     }
     let mut seen = std::collections::BTreeSet::new();
-    let mut pinned = Vec::with_capacity(ids.len());
-    for record_id in ids {
-        if !seen.insert(*record_id) {
-            continue;
+    let mut pinned = Vec::with_capacity(dep_ids.len());
+    for &record_id in dep_ids {
+        if seen.insert(record_id) {
+            let record = lookup.require(record_id)?;
+            pinned.push(mneme_memory::PinnedDependency {
+                record_id,
+                expected_revision: Some(record.revision_id),
+                expected_digest: Some(
+                    record.payload_digest_with(mneme_core::HashAlgorithm::Blake3),
+                ),
+            });
         }
-        let record = require_live_same_scope_record(scope_map, suppressions, *record_id)?;
-        pinned.push(mneme_memory::PinnedDependency {
-            record_id: *record_id,
-            expected_revision: Some(record.revision_id),
-            expected_digest: Some(record.payload_digest_with(mneme_core::HashAlgorithm::Blake3)),
-        });
     }
-    Ok(pinned)
-}
-
-fn validate_outcome_evidence(
-    scope_map: &std::collections::BTreeMap<mneme_core::RecordId, &mneme_core::RecordEnvelope>,
-    suppressions: &[mneme_store::RetentionSuppression],
-    ids: &[mneme_core::RecordId],
-) -> Result<Vec<mneme_core::RecordId>, PlaybookError> {
     let max_outcomes = usize::try_from(mneme_memory::playbook::MAX_PLAYBOOK_OUTCOMES)
         .map_err(|_| PlaybookError::Limit("outcome evidence limit out of range".to_owned()))?;
-    if ids.len() > max_outcomes {
+    if outcome_ids.len() > max_outcomes {
         return Err(PlaybookError::Limit(format!(
-            "outcome_evidence exceeds bound of {}",
-            mneme_memory::playbook::MAX_PLAYBOOK_OUTCOMES
+            "outcome_evidence exceeds bound of {max_outcomes}"
         )));
     }
-    let mut seen = std::collections::BTreeSet::new();
-    let mut validated = Vec::with_capacity(ids.len());
-    for record_id in ids {
-        if !seen.insert(*record_id) {
-            continue;
+    seen.clear();
+    let mut validated = Vec::with_capacity(outcome_ids.len());
+    for &record_id in outcome_ids {
+        if seen.insert(record_id) {
+            let _record = lookup.require(record_id)?;
+            validated.push(record_id);
         }
-        let _record = require_live_same_scope_record(scope_map, suppressions, *record_id)?;
-        validated.push(*record_id);
     }
-    Ok(validated)
+    Ok((pinned, validated))
 }
 
 fn is_suppressed(

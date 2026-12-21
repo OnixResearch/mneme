@@ -1,0 +1,52 @@
+# Mneme workspace architectural contracts, dependency pins, and standing rules.
+# Checked zero-write via `just check-arch` (`mneme check docs/architecture.mneme --strict --json`).
+
+scope project:mneme-architecture
+
+declare functional crate_layer
+declare functional engine_pin
+declare functional octet_pin
+declare functional npm_policy
+declare inertial suppression_ceiling
+
+# Workspace crate layer contracts (all 7 workspace members).
+propose c_mneme_notes: mneme-notes crate_layer pure-core source "Cargo.toml"
+ratify c_mneme_notes by architecture-owner because "Pure core note model with zero I/O and zero ambient clock"
+
+propose c_mneme_build_info: mneme-build-info crate_layer build-provenance source "Cargo.toml"
+ratify c_mneme_build_info by architecture-owner because "Build and revision provenance metadata crate"
+
+propose c_mneme_app: mneme-app crate_layer headless-app source "Cargo.toml"
+ratify c_mneme_app by architecture-owner because "Headless application state and workspace orchestration"
+
+propose c_mneme_eval: mneme-eval crate_layer headless-eval source "Cargo.toml"
+ratify c_mneme_eval by architecture-owner because "Headless acceptance and behavioral evaluation runner"
+
+propose c_mneme_cli: mneme-cli crate_layer headless-cli source "Cargo.toml"
+ratify c_mneme_cli by architecture-owner because "Headless CLI, MCP, and daemon interface"
+
+propose c_mneme_tablet: mneme-tablet crate_layer platform-input source "Cargo.toml"
+ratify c_mneme_tablet by architecture-owner because "Platform tablet and stylus input integration"
+
+propose c_mneme_desktop: mneme-desktop crate_layer native-desktop-shell source "Cargo.toml"
+ratify c_mneme_desktop by architecture-owner because "Native desktop UI shell (feature-gated out of headless CI)"
+
+# Locked upstream dependency pins and repository policy invariants.
+propose c_engine_pin: mneme-core engine_pin cf19c9034ed73dd5f23c5b9aa15147ba17fba67a source "Cargo.toml"
+ratify c_engine_pin by release-owner because "Exact locked OnixResearch/mneme-core engine revision"
+
+propose c_octet_pin: octet octet_pin 85444553f272409f657d074d6d9fbf50dd42650c source "flake.nix"
+ratify c_octet_pin by release-owner because "Exact locked OnixResearch/octet static-analysis pin"
+
+propose c_npm_policy: repo npm_policy forbidden source "scripts/check-repo-policy.mjs"
+ratify c_npm_policy by architecture-owner because "Zero npm manifests or JS dependencies; Node stdlib tooling only"
+
+# Inertial suppression ceiling (zero bug-class suppressions allowed).
+event e_suppressions_zero at 2026-12-21T00:00:00Z accepted { sets bug-class-suppressions suppression_ceiling zero; }
+
+# Standing Datalog rules classifying headless workspace crates.
+rule headless_crate(C) :- assertion(C, crate_layer, "pure-core", A).
+rule headless_crate(C) :- assertion(C, crate_layer, "build-provenance", A).
+rule headless_crate(C) :- assertion(C, crate_layer, "headless-app", A).
+rule headless_crate(C) :- assertion(C, crate_layer, "headless-eval", A).
+rule headless_crate(C) :- assertion(C, crate_layer, "headless-cli", A).
