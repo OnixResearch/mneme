@@ -60,7 +60,7 @@ fn extract_python_root(ctx: &mut ExtractCtx<'_>, root: Node<'_>) {
 }
 
 fn extract_nix_root(ctx: &mut ExtractCtx<'_>, root: Node<'_>) {
-    extract_nix(ctx, root, &[]);
+    collect_nix_node(ctx, root, &[], None);
 }
 
 macro_rules! define_languages {
@@ -277,11 +277,13 @@ pub(crate) struct ParsedSymbol {
 /// The extracted reference taxonomy is deliberately
 /// closed; an added kind must state how it resolves to graph edges.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
-// Every supported reference kind owns a distinct relation label.
+// Every supported reference kind owns a distinct resolution path.
 #[cfg_attr(dylint_lib = "octet", octet::sealed_enum)]
 pub(crate) enum ReferenceKind {
     Imports,
     Calls,
+    SelfMethodCalls,
+    MethodCalls,
     Implements,
 }
 
@@ -579,13 +581,17 @@ fn extract_rust(ctx: &mut ExtractCtx<'_>, container: Node<'_>, env: RustExtract<
 fn extract_rust_node(ctx: &mut ExtractCtx<'_>, node: Node<'_>, env: RustExtract<'_>) {
     match node.kind() {
         "mod_item" => extract_rust_mod(ctx, node, env),
-        "function_item" | "function_signature_item" => {
-            extract_rust_function(ctx, node, env);
+        "function_item" | "function_signature_item" => extract_rust_function(ctx, node, env),
+        "struct_item" => {
+            env.push_named(ctx, node, SymbolKind::Struct, rust_visibility(ctx, node));
         }
-        "struct_item" => extract_rust_struct(ctx, node, env),
         "trait_item" => extract_rust_trait(ctx, node, env),
-        "enum_item" => extract_rust_enum(ctx, node, env),
-        "type_item" => extract_rust_type(ctx, node, env),
+        "enum_item" => {
+            env.push_named(ctx, node, SymbolKind::Enum, rust_visibility(ctx, node));
+        }
+        "type_item" => {
+            env.push_named(ctx, node, SymbolKind::Type, rust_visibility(ctx, node));
+        }
         "impl_item" => extract_rust_impl(ctx, node, env),
         "use_declaration" => extract_rust_use(ctx, node, env),
         _ => {}
@@ -597,48 +603,44 @@ fn extract_rust_mod(ctx: &mut ExtractCtx<'_>, node: Node<'_>, env: RustExtract<'
     let Some(name) = rust_node_name(ctx, node) else {
         return;
     };
+    let qname = env.push_named_symbol(ctx, node, SymbolKind::Module, vis, name);
     if let Some(body) = node.child_by_field_name("body") {
-        let qname = env.push_named_symbol(ctx, node, SymbolKind::Module, vis, name);
-        push_rust_module_body(ctx, body, env, name, qname.as_deref());
+        let scope = if env.is_cfg_test {
+            TestScope::CfgTest
+        } else {
+            env.scope
+        };
+        extract_rust_body(ctx, body, env, name, qname.as_deref(), scope);
     } else {
-        env.push_named_symbol(ctx, node, SymbolKind::Module, vis, name);
-        push_rust_module_import(ctx, env, name);
+        push_reference(
+            ctx,
+            ReferenceKind::Imports,
+            env.parent_qualified,
+            &format!("mod::{name}"),
+        );
     }
 }
 
-fn push_rust_module_body(
+fn extract_rust_body(
     ctx: &mut ExtractCtx<'_>,
     body: Node<'_>,
     env: RustExtract<'_>,
     name: &str,
     parent_qualified: Option<&str>,
+    scope: TestScope,
 ) {
     let next_prefix = qualified_push(env.prefix, name);
-    let next_scope = if env.is_cfg_test {
-        TestScope::CfgTest
-    } else {
-        env.scope
-    };
     extract_rust(
         ctx,
         body,
         RustExtract {
             prefix: next_prefix.as_slice(),
             parent_qualified,
-            scope: next_scope,
+            scope,
             is_test_attr: false,
             is_cfg_test: false,
         },
     );
-}
-
-fn push_rust_module_import(ctx: &mut ExtractCtx<'_>, env: RustExtract<'_>, name: &str) {
-    ctx.references.push(ParsedReference {
-        kind: ReferenceKind::Imports,
-        source_symbol: env.parent_qualified.map(str::to_owned),
-        source_override: None,
-        target: format!("mod::{name}"),
-    });
 }
 
 fn extract_rust_function(ctx: &mut ExtractCtx<'_>, node: Node<'_>, env: RustExtract<'_>) {
@@ -654,11 +656,6 @@ fn extract_rust_function(ctx: &mut ExtractCtx<'_>, node: Node<'_>, env: RustExtr
     }
 }
 
-fn extract_rust_struct(ctx: &mut ExtractCtx<'_>, node: Node<'_>, env: RustExtract<'_>) {
-    let vis = rust_visibility(ctx, node);
-    env.push_named(ctx, node, SymbolKind::Struct, vis);
-}
-
 fn extract_rust_trait(ctx: &mut ExtractCtx<'_>, node: Node<'_>, env: RustExtract<'_>) {
     let vis = rust_visibility(ctx, node);
     let Some(name) = rust_node_name(ctx, node) else {
@@ -666,39 +663,8 @@ fn extract_rust_trait(ctx: &mut ExtractCtx<'_>, node: Node<'_>, env: RustExtract
     };
     let qname = env.push_named_symbol(ctx, node, SymbolKind::Trait, vis, name);
     if let Some(body) = node.child_by_field_name("body") {
-        push_rust_trait_body(ctx, body, env, name, qname.as_deref());
+        extract_rust_body(ctx, body, env, name, qname.as_deref(), env.scope);
     }
-}
-
-fn push_rust_trait_body(
-    ctx: &mut ExtractCtx<'_>,
-    body: Node<'_>,
-    env: RustExtract<'_>,
-    name: &str,
-    parent_qualified: Option<&str>,
-) {
-    let next_prefix = qualified_push(env.prefix, name);
-    extract_rust(
-        ctx,
-        body,
-        RustExtract {
-            prefix: next_prefix.as_slice(),
-            parent_qualified,
-            scope: env.scope,
-            is_test_attr: false,
-            is_cfg_test: false,
-        },
-    );
-}
-
-fn extract_rust_enum(ctx: &mut ExtractCtx<'_>, node: Node<'_>, env: RustExtract<'_>) {
-    let vis = rust_visibility(ctx, node);
-    env.push_named(ctx, node, SymbolKind::Enum, vis);
-}
-
-fn extract_rust_type(ctx: &mut ExtractCtx<'_>, node: Node<'_>, env: RustExtract<'_>) {
-    let vis = rust_visibility(ctx, node);
-    env.push_named(ctx, node, SymbolKind::Type, vis);
 }
 
 fn extract_rust_impl(ctx: &mut ExtractCtx<'_>, node: Node<'_>, env: RustExtract<'_>) {
@@ -710,44 +676,15 @@ fn extract_rust_impl(ctx: &mut ExtractCtx<'_>, node: Node<'_>, env: RustExtract<
     if let Some(body) = node.child_by_field_name("body")
         && !type_name.is_empty()
     {
-        push_rust_impl_body(ctx, body, env, &type_name);
+        extract_rust_body(ctx, body, env, &type_name, Some(&type_name), env.scope);
     }
-}
-
-fn push_rust_impl_body(
-    ctx: &mut ExtractCtx<'_>,
-    body: Node<'_>,
-    env: RustExtract<'_>,
-    type_name: &str,
-) {
-    let next_prefix = qualified_push(env.prefix, type_name);
-    extract_rust(
-        ctx,
-        body,
-        RustExtract {
-            prefix: next_prefix.as_slice(),
-            parent_qualified: Some(type_name),
-            scope: env.scope,
-            is_test_attr: false,
-            is_cfg_test: false,
-        },
-    );
 }
 
 fn push_rust_impl_reference(ctx: &mut ExtractCtx<'_>, node: Node<'_>, type_name: &str) {
-    let Some(trait_node) = node.child_by_field_name("trait") else {
-        return;
-    };
-    let trait_name = rust_type_head(ctx.slice(trait_node));
-    if type_name.is_empty() || trait_name.is_empty() {
-        return;
+    if let Some(trait_node) = node.child_by_field_name("trait") {
+        let trait_name = rust_type_head(ctx.slice(trait_node));
+        push_implements(ctx, type_name, &trait_name);
     }
-    ctx.references.push(ParsedReference {
-        kind: ReferenceKind::Implements,
-        source_symbol: None,
-        source_override: Some(type_name.to_owned()),
-        target: trait_name,
-    });
 }
 
 fn extract_rust_use(ctx: &mut ExtractCtx<'_>, node: Node<'_>, env: RustExtract<'_>) {
@@ -755,12 +692,7 @@ fn extract_rust_use(ctx: &mut ExtractCtx<'_>, node: Node<'_>, env: RustExtract<'
         let mut paths = Vec::new();
         collect_rust_use_paths(ctx, arg, "", &mut paths);
         for path in paths {
-            ctx.references.push(ParsedReference {
-                kind: ReferenceKind::Imports,
-                source_symbol: env.parent_qualified.map(str::to_owned),
-                source_override: None,
-                target: path,
-            });
+            push_reference(ctx, ReferenceKind::Imports, env.parent_qualified, &path);
         }
     }
 }
@@ -906,17 +838,14 @@ fn push_rust_use_children<'a>(node: Node<'a>, stack: &mut Vec<RustUseFrame<'a>>)
 }
 
 fn collect_rust_calls(ctx: &mut ExtractCtx<'_>, node: Node<'_>, enclosing_fn: Option<&str>) {
-    let mut stack = vec![node];
-    while let Some(cur) = stack.pop() {
-        match cur.kind() {
-            "call_expression" => collect_rust_call(ctx, cur, enclosing_fn),
-            "macro_invocation" => collect_rust_macro(ctx, cur, enclosing_fn),
-            _ => {}
-        }
-        let mut cursor = cur.walk();
-        for child in cur.children(&mut cursor) {
-            stack.push(child);
-        }
+    walk_nodes(ctx, node, enclosing_fn, collect_rust_call_node);
+}
+
+fn collect_rust_call_node(ctx: &mut ExtractCtx<'_>, node: Node<'_>, enclosing_fn: Option<&str>) {
+    match node.kind() {
+        "call_expression" => collect_rust_call(ctx, node, enclosing_fn),
+        "macro_invocation" => collect_rust_macro(ctx, node, enclosing_fn),
+        _ => {}
     }
 }
 
@@ -924,47 +853,98 @@ fn collect_rust_call(ctx: &mut ExtractCtx<'_>, node: Node<'_>, enclosing_fn: Opt
     let Some(func) = node.child_by_field_name("function") else {
         return;
     };
-    let target = match func.kind() {
-        "identifier" | "scoped_identifier" => ctx.slice(func).trim().to_owned(),
-        "field_expression" => match func.child_by_field_name("field") {
-            Some(field) => ctx.slice(field).trim().to_owned(),
-            None => return,
-        },
-        _ => return,
-    };
-    push_call_reference(ctx, enclosing_fn, target);
+    match func.kind() {
+        "identifier" | "scoped_identifier" => {
+            push_reference(
+                ctx,
+                ReferenceKind::Calls,
+                enclosing_fn,
+                ctx.slice(func).trim(),
+            );
+        }
+        "field_expression" => {
+            push_member_call(ctx, func, ("value", "field"), &["self"], enclosing_fn);
+        }
+        _ => {}
+    }
 }
 
 fn collect_rust_macro(ctx: &mut ExtractCtx<'_>, node: Node<'_>, enclosing_fn: Option<&str>) {
     let Some(mac) = node.child_by_field_name("macro") else {
         return;
     };
-    let target = ctx.slice(mac).trim().to_owned();
-    push_call_reference(ctx, enclosing_fn, target);
+    push_reference(
+        ctx,
+        ReferenceKind::Calls,
+        enclosing_fn,
+        ctx.slice(mac).trim(),
+    );
 }
 
-fn push_call_reference(ctx: &mut ExtractCtx<'_>, enclosing_fn: Option<&str>, target: String) {
+fn push_member_call(
+    ctx: &mut ExtractCtx<'_>,
+    func: Node<'_>,
+    fields: (&str, &str),
+    self_receivers: &[&str],
+    enclosing_fn: Option<&str>,
+) {
+    let (recv_field, name_field) = fields;
+    let Some(member) = func.child_by_field_name(name_field) else {
+        return;
+    };
+    let is_self = func
+        .child_by_field_name(recv_field)
+        .is_some_and(|recv| self_receivers.contains(&ctx.slice(recv).trim()));
+    let kind = if is_self {
+        ReferenceKind::SelfMethodCalls
+    } else {
+        ReferenceKind::MethodCalls
+    };
+    push_reference(ctx, kind, enclosing_fn, ctx.slice(member).trim());
+}
+
+fn push_reference(
+    ctx: &mut ExtractCtx<'_>,
+    kind: ReferenceKind,
+    source_symbol: Option<&str>,
+    target: &str,
+) {
     if target.is_empty() {
         return;
     }
     ctx.references.push(ParsedReference {
-        kind: ReferenceKind::Calls,
-        source_symbol: enclosing_fn.map(str::to_owned),
+        kind,
+        source_symbol: source_symbol.map(str::to_owned),
         source_override: None,
-        target,
+        target: target.to_owned(),
     });
 }
 
-fn push_implements_reference(ctx: &mut ExtractCtx<'_>, node: Node<'_>, owner: &str) {
-    let target = ctx.slice(node).trim().to_owned();
-    if target.is_empty() {
+fn walk_nodes(
+    ctx: &mut ExtractCtx<'_>,
+    root: Node<'_>,
+    enclosing_fn: Option<&str>,
+    visit: fn(&mut ExtractCtx<'_>, Node<'_>, Option<&str>),
+) {
+    let mut stack = vec![root];
+    while let Some(cur) = stack.pop() {
+        visit(ctx, cur, enclosing_fn);
+        let mut cursor = cur.walk();
+        for child in cur.children(&mut cursor) {
+            stack.push(child);
+        }
+    }
+}
+
+fn push_implements(ctx: &mut ExtractCtx<'_>, owner: &str, target: &str) {
+    if owner.is_empty() || target.is_empty() {
         return;
     }
     ctx.references.push(ParsedReference {
         kind: ReferenceKind::Implements,
         source_symbol: None,
         source_override: Some(owner.to_owned()),
-        target,
+        target: target.to_owned(),
     });
 }
 
@@ -1239,14 +1219,7 @@ fn extract_ts_module(
 fn extract_ts_import(ctx: &mut ExtractCtx<'_>, node: Node<'_>, parent_qualified: Option<&str>) {
     if let Some(src) = node.child_by_field_name("source") {
         let spec = unquote(ctx.slice(src));
-        if !spec.is_empty() {
-            ctx.references.push(ParsedReference {
-                kind: ReferenceKind::Imports,
-                source_symbol: parent_qualified.map(str::to_owned),
-                source_override: None,
-                target: spec,
-            });
-        }
+        push_reference(ctx, ReferenceKind::Imports, parent_qualified, &spec);
     }
 }
 
@@ -1303,7 +1276,7 @@ fn extract_ts_heritage(ctx: &mut ExtractCtx<'_>, class_node: Node<'_>, owner: &s
                     let mut ccursor = clause.walk();
                     for item in clause.children(&mut ccursor) {
                         if matches!(item.kind(), "type_identifier" | "identifier") {
-                            push_implements_reference(ctx, item, owner);
+                            push_implements(ctx, owner, ctx.slice(item).trim());
                         }
                     }
                 }
@@ -1313,31 +1286,30 @@ fn extract_ts_heritage(ctx: &mut ExtractCtx<'_>, class_node: Node<'_>, owner: &s
 }
 
 fn collect_ts_js_calls(ctx: &mut ExtractCtx<'_>, node: Node<'_>, enclosing_fn: Option<&str>) {
-    let mut stack = vec![node];
-    while let Some(cur) = stack.pop() {
-        if cur.kind() == "call_expression" {
-            collect_ts_js_call(ctx, cur, enclosing_fn);
-        }
-        let mut cursor = cur.walk();
-        for child in cur.children(&mut cursor) {
-            stack.push(child);
-        }
-    }
+    walk_nodes(ctx, node, enclosing_fn, collect_ts_js_call);
 }
 
 fn collect_ts_js_call(ctx: &mut ExtractCtx<'_>, node: Node<'_>, enclosing_fn: Option<&str>) {
+    if node.kind() != "call_expression" {
+        return;
+    }
     let Some(func) = node.child_by_field_name("function") else {
         return;
     };
-    let target = match func.kind() {
-        "identifier" => ctx.slice(func).trim().to_owned(),
-        "member_expression" => match func.child_by_field_name("property") {
-            Some(property) => ctx.slice(property).trim().to_owned(),
-            None => return,
-        },
-        _ => return,
-    };
-    push_call_reference(ctx, enclosing_fn, target);
+    match func.kind() {
+        "identifier" => {
+            push_reference(
+                ctx,
+                ReferenceKind::Calls,
+                enclosing_fn,
+                ctx.slice(func).trim(),
+            );
+        }
+        "member_expression" => {
+            push_member_call(ctx, func, ("object", "property"), &["this"], enclosing_fn);
+        }
+        _ => {}
+    }
 }
 
 // ---------------------------------------------------------------------------
@@ -1406,7 +1378,7 @@ fn extract_python_function(
     let scope = SymbolScope::new(prefix, parent_qualified, python_visibility(name));
     let qname = scope.push_named(ctx, raw_node, ts_symbol_kind(name), name);
     if let Some(body) = node.child_by_field_name("body") {
-        collect_python_calls(ctx, body, qname.as_deref());
+        walk_nodes(ctx, body, qname.as_deref(), collect_python_call);
     }
 }
 
@@ -1437,7 +1409,7 @@ fn push_python_supers(ctx: &mut ExtractCtx<'_>, supers: Node<'_>, owner: &str) {
     let mut cursor = supers.walk();
     for sup in supers.children(&mut cursor) {
         if matches!(sup.kind(), "identifier" | "attribute") {
-            push_implements_reference(ctx, sup, owner);
+            push_implements(ctx, owner, ctx.slice(sup).trim());
         }
     }
 }
@@ -1461,18 +1433,6 @@ fn extract_python_type_alias(
     }
 }
 
-fn push_python_import(ctx: &mut ExtractCtx<'_>, parent_qualified: Option<&str>, target: &str) {
-    if target.is_empty() {
-        return;
-    }
-    ctx.references.push(ParsedReference {
-        kind: ReferenceKind::Imports,
-        source_symbol: parent_qualified.map(str::to_owned),
-        source_override: None,
-        target: target.to_owned(),
-    });
-}
-
 fn extract_python_import(ctx: &mut ExtractCtx<'_>, node: Node<'_>, parent_qualified: Option<&str>) {
     let mut cursor = node.walk();
     for child in node.children(&mut cursor) {
@@ -1486,7 +1446,7 @@ fn extract_python_import(ctx: &mut ExtractCtx<'_>, node: Node<'_>, parent_qualif
             None
         };
         if let Some(target) = target {
-            push_python_import(ctx, parent_qualified, target);
+            push_reference(ctx, ReferenceKind::Imports, parent_qualified, target);
         }
     }
 }
@@ -1497,46 +1457,47 @@ fn extract_python_import_from(
     parent_qualified: Option<&str>,
 ) {
     if let Some(module) = node.child_by_field_name("module_name") {
-        let target = ctx.slice(module).trim();
-        push_python_import(ctx, parent_qualified, target);
-    }
-}
-
-fn collect_python_calls(ctx: &mut ExtractCtx<'_>, node: Node<'_>, enclosing_fn: Option<&str>) {
-    let mut stack = vec![node];
-    while let Some(cur) = stack.pop() {
-        if cur.kind() == "call" {
-            collect_python_call(ctx, cur, enclosing_fn);
-        }
-        let mut cursor = cur.walk();
-        for child in cur.children(&mut cursor) {
-            stack.push(child);
-        }
+        push_reference(
+            ctx,
+            ReferenceKind::Imports,
+            parent_qualified,
+            ctx.slice(module).trim(),
+        );
     }
 }
 
 fn collect_python_call(ctx: &mut ExtractCtx<'_>, node: Node<'_>, enclosing_fn: Option<&str>) {
+    if node.kind() != "call" {
+        return;
+    }
     let Some(func) = node.child_by_field_name("function") else {
         return;
     };
-    let target = match func.kind() {
-        "identifier" => ctx.slice(func).trim().to_owned(),
-        "attribute" => match func.child_by_field_name("attribute") {
-            Some(attribute) => ctx.slice(attribute).trim().to_owned(),
-            None => return,
-        },
-        _ => return,
-    };
-    push_call_reference(ctx, enclosing_fn, target);
+    match func.kind() {
+        "identifier" => {
+            push_reference(
+                ctx,
+                ReferenceKind::Calls,
+                enclosing_fn,
+                ctx.slice(func).trim(),
+            );
+        }
+        "attribute" => {
+            push_member_call(
+                ctx,
+                func,
+                ("object", "attribute"),
+                &["self", "cls"],
+                enclosing_fn,
+            );
+        }
+        _ => {}
+    }
 }
 
 // ---------------------------------------------------------------------------
 // Nix extraction
 // ---------------------------------------------------------------------------
-
-fn extract_nix(ctx: &mut ExtractCtx<'_>, root: Node<'_>, prefix: &[String]) {
-    collect_nix_node(ctx, root, prefix, None);
-}
 
 fn collect_nix_node(
     ctx: &mut ExtractCtx<'_>,
@@ -1634,7 +1595,7 @@ impl<'a> NixWalk<'a> {
         name: &str,
         expression: Node<'a>,
     ) {
-        let scope = SymbolScope::new(&self.prefix, parent.as_deref(), nix_visibility(name));
+        let scope = SymbolScope::new(&self.prefix, parent.as_deref(), python_visibility(name));
         let qname = scope.push_named(ctx, node, SymbolKind::Fn, name);
         collect_nix_calls_and_imports(ctx, expression, qname.as_deref());
     }
@@ -1647,7 +1608,7 @@ impl<'a> NixWalk<'a> {
         name: &str,
         body: Node<'a>,
     ) {
-        let scope = SymbolScope::new(&self.prefix, parent.as_deref(), nix_visibility(name));
+        let scope = SymbolScope::new(&self.prefix, parent.as_deref(), python_visibility(name));
         let qname = scope.push_named(ctx, node, SymbolKind::Module, name);
         self.prefix.push(name.to_owned());
         self.stack.push(NixFrame::PopPrefix);
@@ -1656,14 +1617,6 @@ impl<'a> NixWalk<'a> {
             body,
             qname.map(std::sync::Arc::<str>::from),
         );
-    }
-}
-
-fn nix_visibility(name: &str) -> Visibility {
-    if name.starts_with('_') {
-        Visibility::Private
-    } else {
-        Visibility::Public
     }
 }
 
@@ -1699,19 +1652,13 @@ fn collect_nix_calls_and_imports(
     node: Node<'_>,
     enclosing_fn: Option<&str>,
 ) {
-    let mut stack = vec![node];
-    while let Some(cur) = stack.pop() {
-        if cur.kind() == "apply_expression" {
-            collect_nix_apply(ctx, cur, enclosing_fn);
-        }
-        let mut cursor = cur.walk();
-        for child in cur.children(&mut cursor) {
-            stack.push(child);
-        }
-    }
+    walk_nodes(ctx, node, enclosing_fn, collect_nix_apply);
 }
 
 fn collect_nix_apply(ctx: &mut ExtractCtx<'_>, node: Node<'_>, enclosing_fn: Option<&str>) {
+    if node.kind() != "apply_expression" {
+        return;
+    }
     let Some(func) = node.child_by_field_name("function") else {
         return;
     };
@@ -1720,23 +1667,15 @@ fn collect_nix_apply(ctx: &mut ExtractCtx<'_>, node: Node<'_>, enclosing_fn: Opt
     if ftext == "import"
         && let Some(a) = arg
     {
-        push_nix_import(ctx, a, enclosing_fn);
+        push_reference(
+            ctx,
+            ReferenceKind::Imports,
+            enclosing_fn,
+            ctx.slice(a).trim(),
+        );
         return;
     }
     push_nix_call(ctx, func, ftext, enclosing_fn);
-}
-
-fn push_nix_import(ctx: &mut ExtractCtx<'_>, node: Node<'_>, enclosing_fn: Option<&str>) {
-    let target = ctx.slice(node).trim().to_owned();
-    if target.is_empty() {
-        return;
-    }
-    ctx.references.push(ParsedReference {
-        kind: ReferenceKind::Imports,
-        source_symbol: enclosing_fn.map(str::to_owned),
-        source_override: None,
-        target,
-    });
 }
 
 fn push_nix_call(
@@ -1745,15 +1684,15 @@ fn push_nix_call(
     ftext: &str,
     enclosing_fn: Option<&str>,
 ) {
-    let target = match func.kind() {
-        "variable_expression" => ftext.to_owned(),
+    let (kind, target) = match func.kind() {
+        "variable_expression" => (ReferenceKind::Calls, ftext),
         "select_expression" => match func.child_by_field_name("attrpath") {
-            Some(attrpath) => ctx.slice(attrpath).trim().to_owned(),
+            Some(attrpath) => (ReferenceKind::MethodCalls, ctx.slice(attrpath).trim()),
             None => return,
         },
         _ => return,
     };
-    push_call_reference(ctx, enclosing_fn, target);
+    push_reference(ctx, kind, enclosing_fn, target);
 }
 
 fn unquote(raw: &str) -> String {
@@ -1912,11 +1851,7 @@ impl RepoSymbolTable {
     ) -> RecordId {
         r.source_symbol
             .as_deref()
-            .and_then(|q| {
-                self.by_file_qname
-                    .get(&parsed.path)
-                    .and_then(|by_qname| by_qname.get(q))
-            })
+            .and_then(|q| self.local_symbol((&parsed.path, q)))
             .map_or(fallback, |s| s.record_id)
     }
 
@@ -1929,7 +1864,9 @@ impl RepoSymbolTable {
         for r in &parsed.references {
             match r.kind {
                 ReferenceKind::Imports => {}
-                ReferenceKind::Calls => {
+                ReferenceKind::Calls
+                | ReferenceKind::SelfMethodCalls
+                | ReferenceKind::MethodCalls => {
                     self.resolve_call_edge(parsed, imported_files, r, edges);
                 }
                 ReferenceKind::Implements => {
@@ -1985,12 +1922,47 @@ impl RepoSymbolTable {
         r: &ParsedReference,
     ) -> Option<(&'a IndexedSymbolRef, &'a IndexedSymbolRef)> {
         let src_qname = r.source_symbol.as_deref()?;
-        let src_sym = self
-            .by_file_qname
-            .get(&parsed.path)
-            .and_then(|by_qname| by_qname.get(src_qname))?;
-        let dst_sym = self.resolve_symbol(parsed, imported_files, &r.target)?;
+        let src_sym = self.local_symbol((&parsed.path, src_qname))?;
+        let dst_sym = match r.kind {
+            ReferenceKind::Calls => self.resolve_symbol(parsed, imported_files, &r.target)?,
+            ReferenceKind::SelfMethodCalls => {
+                self.resolve_self_method(parsed, src_sym, &r.target)?
+            }
+            ReferenceKind::MethodCalls => self.resolve_local_method(parsed, &r.target)?,
+            ReferenceKind::Imports | ReferenceKind::Implements => return None,
+        };
         Some((src_sym, dst_sym))
+    }
+
+    fn resolve_self_method(
+        &self,
+        parsed: &ParsedFile,
+        src_sym: &IndexedSymbolRef,
+        method_name: &str,
+    ) -> Option<&IndexedSymbolRef> {
+        let (owner, _) = src_sym.qualified_name.rsplit_once("::")?;
+        let candidate = format!("{owner}::{method_name}");
+        let sym = self.local_symbol((&parsed.path, &candidate))?;
+        (sym.kind == SymbolKind::Fn).then_some(sym)
+    }
+
+    fn resolve_local_method(
+        &self,
+        parsed: &ParsedFile,
+        method_name: &str,
+    ) -> Option<&IndexedSymbolRef> {
+        let file_syms = self.by_file_qname.get(&parsed.path)?;
+        let mut matched: Option<&IndexedSymbolRef> = None;
+        for sym in file_syms.values() {
+            if sym.name != method_name || !is_method_symbol(file_syms, sym) {
+                continue;
+            }
+            if matched.is_some() {
+                return None;
+            }
+            matched = Some(sym);
+        }
+        matched
     }
 
     fn resolve_implements_edge(
@@ -2120,6 +2092,21 @@ impl RepoSymbolTable {
             imported_files,
         )
     }
+}
+
+fn is_method_symbol(
+    file_syms: &BTreeMap<String, IndexedSymbolRef>,
+    sym: &IndexedSymbolRef,
+) -> bool {
+    if sym.kind != SymbolKind::Fn {
+        return false;
+    }
+    let Some((owner, _)) = sym.qualified_name.rsplit_once("::") else {
+        return false;
+    };
+    file_syms
+        .get(owner)
+        .is_none_or(|parent| parent.kind != SymbolKind::Module)
 }
 
 fn pick_candidate<'a>(
@@ -2652,9 +2639,7 @@ fn scip_enclosing_id(
         .and_then(|symbol| {
             context
                 .table
-                .by_file_qname
-                .get(&context.doc.relative_path)
-                .and_then(|by_qname| by_qname.get(&symbol.qualified_name))
+                .local_symbol((&context.doc.relative_path, &symbol.qualified_name))
         })
         .map_or(context.file_id, |record| record.record_id)
 }

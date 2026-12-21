@@ -1786,3 +1786,238 @@ pub fn exact_type_caller() {
     );
     Ok(())
 }
+
+fn collect_call_edges_by_label(
+    records: &[mneme_core::RecordEnvelope],
+) -> Result<
+    std::collections::BTreeMap<String, std::collections::BTreeSet<String>>,
+    Box<dyn std::error::Error>,
+> {
+    let entities = entity_facts(records)?;
+    let id_to_label: std::collections::BTreeMap<String, &str> = entities
+        .iter()
+        .map(|e| (e.record.record_id.to_hex(), e.label))
+        .collect();
+    let mut by_caller: std::collections::BTreeMap<String, std::collections::BTreeSet<String>> =
+        std::collections::BTreeMap::new();
+    for rec in records {
+        if rec.kind != mneme_core::RecordKind::Relation {
+            continue;
+        }
+        let rel_type = rec
+            .payload
+            .get("relation-type")
+            .and_then(mneme_core::Value::as_symbol)
+            .map(mneme_core::Symbol::as_str);
+        if rel_type != Some("calls") {
+            continue;
+        }
+        let Some(from_hex) = reference_target_hex(rec.payload.get("from")) else {
+            continue;
+        };
+        let Some(to_hex) = reference_target_hex(rec.payload.get("to")) else {
+            continue;
+        };
+        if let (Some(&from_label), Some(&to_label)) =
+            (id_to_label.get(&from_hex), id_to_label.get(&to_hex))
+        {
+            by_caller
+                .entry(from_label.to_owned())
+                .or_default()
+                .insert(to_label.to_owned());
+        }
+    }
+    Ok(by_caller)
+}
+
+#[test]
+fn receiver_method_calls_do_not_bind_to_free_functions_and_keep_legit_edges()
+-> Result<(), Box<dyn std::error::Error>> {
+    let tmp = tempfile::tempdir().expect("tempdir");
+    let vault = tmp.path().join("vault");
+    let repo = tmp.path().join("method-precision-repo");
+    std::fs::create_dir_all(&repo)?;
+    init_git_repo(&repo)?;
+
+    write_file(
+        &repo.join("src/free_hubs.rs"),
+        r#"pub fn get() {}
+pub fn take() {}
+pub fn first() {}
+pub fn all() {}
+pub fn starts_with() {}
+pub fn unique_helper() {}
+"#,
+    )?;
+    write_file(
+        &repo.join("src/other.rs"),
+        r#"pub fn helper() {}
+
+pub struct MyType;
+impl MyType {
+    pub fn build() -> Self {
+        Self
+    }
+}
+"#,
+    )?;
+    write_file(
+        &repo.join("src/lib.rs"),
+        r#"mod free_hubs;
+mod other;
+
+use std::collections::BTreeMap;
+
+pub fn local_get() {}
+
+pub fn method_caller(map: &BTreeMap<u8, u8>, opt: &mut Option<u8>, slice: &[u8], s: &str) {
+    let _ = map.get(&1);
+    let _ = map.local_get();
+    let _ = opt.take();
+    let _ = slice.first();
+    let _ = slice.iter().all(|&x| x > 0);
+    let _ = s.starts_with("a");
+    free_hubs::unique_helper();
+    other::helper();
+    let _ = other::MyType::build();
+}
+
+pub fn bare_free_caller() {
+    unique_helper();
+    let _ = MyType::build();
+}
+
+pub struct Service;
+impl Service {
+    pub fn run(&self) {
+        self.inner_helper();
+    }
+
+    fn inner_helper(&self) {}
+}
+
+pub struct OtherService;
+impl OtherService {
+    fn inner_helper(&self) {}
+}
+"#,
+    )?;
+    write_file(
+        &repo.join("web/client.ts"),
+        r#"export class TsWorker {
+    run(s: string) {
+        s.starts_with("a");
+        this.ts_inner();
+    }
+
+    ts_inner() {}
+}
+"#,
+    )?;
+    write_file(
+        &repo.join("py/client.py"),
+        r#"class PyWorker:
+    def run(self, d):
+        d.get("k")
+        self.py_inner()
+
+    def py_inner(self):
+        return 1
+"#,
+    )?;
+
+    run_git(&repo, &["add", "."])?;
+    run_git(&repo, &["commit", "-m", "rev1"])?;
+
+    let vault_str = vault.to_str().ok_or("utf8 vault")?;
+    let repo_str = repo.to_str().ok_or("utf8 repo")?;
+    assert!(
+        run_mneme(&["workspace", "init", vault_str])?
+            .status
+            .success()
+    );
+    let indexed = run_mneme(&[
+        "code",
+        "index",
+        vault_str,
+        repo_str,
+        "--scope",
+        "project:code",
+        "--repo",
+        "method-precision-repo",
+    ])?;
+    assert!(
+        indexed.status.success(),
+        "index failed: {}",
+        String::from_utf8_lossy(&indexed.stderr)
+    );
+
+    let ws = open_ws(&vault)?;
+    let snap = ws.snapshot()?;
+    let calls = collect_call_edges_by_label(&snap.records)?;
+
+    let method_caller_targets = calls
+        .get("method_caller")
+        .ok_or("missing method_caller edges")?;
+    for forbidden in ["get", "local_get", "take", "first", "all", "starts_with"] {
+        assert!(
+            !method_caller_targets.contains(forbidden),
+            "receiver method call must not link to free function {forbidden}; got {method_caller_targets:?}"
+        );
+    }
+    for expected in ["unique_helper", "helper", "MyType::build"] {
+        assert!(
+            method_caller_targets.contains(expected),
+            "expected legitimate call edge to {expected}; got {method_caller_targets:?}"
+        );
+    }
+
+    let bare_targets = calls
+        .get("bare_free_caller")
+        .ok_or("missing bare_free_caller edges")?;
+    assert!(
+        bare_targets.contains("unique_helper"),
+        "genuine bare free-function call must resolve; got {bare_targets:?}"
+    );
+    assert!(
+        bare_targets.contains("MyType::build"),
+        "qualified type call MyType::build() must resolve; got {bare_targets:?}"
+    );
+
+    let service_targets = calls
+        .get("Service::run")
+        .ok_or("missing Service::run edges")?;
+    assert!(
+        service_targets.contains("Service::inner_helper"),
+        "intra-file self.inner_helper() must resolve to Service::inner_helper; got {service_targets:?}"
+    );
+    assert!(
+        !service_targets.contains("OtherService::inner_helper"),
+        "self.inner_helper() must not bind to OtherService::inner_helper; got {service_targets:?}"
+    );
+
+    let ts_targets = calls
+        .get("TsWorker::run")
+        .ok_or("missing TsWorker::run edges")?;
+    assert!(
+        ts_targets.contains("TsWorker::ts_inner"),
+        "intra-file this.ts_inner() must resolve; got {ts_targets:?}"
+    );
+    assert!(
+        !ts_targets.contains("starts_with"),
+        "TS member call must not link to cross-file free fn starts_with; got {ts_targets:?}"
+    );
+
+    let py_targets = calls
+        .get("PyWorker::run")
+        .ok_or("missing PyWorker::run edges")?;
+    assert!(
+        py_targets.contains("PyWorker::py_inner"),
+        "intra-file self.py_inner() must resolve; got {py_targets:?}"
+    );
+    assert!(
+        !py_targets.contains("get"),
+        "Python attribute call must not link to cross-file free fn get; got {py_targets:?}"
+    );
+    Ok(())
+}
