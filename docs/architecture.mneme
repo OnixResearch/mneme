@@ -32,7 +32,7 @@ propose c_mneme_desktop: mneme-desktop crate_layer native-desktop-shell source "
 ratify c_mneme_desktop by architecture-owner because "Native desktop UI shell (feature-gated out of headless CI)"
 
 # Locked upstream dependency pins and repository policy invariants.
-propose c_engine_pin: mneme-core engine_pin cf19c9034ed73dd5f23c5b9aa15147ba17fba67a source "Cargo.toml"
+propose c_engine_pin: mneme-core engine_pin fea44148eeb2fc924f763a69a101245949156377 source "Cargo.toml"
 ratify c_engine_pin by release-owner because "Exact locked OnixResearch/mneme-core engine revision"
 
 propose c_octet_pin: octet octet_pin 85444553f272409f657d074d6d9fbf50dd42650c source "flake.nix"

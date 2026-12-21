@@ -8,9 +8,9 @@
     "repository": "OnixResearch/mneme",
     "engine_repository": "OnixResearch/mneme-core",
     "engine_pin": {
-      "revision": "cf19c9034ed73dd5f23c5b9aa15147ba17fba67a",
-      "nar_hash": "sha256-M0l3aOi1aAwS5HMNRJ+OiId8cgsJ1lvc6821kgPrWnw=",
-      "source": "git+https://github.com/OnixResearch/mneme-core.git?rev=cf19c9034ed73dd5f23c5b9aa15147ba17fba67a#cf19c9034ed73dd5f23c5b9aa15147ba17fba67a"
+      "revision": "fea44148eeb2fc924f763a69a101245949156377",
+      "nar_hash": "sha256-DPKeMLQfuqlGzrKL+CdH9TEOC4fLkVC5lVzebLuxiZs=",
+      "source": "git+https://github.com/OnixResearch/mneme-core.git?rev=fea44148eeb2fc924f763a69a101245949156377#fea44148eeb2fc924f763a69a101245949156377"
     },
     "spec_path": "openspec/specs/verified-decision-kernel/spec.md",
     "spec_sha256": "c4baefe7ceadd7a9e5821cd15f8e78903eb754892c210ff6574f70bbd404a415",
@@ -762,5 +762,5 @@
     }
   ],
   "history": [],
-  "receipt_blake3": "cefe157897650e2de945025310f733fff31b3a963a20009a58115fb9295b1877"
+  "receipt_blake3": "39565ad57cc2abf1b35e2e5b84af63b4d81e7077285d382ba036a0003095ddd4"
 }

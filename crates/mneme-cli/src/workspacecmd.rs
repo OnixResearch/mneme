@@ -650,10 +650,10 @@ fn mixed_scope_warnings(
     if record_count == 0 {
         return Vec::new();
     }
-    let Ok(snapshot) = workspace.snapshot() else {
+    let Ok(counts) = workspace.active_scope_counts() else {
         return Vec::new();
     };
-    scopes_by_local(&snapshot.records)
+    scopes_by_local(&counts)
         .into_iter()
         .filter(|(_, classes)| classes.len() > 1)
         .map(|(local, classes)| mixed_scope_warning(local, &classes))
@@ -663,16 +663,16 @@ fn mixed_scope_warnings(
 type ScopeClassCounts<'a> = std::collections::BTreeMap<&'a str, usize>;
 
 fn scopes_by_local(
-    records: &[mneme_core::RecordEnvelope],
+    counts: &std::collections::BTreeMap<mneme_core::ScopeId, usize>,
 ) -> std::collections::BTreeMap<&str, ScopeClassCounts<'_>> {
     let mut by_local = std::collections::BTreeMap::<_, ScopeClassCounts<'_>>::new();
-    for record in records {
-        let count = by_local
-            .entry(record.scope.local())
+    for (scope, count) in counts {
+        let entry = by_local
+            .entry(scope.local())
             .or_default()
-            .entry(record.scope.class().symbol())
+            .entry(scope.class().symbol())
             .or_insert(0);
-        *count = count.saturating_add(1);
+        *entry = entry.saturating_add(*count);
     }
     by_local
 }
