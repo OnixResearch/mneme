@@ -18,19 +18,19 @@ pub(crate) fn since(started: std::time::Instant) -> std::time::Duration {
 }
 
 /// Saturate a measured quantity at the report's `u64` limit.
-#[allow(unknown_lints, unchecked_narrowing)] // the range comparison proves the cast fits
 pub(crate) fn saturate(value: u128) -> u64 {
-    if value > u128::from(u64::MAX) {
-        u64::MAX
-    } else {
-        value as u64
-    }
+    let Ok(narrow) = u64::try_from(value) else {
+        return u64::MAX;
+    };
+    narrow
 }
 
 /// Widen a host count to the report's `u64` counter type.
-#[allow(unknown_lints, platform_dependent_cast, unchecked_narrowing)] // supported targets have at most 64-bit usize, so the widening is exact
 pub(crate) fn count(value: usize) -> u64 {
-    value as u64
+    let Ok(narrow) = u64::try_from(value) else {
+        return u64::MAX;
+    };
+    narrow
 }
 
 /// Whole microseconds in `duration`, saturated at the report limit.

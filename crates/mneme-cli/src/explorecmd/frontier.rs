@@ -596,42 +596,53 @@ fn collect_cross_scope_entity_sparks(
         }
     }
 
+    let context = EntityGroupSparkContext {
+        vault_name,
+        scope_filter,
+        linked_pairs,
+    };
     for (ext, group) in by_ext_id {
         emit_entity_group_sparks(
-            vault_name,
-            scope_filter,
-            &ext,
+            &context,
+            EntityGroupSpec {
+                key: &ext,
+                score: 6.2,
+                reason_text: "shared external-id across distinct scopes without explicit relation",
+            },
             &group,
-            linked_pairs,
-            6.2,
-            "shared external-id across distinct scopes without explicit relation",
             out,
         );
     }
     for (norm_label, group) in by_label {
         emit_entity_group_sparks(
-            vault_name,
-            scope_filter,
-            &norm_label,
+            &context,
+            EntityGroupSpec {
+                key: &norm_label,
+                score: 4.8,
+                reason_text: "shared entity label across distinct scopes without explicit relation",
+            },
             &group,
-            linked_pairs,
-            4.8,
-            "shared entity label across distinct scopes without explicit relation",
             out,
         );
     }
 }
 
-// octet-allow: internal helper forwarding already-borrowed frontier scan context
-#[allow(clippy::too_many_arguments)]
-fn emit_entity_group_sparks(
-    vault_name: &str,
-    scope_filter: Option<&mneme_core::ScopeId>,
-    key: &str,
-    group: &[&mneme_store::EntityMetadata],
-    linked_pairs: &std::collections::BTreeSet<(mneme_core::RecordId, mneme_core::RecordId)>,
+struct EntityGroupSparkContext<'a> {
+    vault_name: &'a str,
+    scope_filter: Option<&'a mneme_core::ScopeId>,
+    linked_pairs: &'a std::collections::BTreeSet<(mneme_core::RecordId, mneme_core::RecordId)>,
+}
+
+struct EntityGroupSpec<'a> {
+    key: &'a str,
     score: f64,
-    reason_text: &str,
+    reason_text: &'a str,
+}
+
+fn emit_entity_group_sparks(
+    context: &EntityGroupSparkContext<'_>,
+    spec: EntityGroupSpec<'_>,
+    group: &[&mneme_store::EntityMetadata],
     out: &mut std::collections::BTreeMap<String, NearBridgeSpark>,
 ) {
     if group.len() < 2 {
@@ -642,18 +653,21 @@ fn emit_entity_group_sparks(
             if left.scope == right.scope {
                 continue;
             }
-            if let Some(target_scope) = scope_filter
+            if let Some(target_scope) = context.scope_filter
                 && left.scope != *target_scope
                 && right.scope != *target_scope
             {
                 continue;
             }
-            if linked_pairs.contains(&(left.record_id, right.record_id)) {
+            if context
+                .linked_pairs
+                .contains(&(left.record_id, right.record_id))
+            {
                 continue;
             }
             let dedup_key = format!(
                 "cs-ent:{}:{}:{}",
-                key,
+                spec.key,
                 left.record_id.to_hex(),
                 right.record_id.to_hex()
             );
@@ -662,21 +676,21 @@ fn emit_entity_group_sparks(
                 dedup_key,
                 NearBridgeSpark {
                     kind: "cross_scope_entity",
-                    bridge_key: key.to_owned(),
-                    score: round4(score),
+                    bridge_key: spec.key.to_owned(),
+                    score: round4(spec.score),
                     left: SparkEndpoint {
-                        vault: vault_name.to_owned(),
+                        vault: context.vault_name.to_owned(),
                         scope: left.scope.to_string(),
                         record_id: left.record_id.to_hex(),
                         label: left.label.clone(),
                     },
                     right: SparkEndpoint {
-                        vault: vault_name.to_owned(),
+                        vault: context.vault_name.to_owned(),
                         scope: right.scope.to_string(),
                         record_id: right.record_id.to_hex(),
                         label: right.label.clone(),
                     },
-                    reason: format!("{reason_text}: '{key}'"),
+                    reason: format!("{}: '{}'", spec.reason_text, spec.key),
                 },
             );
         }

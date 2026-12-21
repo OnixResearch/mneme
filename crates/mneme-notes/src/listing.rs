@@ -114,7 +114,7 @@ pub fn window(viewport: Viewport, row_height: f32, rows: usize) -> Window {
 
 /// Whole rows of `row_height` that fit in `length` pixels; zero for a
 /// negative or non-finite length.
-#[allow(unknown_lints, unchecked_narrowing, platform_dependent_cast)] // a float-to-integer cast saturates, and the value is finite and positive
+#[allow(unknown_lints, platform_dependent_cast)] // a float-to-integer cast saturates, and the value is finite and positive
 fn rows_in(length: f32, row_height: f32) -> usize {
     let rows = (length / row_height).floor();
     if !rows.is_finite() || rows <= 0.0 {
@@ -124,7 +124,7 @@ fn rows_in(length: f32, row_height: f32) -> usize {
 }
 
 /// The height of `rows` rows.
-#[allow(unknown_lints, unchecked_narrowing, platform_dependent_cast)] // a row count above f32 precision only blurs the spacer height
+#[allow(unknown_lints, platform_dependent_cast)] // a row count above f32 precision only blurs the spacer height
 const fn extent(rows: usize, row_height: f32) -> f32 {
     rows as f32 * row_height
 }

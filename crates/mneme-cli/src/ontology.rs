@@ -873,7 +873,14 @@ fn positive_body_atoms(rule: &mneme_datalog::Rule) -> Vec<&mneme_datalog::Atom> 
         .iter()
         .filter_map(|lit| match lit {
             mneme_datalog::Literal::Positive(atom) => Some(atom),
-            _ => None,
+            mneme_datalog::Literal::Negative(_)
+            | mneme_datalog::Literal::Compare { .. }
+            | mneme_datalog::Literal::Aggregate { .. }
+            | mneme_datalog::Literal::Allen { .. }
+            | mneme_datalog::Literal::Since { .. }
+            | mneme_datalog::Literal::DiamondMinus { .. }
+            | mneme_datalog::Literal::BoxMinus { .. }
+            | mneme_datalog::Literal::Forbidden(_) => None,
         })
         .collect()
 }

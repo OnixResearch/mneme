@@ -641,64 +641,96 @@ pub fn explain_why_not(request: &WhyNotRequest) -> Result<WhyNotReport, UiError>
 }
 
 fn classify_reason(
-    reason: &mneme_datalog::MissingReason,
+    root: &mneme_datalog::MissingReason,
     missing_witnesses: &mut Vec<WhyNotReasonSummary>,
     undefeated_defeaters: &mut Vec<WhyNotReasonSummary>,
     blocking_rules: &mut BTreeSet<String>,
-    depth: u32,
+    root_depth: u32,
 ) {
-    if depth > MAX_WHY_NOT_DEPTH {
-        return;
-    }
-    if let Some(rule_id) = reason.rule_id.as_ref() {
-        blocking_rules.insert(rule_id.clone());
-    }
-    match reason.kind {
-        mneme_datalog::MissingReasonKind::MissingBaseFact
-        | mneme_datalog::MissingReasonKind::MissingDerivedFact
-        | mneme_datalog::MissingReasonKind::MissingExistentialMatch => {
-            missing_witnesses.push(summarize_reason(reason, depth));
+    let mut stack = vec![(root, root_depth)];
+    while let Some((reason, depth)) = stack.pop() {
+        if depth > MAX_WHY_NOT_DEPTH {
+            continue;
         }
-        mneme_datalog::MissingReasonKind::BlockingNegation => {
-            undefeated_defeaters.push(summarize_reason(reason, depth));
+        if let Some(rule_id) = reason.rule_id.as_ref() {
+            blocking_rules.insert(rule_id.clone());
         }
-        mneme_datalog::MissingReasonKind::UnmetConstraint
-        | mneme_datalog::MissingReasonKind::HeadMismatch
-        | mneme_datalog::MissingReasonKind::NoDefiningRules
-        | mneme_datalog::MissingReasonKind::BudgetCutoff
-        | mneme_datalog::MissingReasonKind::Cycle => {}
-    }
-    for cause in &reason.causes {
-        classify_reason(
-            cause,
-            missing_witnesses,
-            undefeated_defeaters,
-            blocking_rules,
-            depth.saturating_add(1),
-        );
+        match reason.kind {
+            mneme_datalog::MissingReasonKind::MissingBaseFact
+            | mneme_datalog::MissingReasonKind::MissingDerivedFact
+            | mneme_datalog::MissingReasonKind::MissingExistentialMatch => {
+                missing_witnesses.push(summarize_reason(reason, depth));
+            }
+            mneme_datalog::MissingReasonKind::BlockingNegation => {
+                undefeated_defeaters.push(summarize_reason(reason, depth));
+            }
+            mneme_datalog::MissingReasonKind::UnmetConstraint
+            | mneme_datalog::MissingReasonKind::HeadMismatch
+            | mneme_datalog::MissingReasonKind::NoDefiningRules
+            | mneme_datalog::MissingReasonKind::BudgetCutoff
+            | mneme_datalog::MissingReasonKind::Cycle => {}
+        }
+        let next_depth = depth.saturating_add(1);
+        for cause in reason.causes.iter().rev() {
+            stack.push((cause, next_depth));
+        }
     }
 }
 
-fn summarize_reason(reason: &mneme_datalog::MissingReason, depth: u32) -> WhyNotReasonSummary {
-    let causes = if depth >= MAX_WHY_NOT_DEPTH {
-        Vec::new()
-    } else {
-        reason
-            .causes
-            .iter()
-            .map(|cause| summarize_reason(cause, depth.saturating_add(1)))
-            .collect()
-    };
-    WhyNotReasonSummary {
-        kind: reason.kind.name().to_owned(),
-        rule_id: reason.rule_id.clone(),
-        predicate: reason.predicate.clone(),
-        terms: reason.terms.iter().map(render_term).collect(),
-        detail: reason.detail.clone(),
-        blocker_epistemic: reason
-            .blocker_epistemic
-            .map(|status| status.name().to_owned()),
-        causes,
+fn summarize_reason(root: &mneme_datalog::MissingReason, root_depth: u32) -> WhyNotReasonSummary {
+    enum Step<'a> {
+        Visit(&'a mneme_datalog::MissingReason, u32),
+        Build(&'a mneme_datalog::MissingReason, usize),
+    }
+
+    let mut stack = vec![Step::Visit(root, root_depth)];
+    let mut completed: Vec<WhyNotReasonSummary> = Vec::new();
+    while let Some(step) = stack.pop() {
+        match step {
+            Step::Visit(reason, depth) => {
+                let child_count = if depth >= MAX_WHY_NOT_DEPTH {
+                    0
+                } else {
+                    reason.causes.len()
+                };
+                stack.push(Step::Build(reason, child_count));
+                if child_count > 0 {
+                    let next_depth = depth.saturating_add(1);
+                    for cause in reason.causes.iter().rev() {
+                        stack.push(Step::Visit(cause, next_depth));
+                    }
+                }
+            }
+            Step::Build(reason, child_count) => {
+                let split_at = completed.len().saturating_sub(child_count);
+                let causes = completed.split_off(split_at);
+                completed.push(WhyNotReasonSummary {
+                    kind: reason.kind.name().to_owned(),
+                    rule_id: reason.rule_id.clone(),
+                    predicate: reason.predicate.clone(),
+                    terms: reason.terms.iter().map(render_term).collect(),
+                    detail: reason.detail.clone(),
+                    blocker_epistemic: reason
+                        .blocker_epistemic
+                        .map(|status| status.name().to_owned()),
+                    causes,
+                });
+            }
+        }
+    }
+    match completed.pop() {
+        Some(summary) => summary,
+        None => WhyNotReasonSummary {
+            kind: root.kind.name().to_owned(),
+            rule_id: root.rule_id.clone(),
+            predicate: root.predicate.clone(),
+            terms: root.terms.iter().map(render_term).collect(),
+            detail: root.detail.clone(),
+            blocker_epistemic: root
+                .blocker_epistemic
+                .map(|status| status.name().to_owned()),
+            causes: Vec::new(),
+        },
     }
 }
 

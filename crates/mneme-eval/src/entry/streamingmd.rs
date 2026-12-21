@@ -508,6 +508,11 @@ fn partition_seeded_chunks(
     max_chunk_bytes: u32,
 ) -> Result<Vec<&[u8]>, StreamingMdError> {
     let cap = u64::from(max_chunk_bytes);
+    if cap == 0 {
+        return Err(StreamingMdError::InvalidConfig(
+            "max_chunk_bytes must be positive".to_owned(),
+        ));
+    }
     let mut state = seed;
     let mut cursor = 0_usize;
     let mut chunks = Vec::new();

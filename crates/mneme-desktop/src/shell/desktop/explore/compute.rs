@@ -6,18 +6,17 @@
 //! synchronously in unit tests and `--render-shell`.
 
 use super::super::views::explore::dto::{
-    BridgeSpark as UiBridgeSpark, CounterfactualImpact, CounterfactualView, FrontierSeverity,
-    LivingQueryBlock, LivingQueryStatus, ResonanceKind as UiResonanceKind, ResonanceMatch,
-    TensionHotspot as UiTensionHotspot, UnboundGoldItem, VaultAtlasBadge,
-    VaultStatus as UiVaultStatus, WeatherRevisionCell, display_count,
+    self, CounterfactualImpact, CounterfactualView, FrontierSeverity, LivingQueryBlock,
+    LivingQueryStatus, ResonanceMatch, UnboundGoldItem, VaultAtlasBadge, WeatherRevisionCell,
+    display_count,
 };
-use mneme_desktop::model::explore as model;
+use mneme_desktop::model;
 use std::path::{Path, PathBuf};
 
 pub(in crate::shell::desktop) struct FrontierData {
     pub(super) revision_label: String,
-    pub(super) tensions: Vec<UiTensionHotspot>,
-    pub(super) sparks: Vec<UiBridgeSpark>,
+    pub(super) tensions: Vec<dto::TensionHotspot>,
+    pub(super) sparks: Vec<dto::BridgeSpark>,
     pub(super) unbound_gold: Vec<UnboundGoldItem>,
 }
 
@@ -46,7 +45,7 @@ pub(in crate::shell::desktop) enum ExplorePayload {
     WhyNot {
         predicate: String,
         raw_terms: Vec<String>,
-        result: Result<model::WhyNotReport, String>,
+        result: Result<model::explore::WhyNotReport, String>,
     },
 }
 
@@ -54,11 +53,11 @@ pub(super) fn canonical_path(path: &Path) -> PathBuf {
     std::fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf())
 }
 
-pub(super) fn load_default_atlas() -> model::VaultAtlas {
+pub(super) fn load_default_atlas() -> model::explore::VaultAtlas {
     let xdg = std::env::var_os("XDG_CONFIG_HOME").map(PathBuf::from);
     let home = std::env::var_os("HOME").map(PathBuf::from);
-    model::VaultAtlas::default_path(xdg.as_deref(), home.as_deref())
-        .and_then(|path| model::VaultAtlas::load_optional(&path).ok())
+    model::explore::VaultAtlas::default_path(xdg.as_deref(), home.as_deref())
+        .and_then(|path| model::explore::VaultAtlas::load_optional(&path).ok())
         .unwrap_or_default()
 }
 
@@ -75,7 +74,7 @@ pub(super) fn compute_resonance_payload(
 ) -> ExplorePayload {
     let active_canon = canonical_path(&root);
     let atlas = load_default_atlas();
-    let summaries = model::inspect_atlas(&atlas);
+    let summaries = model::explore::inspect_atlas(&atlas);
     let vaults: Vec<VaultAtlasBadge> = summaries
         .into_iter()
         .filter(|s| s.name != active_name && canonical_path(&s.path) != active_canon)
@@ -83,8 +82,8 @@ pub(super) fn compute_resonance_payload(
             name: s.name,
             role: s.role.unwrap_or_else(|| "peer".to_owned()),
             status: match s.status {
-                model::VaultStatusKind::Available => UiVaultStatus::Online,
-                model::VaultStatusKind::Unavailable => UiVaultStatus::Unavailable {
+                model::explore::VaultStatusKind::Available => dto::VaultStatus::Online,
+                model::explore::VaultStatusKind::Unavailable => dto::VaultStatus::Unavailable {
                     reason: s
                         .unavailable_reason
                         .unwrap_or_else(|| "unavailable".to_owned()),
@@ -98,7 +97,7 @@ pub(super) fn compute_resonance_payload(
     let (target_label, target) = if !query.is_empty() {
         (
             format!("query: {query}"),
-            model::ResonanceTarget::Query {
+            model::explore::ResonanceTarget::Query {
                 text: query,
                 entity_labels: Vec::new(),
                 external_ids: Vec::new(),
@@ -107,7 +106,7 @@ pub(super) fn compute_resonance_payload(
     } else if let Some(doc_id) = doc_id {
         (
             format!("note {}", short_hex(&doc_id.to_hex())),
-            model::ResonanceTarget::Document {
+            model::explore::ResonanceTarget::Document {
                 root,
                 scope,
                 document: doc_id,
@@ -123,14 +122,14 @@ pub(super) fn compute_resonance_payload(
         };
     };
 
-    let req = model::ResonanceRequest {
+    let req = model::explore::ResonanceRequest {
         target,
         atlas,
         scope_filter: None,
         limit: 12,
         exclude_vault_name: Some(active_name),
     };
-    let result = model::query_resonance(&req)
+    let result = model::explore::query_resonance(&req)
         .map(|report| {
             let matches = report
                 .hits
@@ -139,8 +138,8 @@ pub(super) fn compute_resonance_payload(
                     vault: hit.vault,
                     scope: hit.scope.to_string(),
                     kind: match hit.kind {
-                        model::ResonanceKind::Document => UiResonanceKind::Document,
-                        model::ResonanceKind::Entity => UiResonanceKind::Entity,
+                        model::explore::ResonanceKind::Document => dto::ResonanceKind::Document,
+                        model::explore::ResonanceKind::Entity => dto::ResonanceKind::Entity,
                     },
                     record_id: hit.record_id.to_hex(),
                     path: hit.path.unwrap_or_default(),
@@ -169,27 +168,27 @@ pub(super) fn compute_frontier_payload(
 ) -> ExplorePayload {
     let atlas = load_default_atlas();
     let scope_label = scope.to_string();
-    let req = model::FrontierRequest {
+    let req = model::explore::FrontierRequest {
         root,
         scope,
         atlas: (!atlas.vaults.is_empty()).then_some(atlas),
         at: None,
         limit_per_lens: 12,
     };
-    let result = model::compute_frontier(&req)
+    let result = model::explore::compute_frontier(&req)
         .map(|report| {
             let rev = short_hex(&report.revision.to_hex()).to_owned();
             let tensions = report
                 .tension_hotspots
                 .into_iter()
-                .map(|t| UiTensionHotspot {
+                .map(|t| dto::TensionHotspot {
                     record_id: t.record_id.to_hex(),
                     label: format!("{} = {}", t.predicate, t.value),
                     kind: t.lifecycle,
                     severity: match t.severity {
-                        model::TensionSeverity::High => FrontierSeverity::Critical,
-                        model::TensionSeverity::Medium => FrontierSeverity::Elevated,
-                        model::TensionSeverity::Low => FrontierSeverity::Opportunity,
+                        model::explore::TensionSeverity::High => FrontierSeverity::Critical,
+                        model::explore::TensionSeverity::Medium => FrontierSeverity::Elevated,
+                        model::explore::TensionSeverity::Low => FrontierSeverity::Opportunity,
                     },
                     independent_roots: t.corroboration_roots,
                     conflict_count: t.defeater_count,
@@ -201,7 +200,7 @@ pub(super) fn compute_frontier_payload(
                 .near_bridge_sparks
                 .into_iter()
                 .enumerate()
-                .map(|(idx, s)| UiBridgeSpark {
+                .map(|(idx, s)| dto::BridgeSpark {
                     id: format!("spark-{idx}"),
                     label: s.label,
                     left_vault: active_name.clone(),
@@ -243,14 +242,14 @@ pub(super) fn compute_frontier_payload(
 
 pub(super) fn compute_weather_payload(root: PathBuf, scope: mneme_core::ScopeId) -> ExplorePayload {
     let scope_label = scope.to_string();
-    let req = model::WeatherRequest {
+    let req = model::explore::WeatherRequest {
         root,
         scope,
         from_sequence: None,
         to_sequence: None,
         max_steps: 48,
     };
-    let result = model::compute_weather_map(&req)
+    let result = model::explore::compute_weather_map(&req)
         .map(|map| {
             map.steps
                 .into_iter()
@@ -296,7 +295,7 @@ pub(super) fn compute_living_atlas_payload(
     note_title: String,
 ) -> ExplorePayload {
     let scope_label = scope.to_string();
-    let result = model::evaluate_living_preview(&root, &scope, format, &source)
+    let result = model::explore::evaluate_living_preview(&root, &scope, format, &source)
         .map(|preview| {
             let revision_label = preview
                 .queries
@@ -319,15 +318,21 @@ pub(super) fn compute_living_atlas_payload(
                         rows: q.sample_rows,
                         total_rows: q.row_count,
                         status: match q.status {
-                            model::StandingQueryStatus::Ok
-                            | model::StandingQueryStatus::Empty
-                            | model::StandingQueryStatus::Truncated => LivingQueryStatus::Live,
-                            model::StandingQueryStatus::Pending => {
+                            model::explore::StandingQueryStatus::Ok
+                            | model::explore::StandingQueryStatus::Empty
+                            | model::explore::StandingQueryStatus::Truncated => {
+                                LivingQueryStatus::Live
+                            }
+                            model::explore::StandingQueryStatus::Pending => {
                                 LivingQueryStatus::Stale { behind_revs: 0 }
                             }
-                            model::StandingQueryStatus::Failed => LivingQueryStatus::Error {
-                                message: q.diagnostic.unwrap_or_else(|| "query failed".to_owned()),
-                            },
+                            model::explore::StandingQueryStatus::Failed => {
+                                LivingQueryStatus::Error {
+                                    message: q
+                                        .diagnostic
+                                        .unwrap_or_else(|| "query failed".to_owned()),
+                                }
+                            }
                         },
                         evaluated_at_revision: rev_label,
                         truncated: q.truncated,
@@ -350,14 +355,14 @@ pub(super) fn compute_assume_false_payload(
     scope: mneme_core::ScopeId,
     target: mneme_core::RecordId,
 ) -> ExplorePayload {
-    let req = model::AssumeFalseRequest {
+    let req = model::explore::AssumeFalseRequest {
         root,
         scope,
         target,
         max_ancestry_nodes: Some(256),
         max_items: 32,
     };
-    let result = model::assume_false(&req)
+    let result = model::explore::assume_false(&req)
         .map(|report| CounterfactualView {
             target_id: report.target.record_id.to_hex(),
             target_label: format!("{} = {}", report.target.predicate, report.target.value),
@@ -426,7 +431,7 @@ pub(super) fn compute_why_not_payload(
             }
         })
         .collect();
-    let req = model::WhyNotRequest {
+    let req = model::explore::WhyNotRequest {
         root,
         scope,
         actor: "explore-why-not".to_owned(),
@@ -438,7 +443,7 @@ pub(super) fn compute_why_not_payload(
         max_depth: 12,
         max_reasons: 24,
     };
-    let result = model::explain_why_not(&req).map_err(|error| error.to_string());
+    let result = model::explore::explain_why_not(&req).map_err(|error| error.to_string());
     ExplorePayload::WhyNot {
         predicate,
         raw_terms,

@@ -1565,7 +1565,7 @@ fn announce_ready(
     let addrs: Vec<String> = node.addr().ip_addrs().map(ToString::to_string).collect();
     let ready = ready_json(node, snapshot, addrs);
     if let Some(path) = ready_file {
-        write_ready_file(path, &ready)?;
+        write_ready_file(path, &ready, getrandom::fill)?;
     }
     crate::write_stdout(&format!("{ready}\n"))
 }
@@ -1925,20 +1925,20 @@ const READY_FILE_NONCE_BYTES: usize = 16;
 fn write_ready_file(
     path: &std::path::Path,
     value: &serde_json::Value,
+    fill_nonce: fn(&mut [u8]) -> Result<(), getrandom::Error>,
 ) -> Result<(), crate::CliError> {
     use std::io::Write as _;
 
-    let encoded = serde_json::to_vec_pretty(value)
-        .map_err(|error| crate::CliError::Message(format!("encode ready file: {error}")))?;
+    let msg =
+        |ctx: &str, err: &dyn std::fmt::Display| crate::CliError::Message(format!("{ctx}: {err}"));
+    let encoded = serde_json::to_vec_pretty(value).map_err(|e| msg("encode ready file", &e))?;
     let parent = path
         .parent()
-        .filter(|dir| !dir.as_os_str().is_empty())
+        .filter(|d| !d.as_os_str().is_empty())
         .unwrap_or_else(|| std::path::Path::new("."));
-    std::fs::create_dir_all(parent)
-        .map_err(|error| crate::CliError::Message(format!("create ready dir: {error}")))?;
+    std::fs::create_dir_all(parent).map_err(|e| msg("create ready dir", &e))?;
     let mut nonce = [0_u8; READY_FILE_NONCE_BYTES];
-    getrandom::fill(&mut nonce)
-        .map_err(|error| crate::CliError::Message(format!("ready file nonce: {error}")))?;
+    fill_nonce(&mut nonce).map_err(|e| msg("ready file nonce", &e))?;
     let tmp = parent.join(format!(
         ".mneme-ready-{}.tmp",
         mneme_core::encode_hex_bytes(&nonce)
@@ -1992,15 +1992,14 @@ mod tests {
             std::os::unix::fs::symlink(&sentinel, &trap)?;
         }
         let target = dir.path().join("ready.json");
-        write_ready_file(&target, &serde_json::json!({ "ready": true }))
-            .map_err(|error| error.to_string())?;
+        let payload = serde_json::json!({ "ready": true });
+        write_ready_file(&target, &payload, getrandom::fill).map_err(|e| e.to_string())?;
         assert_eq!(std::fs::read(&sentinel)?, b"untouched");
         let parsed: serde_json::Value = serde_json::from_slice(&std::fs::read(&target)?)?;
         assert_eq!(parsed["ready"], true);
-
         let tmp_named = dir.path().join("output.tmp");
-        write_ready_file(&tmp_named, &serde_json::json!({ "tmpTarget": true }))
-            .map_err(|error| error.to_string())?;
+        let tmp_payload = serde_json::json!({ "tmpTarget": true });
+        write_ready_file(&tmp_named, &tmp_payload, getrandom::fill).map_err(|e| e.to_string())?;
         let parsed_tmp: serde_json::Value = serde_json::from_slice(&std::fs::read(&tmp_named)?)?;
         assert_eq!(parsed_tmp["tmpTarget"], true);
         Ok(())

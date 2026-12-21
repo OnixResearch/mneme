@@ -21,22 +21,14 @@ disabled_lints = [
   "numeric_units",
   "compound_condition",
   "ambient_env",
-  "ambient_random",
-  "missing_const_fn",
   "mutating_input_in_pure",
   "unjustified_allow",
-  "nested_conditionals",
   "assertion_density",
-  "ignored_join_handle",
   "unbounded_collection_growth",
-  "sentinel_fallback",
   "too_many_parameters",
   "type_accumulation",
   "bool_naming",
   "ignored_result",
-  "unchecked_narrowing",
-  "unchecked_division",
-  "catch_all_on_enum",
   "foreign_enum_catch_all",
   "fragile_exhaustive_enum_match",
   "platform_dependent_cast",
@@ -44,7 +36,6 @@ disabled_lints = [
   "ambiguous_params",
   "raw_arithmetic_overflow",
   "no_unwrap",
-  "no_recursion",
   # Structural style families deferred until the core is decomposed; these are
   # the same high-noise families other consumers defer during rollout.
   # `excessive_file_length` stays disabled here because `dylint-all.toml` raises
@@ -57,16 +48,18 @@ disabled_lints = [
   "module_file_count",
 ]
 
-# Gate semantics: the 33 lints disabled above plus the 44 remaining active lints
-# (42 configured below plus `renamed_imports` and `underscore_in_module_filename`
-# at their defaults) account for all 77 the pinned runner registers. The 35
-# deny-level lints fail the check on a finding (8 original + 27 zero-finding
-# lints promoted from `disabled_lints` against `octet-baseline.json`). The
-# warn-level lints are visible here, but only `octet-all` fails on them.
+# Gate semantics: the 24 lints disabled above plus the 53 remaining active lints
+# (52 configured below plus `underscore_in_module_filename` at its default)
+# account for all 77 the pinned runner registers. The 45 deny-level lints fail
+# the check on a finding (8 original + 27 zero-finding + 10 Wave 3 low-hanging
+# lints burned down to zero findings and verified live). The warn-level lints
+# are visible here, but only `octet-all` fails on them.
 [octet.lint_levels]
 acronym_style = "deny"
 ambient_clock = "deny"
+ambient_random = "deny"
 borrowed_argument_types = "deny"
+catch_all_on_enum = "deny"
 clone_then_borrow = "deny"
 compound_assertion = "deny"
 concrete_construction_in_core = "deny"
@@ -77,13 +70,17 @@ fallible_int_fallback = "deny"
 fat_trait = "deny"
 float_for_currency = "deny"
 global_state_in_core = "deny"
+ignored_join_handle = "deny"
 impure_call_in_core = "deny"
 interior_mutability_in_core = "deny"
 logging_in_core = "deny"
+missing_const_fn = "deny"
 multi_lock_ordering = "deny"
 negated_predicate = "deny"
+nested_conditionals = "deny"
 newtype_invariant_bypass = "deny"
 no_panic = "deny"
+no_recursion = "deny"
 no_todo = "deny"
 nondeterministic_output = "deny"
 primitive_domain_alias = "deny"
@@ -91,10 +88,14 @@ public_unsafe_api = "deny"
 pure_attr_contract = "deny"
 raw_bool_parameter = "deny"
 raw_domain_value = "deny"
+renamed_imports = "deny"
 resource_return_from_core = "deny"
+sentinel_fallback = "deny"
 spawn_in_core = "deny"
 unbounded_channel = "deny"
 unbounded_loop = "deny"
+unchecked_division = "deny"
+unchecked_narrowing = "deny"
 unjustified_no_todo_allow = "deny"
 usize_in_public_api = "deny"
 verified_purity = "deny"

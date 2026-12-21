@@ -230,44 +230,47 @@ fn detect_cycles(
     }
     let mut stack = vec![Frame::Enter(start)];
     while let Some(frame) = stack.pop() {
-        match frame {
-            Frame::Enter(node_id) => match visited.get(&node_id).copied() {
-                Some(VisitState::Done) => {}
+        let node_id = match frame {
+            Frame::Enter(id) => id,
+            Frame::Exit(id) => {
+                visited.insert(id, VisitState::Done);
+                continue;
+            }
+        };
+        match visited.get(&node_id).copied() {
+            Some(VisitState::Done) => continue,
+            Some(VisitState::Active) => {
+                violations.push(AccessibilityViolation::new(
+                    ViolationKind::CycleDetected,
+                    Some(node_id),
+                    format!("cycle detected involving node {:?}", node_id),
+                ));
+                continue;
+            }
+            None => {}
+        }
+        visited.insert(node_id, VisitState::Active);
+        stack.push(Frame::Exit(node_id));
+        let Some(node) = index.get(&node_id) else {
+            continue;
+        };
+        for child_id in node.children.iter().rev() {
+            match visited.get(child_id).copied() {
                 Some(VisitState::Active) => {
                     violations.push(AccessibilityViolation::new(
                         ViolationKind::CycleDetected,
-                        Some(node_id),
-                        format!("cycle detected involving node {:?}", node_id),
+                        Some(*child_id),
+                        format!(
+                            "cycle detected from {} to {:?}",
+                            node.semantic_key, child_id
+                        ),
                     ));
                 }
-                None => {
-                    visited.insert(node_id, VisitState::Active);
-                    stack.push(Frame::Exit(node_id));
-                    if let Some(node) = index.get(&node_id) {
-                        for child_id in node.children.iter().rev() {
-                            match visited.get(child_id).copied() {
-                                Some(VisitState::Active) => {
-                                    violations.push(AccessibilityViolation::new(
-                                        ViolationKind::CycleDetected,
-                                        Some(*child_id),
-                                        format!(
-                                            "cycle detected from {} to {:?}",
-                                            node.semantic_key, child_id
-                                        ),
-                                    ));
-                                }
-                                Some(VisitState::Done) => {}
-                                None if index.contains_key(child_id) => {
-                                    stack.push(Frame::Enter(*child_id));
-                                }
-                                None => {}
-                            }
-                        }
-                    }
+                Some(VisitState::Done) => {}
+                None if index.contains_key(child_id) => {
+                    stack.push(Frame::Enter(*child_id));
                 }
-            },
-            Frame::Exit(node_id) => {
-                visited.insert(node_id, VisitState::Done);
+                None => {}
             }
         }
     }

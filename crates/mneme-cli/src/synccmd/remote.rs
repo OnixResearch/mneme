@@ -342,7 +342,7 @@ impl OpenedRemote {
 
 pub(crate) fn run(command: Command) -> Result<std::process::ExitCode, crate::CliError> {
     match command {
-        Command::Keygen(args) => run_keygen(args),
+        Command::Keygen(args) => run_keygen(args, getrandom::fill),
         Command::Push(args) => run_push(*args),
         Command::List(args) => run_list(*args),
         Command::Verify(args) => run_verify(*args),
@@ -352,9 +352,12 @@ pub(crate) fn run(command: Command) -> Result<std::process::ExitCode, crate::Cli
     }
 }
 
-fn run_keygen(args: KeygenArgs) -> Result<std::process::ExitCode, crate::CliError> {
+fn run_keygen(
+    args: KeygenArgs,
+    fill_entropy: fn(&mut [u8]) -> Result<(), getrandom::Error>,
+) -> Result<std::process::ExitCode, crate::CliError> {
     let mut raw = [0_u8; ENCRYPTION_KEY_BYTES];
-    getrandom::fill(&mut raw)
+    fill_entropy(&mut raw)
         .map_err(|error| crate::CliError::Message(format!("generate encryption key: {error}")))?;
     let validated = mneme_sync::RemoteEncryptionKey::from_bytes(raw).map_err(super::sync_error);
     if let Err(error) = validated {
@@ -364,7 +367,8 @@ fn run_keygen(args: KeygenArgs) -> Result<std::process::ExitCode, crate::CliErro
     let mut hex = mneme_core::encode_hex_bytes(&raw);
     super::discovery::wipe_key(&mut raw);
     hex.push('\n');
-    let write_result = write_secret_file_exclusive(&args.out, hex.as_bytes());
+    let secret_mode = rustix::fs::Mode::RUSR | rustix::fs::Mode::WUSR;
+    let write_result = write_atomic_exclusive(&args.out, hex.as_bytes(), secret_mode, fill_entropy);
     super::discovery::wipe_string(&mut hex);
     write_result?;
     crate::print_json(&serde_json::json!({
@@ -895,7 +899,8 @@ fn run_hydrate(args: HydrateArgs) -> Result<std::process::ExitCode, crate::CliEr
         Ok::<_, crate::CliError>(hydrated)
     })??;
 
-    write_file_exclusive(&args.out, &hydrated.bytes)?;
+    let mode = rustix::fs::Mode::RUSR | rustix::fs::Mode::WUSR | rustix::fs::Mode::RGRP;
+    write_atomic_exclusive(&args.out, &hydrated.bytes, mode, getrandom::fill)?;
     let source = match hydrated.source {
         mneme_sync::HydratedBlobSource::Primary => "primary",
         mneme_sync::HydratedBlobSource::Fallback => "fallback",
@@ -1393,25 +1398,11 @@ fn parse_content_digest(raw: &str) -> Result<mneme_core::ContentDigest, crate::C
     }
 }
 
-fn write_secret_file_exclusive(
-    path: &std::path::Path,
-    bytes: &[u8],
-) -> Result<(), crate::CliError> {
-    write_atomic_exclusive(path, bytes, rustix::fs::Mode::RUSR | rustix::fs::Mode::WUSR)
-}
-
-fn write_file_exclusive(path: &std::path::Path, bytes: &[u8]) -> Result<(), crate::CliError> {
-    write_atomic_exclusive(
-        path,
-        bytes,
-        rustix::fs::Mode::RUSR | rustix::fs::Mode::WUSR | rustix::fs::Mode::RGRP,
-    )
-}
-
 fn write_atomic_exclusive(
     path: &std::path::Path,
     bytes: &[u8],
     mode: rustix::fs::Mode,
+    fill_nonce: fn(&mut [u8]) -> Result<(), getrandom::Error>,
 ) -> Result<(), crate::CliError> {
     if std::fs::symlink_metadata(path).is_ok() {
         return Err(crate::CliError::Message(format!(
@@ -1427,7 +1418,7 @@ fn write_atomic_exclusive(
         crate::CliError::Message(format!("create {}: {error}", parent.display()))
     })?;
     let mut nonce = [0_u8; TEMP_NONCE_BYTES];
-    getrandom::fill(&mut nonce)
+    fill_nonce(&mut nonce)
         .map_err(|error| crate::CliError::Message(format!("generate temp nonce: {error}")))?;
     let tmp = parent.join(format!(
         ".mneme-remote-{}.tmp",

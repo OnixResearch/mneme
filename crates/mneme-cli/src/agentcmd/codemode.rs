@@ -1287,12 +1287,10 @@ fn synthesize_example_value(
         }
         let kind = schema
             .get("type")
-            .and_then(|value| match value {
-                serde_json::Value::String(text) => Some(text.as_str()),
-                serde_json::Value::Array(items) => {
-                    items.first().and_then(serde_json::Value::as_str)
-                }
-                _ => None,
+            .and_then(|value| {
+                value
+                    .as_str()
+                    .or_else(|| value.as_array()?.first()?.as_str())
             })
             .unwrap_or("string");
         return match kind {

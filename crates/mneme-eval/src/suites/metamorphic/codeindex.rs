@@ -742,7 +742,8 @@ fn run_trivia_invariance_seed(seed: u64, fault: super::FaultInjection) -> Result
 
     let clean_graph = read_code_graph(&vault_clean)?;
     let trivia_graph = read_code_graph(&vault_trivia)?;
-    debug_assert!(!clean_graph.symbol_names.is_empty() && !trivia_graph.symbol_names.is_empty());
+    debug_assert!(!clean_graph.symbol_names.is_empty());
+    debug_assert!(!trivia_graph.symbol_names.is_empty());
     debug_assert_eq!(clean_graph.symbol_names.len(), clean_graph.symbols.len());
 
     if clean_graph.symbol_names != trivia_graph.symbol_names {

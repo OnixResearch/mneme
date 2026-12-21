@@ -27,7 +27,7 @@ impl Seeded {
     }
 
     fn below(&mut self, bound: u64) -> u64 {
-        self.next() % bound.max(1)
+        self.next().checked_rem(bound.max(1)).unwrap_or(0)
     }
 
     fn chance(&mut self, percent: u64) -> bool {

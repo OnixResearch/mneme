@@ -344,18 +344,22 @@ mod mock_s3 {
                         .expect("bind mock s3");
                     let addr = listener.local_addr().expect("local addr");
                     addr_tx.send(addr).expect("send addr");
+                    let mut conn_tasks = tokio::task::JoinSet::new();
                     loop {
+                        while conn_tasks.try_join_next().is_some() {}
                         tokio::select! {
                             _ = &mut shutdown_rx => break,
                             accepted = listener.accept() => {
                                 let Ok((socket, _)) = accepted else { break; };
                                 let st = std::sync::Arc::clone(&state_bg);
-                                tokio::spawn(async move {
+                                conn_tasks.spawn(async move {
                                     handle_conn(socket, st).await;
                                 });
                             }
                         }
                     }
+                    conn_tasks.abort_all();
+                    while conn_tasks.join_next().await.is_some() {}
                 });
             });
             let addr = addr_rx.recv().expect("receive mock s3 addr");
@@ -633,8 +637,9 @@ mod mock_s3 {
                     char::from(bytes[idx + 1]).to_digit(16),
                     char::from(bytes[idx + 2]).to_digit(16),
                 )
+                && let Ok(decoded) = u8::try_from((hi << 4) | lo)
             {
-                out.push(((hi << 4) | lo) as u8);
+                out.push(decoded);
                 idx += 3;
                 continue;
             }

@@ -334,12 +334,8 @@ pub(crate) fn measure<T>(run: impl FnOnce() -> T) -> (T, u64) {
     let value = run();
     // A measurement past the counter is reported at the counter maximum, about
     // 584,000 years.
-    let micros = started.elapsed().as_micros();
-    #[allow(unknown_lints, unchecked_narrowing)] // guarded by the explicit `u64::MAX` comparison
-    let elapsed = if micros >= u128::from(u64::MAX) {
-        u64::MAX
-    } else {
-        micros as u64
+    let Ok(elapsed) = u64::try_from(started.elapsed().as_micros()) else {
+        return (value, u64::MAX);
     };
     (value, elapsed)
 }

@@ -31,10 +31,10 @@ impl Rng {
     }
 
     fn next_usize(&mut self, bound: usize) -> TestResult<usize> {
-        if bound == 0 {
+        let bound_u64 = u64::try_from(bound)?;
+        if bound_u64 == 0 {
             return Ok(0);
         }
-        let bound_u64 = u64::try_from(bound)?;
         Ok(usize::try_from(self.next_u64() % bound_u64)?)
     }
 }

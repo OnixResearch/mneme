@@ -349,7 +349,11 @@ pub(super) fn frame_untrusted_miner_output(
         "framed untrusted body must stay within MAX_FRAMED_BODY_BYTES"
     );
     debug_assert!(
-        !body.contains("<<<") && !body.contains(">>>"),
+        !body.contains("<<<"),
+        "sanitized untrusted body must never contain frame delimiter sequences"
+    );
+    debug_assert!(
+        !body.contains(">>>"),
         "sanitized untrusted body must never contain frame delimiter sequences"
     );
     debug_assert!(

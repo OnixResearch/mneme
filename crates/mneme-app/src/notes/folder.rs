@@ -577,84 +577,81 @@ impl super::Vault {
             merge::AncestorLookup::ForgottenOrErased => {
                 (None, Some(merge::MergeFallback::AncestorForgottenOrErased))
             }
+            merge::AncestorLookup::Found(ancestor)
+                if ancestor.text == current || ancestor.text == other =>
+            {
+                (
+                    None,
+                    Some(merge::MergeFallback::NotConcurrent(
+                        "only one side diverged from the shared ancestor".to_owned(),
+                    )),
+                )
+            }
             merge::AncestorLookup::Found(ancestor) => {
-                if ancestor.text == current || ancestor.text == other {
-                    (
-                        None,
-                        Some(merge::MergeFallback::NotConcurrent(
-                            "only one side diverged from the shared ancestor".to_owned(),
-                        )),
-                    )
-                } else {
-                    let input = mneme_notes::vault::sync::merge::Input {
-                        base: &ancestor.text,
-                        ours: &current,
-                        theirs: &other,
-                        limits: mneme_notes::vault::sync::merge::Limits::DEFAULT,
-                    };
-                    match mneme_notes::vault::sync::merge::three_way(input) {
-                        mneme_notes::vault::sync::merge::Outcome::Clean {
-                            merged,
-                            hunks_applied,
-                        } => {
-                            if merged.len() > mneme_notes::vault::INDEX_SOURCE_LIMIT {
-                                (
-                                    None,
-                                    Some(merge::MergeFallback::MergeRefused(
-                                        "merged note exceeds the source bound".to_owned(),
-                                    )),
-                                )
-                            } else if let Err(reason) = self.require_note_draft_free(
-                                original.record.record_id,
-                                &conflict.original,
-                            ) {
-                                (
-                                    None,
-                                    Some(merge::MergeFallback::NotConcurrent(reason.to_string())),
-                                )
-                            } else {
-                                let auto_merged = self.commit_auto_merge(
-                                    workspace,
-                                    AutoMergeCommit {
-                                        base_revision: reads.snapshot().revision,
-                                        original: &original,
-                                        conflict,
-                                        current_digest,
-                                        copy_digest,
-                                        ancestor_revision: ancestor.revision,
-                                        merged: &merged,
-                                        hunks_applied,
-                                    },
-                                )?;
-                                return Ok(EvaluatedConflict::AutoMerged(auto_merged));
-                            }
-                        }
-                        mneme_notes::vault::sync::merge::Outcome::Conflict {
-                            merged_preview,
-                            conflicts: raw_hunks,
-                        } => {
-                            let hunks = merge::into_hunk_conflicts(
-                                &ancestor.text,
-                                &merged_preview,
-                                raw_hunks,
-                            );
+                let input = mneme_notes::vault::sync::merge::Input {
+                    base: &ancestor.text,
+                    ours: &current,
+                    theirs: &other,
+                    limits: mneme_notes::vault::sync::merge::Limits::DEFAULT,
+                };
+                match mneme_notes::vault::sync::merge::three_way(input) {
+                    mneme_notes::vault::sync::merge::Outcome::Clean {
+                        merged,
+                        hunks_applied,
+                    } => {
+                        if merged.len() > mneme_notes::vault::INDEX_SOURCE_LIMIT {
                             (
-                                Some(merge::ThreeWayConflict {
-                                    ancestor_revision: ancestor.revision,
-                                    ancestor_digest: ancestor.digest,
-                                    merged_preview,
-                                    hunks,
-                                }),
                                 None,
+                                Some(merge::MergeFallback::MergeRefused(
+                                    "merged note exceeds the source bound".to_owned(),
+                                )),
                             )
+                        } else if let Err(reason) = self
+                            .require_note_draft_free(original.record.record_id, &conflict.original)
+                        {
+                            (
+                                None,
+                                Some(merge::MergeFallback::NotConcurrent(reason.to_string())),
+                            )
+                        } else {
+                            let auto_merged = self.commit_auto_merge(
+                                workspace,
+                                AutoMergeCommit {
+                                    base_revision: reads.snapshot().revision,
+                                    original: &original,
+                                    conflict,
+                                    current_digest,
+                                    copy_digest,
+                                    ancestor_revision: ancestor.revision,
+                                    merged: &merged,
+                                    hunks_applied,
+                                },
+                            )?;
+                            return Ok(EvaluatedConflict::AutoMerged(auto_merged));
                         }
-                        mneme_notes::vault::sync::merge::Outcome::Refused(refusal) => (
-                            None,
-                            Some(merge::MergeFallback::MergeRefused(merge::describe_refusal(
-                                refusal,
-                            ))),
-                        ),
                     }
+                    mneme_notes::vault::sync::merge::Outcome::Conflict {
+                        merged_preview,
+                        conflicts: raw_hunks,
+                    } => {
+                        let hunks =
+                            merge::into_hunk_conflicts(&ancestor.text, &merged_preview, raw_hunks);
+                        (
+                            Some(merge::ThreeWayConflict {
+                                ancestor_revision: ancestor.revision,
+                                ancestor_digest: ancestor.digest,
+                                merged_preview,
+                                hunks,
+                            }),
+                            None,
+                        )
+                    }
+                    mneme_notes::vault::sync::merge::Outcome::Refused(refusal) => (
+                        None,
+                        Some(merge::MergeFallback::MergeRefused(merge::describe_refusal(
+                            refusal,
+                        ))),
+                    ),
                 }
             }
         };

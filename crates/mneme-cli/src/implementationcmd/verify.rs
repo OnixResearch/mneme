@@ -2477,14 +2477,11 @@ fn unix_ms() -> Result<u64, String> {
         .map_err(|_| "system clock value is outside the supported range".to_owned())
 }
 
-#[allow(unknown_lints, unchecked_narrowing)] // The explicit range comparison proves the cast fits.
 fn duration_millis(duration: std::time::Duration) -> u64 {
-    let millis = duration.as_millis();
-    if millis > u128::from(u64::MAX) {
-        u64::MAX
-    } else {
-        millis as u64
-    }
+    let Ok(millis) = u64::try_from(duration.as_millis()) else {
+        return u64::MAX;
+    };
+    millis
 }
 
 #[allow(unknown_lints, ambient_clock)] // Monotonic elapsed time is required for verification evidence.

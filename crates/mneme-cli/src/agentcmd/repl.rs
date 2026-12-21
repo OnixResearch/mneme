@@ -75,10 +75,10 @@ fn insert_envelope_properties(properties: &mut serde_json::Map<String, serde_jso
             "description": "Authorized class:local scope."
         }),
     );
-    // These three keys are the envelope required by every action below; the
-    // advertised schema is unusable if any insertion is dropped in a refactor.
+    // Required envelope keys for every action below.
     debug_assert!(properties.contains_key("contract_version"));
-    debug_assert!(properties.contains_key("request_id") && properties.contains_key("scope"));
+    debug_assert!(properties.contains_key("request_id"));
+    debug_assert!(properties.contains_key("scope"));
 }
 
 fn insert_action_properties(properties: &mut serde_json::Map<String, serde_json::Value>) {
@@ -145,11 +145,10 @@ fn insert_rule_properties(properties: &mut serde_json::Map<String, serde_json::V
             "description": "Relation name to query on query_relation or explain on explain_missing."
         }),
     );
-    // add_rule, retract_rule, and the relation queries each read one of these
-    // action-specific keys; a missing declaration would make the tool schema
-    // reject the very fields the dispatcher parses.
+    // Action-specific keys parsed by add_rule, retract_rule, and relation queries.
     debug_assert!(properties.contains_key("rule"));
-    debug_assert!(properties.contains_key("rule_id") && properties.contains_key("relation"));
+    debug_assert!(properties.contains_key("rule_id"));
+    debug_assert!(properties.contains_key("relation"));
 }
 
 fn insert_value_properties(properties: &mut serde_json::Map<String, serde_json::Value>) {

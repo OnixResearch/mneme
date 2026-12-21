@@ -325,12 +325,13 @@ fn speaker_turn_row<'a>(
     }
 
     // Cycle speaker reassignment to the next discovered speaker cluster.
-    if diarization.speakers.len() > 1 {
+    let speaker_count = diarization.speakers.len();
+    if speaker_count > 1 {
         let next_speaker = diarization
             .speakers
             .iter()
             .position(|speaker| speaker.speaker_id == turn.speaker_id)
-            .map(|pos| pos.saturating_add(1) % diarization.speakers.len())
+            .and_then(|pos| pos.saturating_add(1).checked_rem(speaker_count))
             .and_then(|next| diarization.speakers.get(next))
             .map(|speaker| speaker.speaker_id.clone());
         if let Some(next_id) = next_speaker {

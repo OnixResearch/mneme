@@ -1238,7 +1238,21 @@ fn collect_peer_vault_items(
                 };
                 Some(("assertion", title, val.to_owned()))
             }
-            _ => None,
+            RecordKind::Checkpoint
+            | RecordKind::Comment
+            | RecordKind::Decision
+            | RecordKind::Derivation
+            | RecordKind::DocumentAnchor
+            | RecordKind::DocumentBinding
+            | RecordKind::Episode
+            | RecordKind::Evidence
+            | RecordKind::OracleVerdict
+            | RecordKind::Proposal
+            | RecordKind::RecognitionRun
+            | RecordKind::RecognitionSegment
+            | RecordKind::Relation
+            | RecordKind::RetentionDirective
+            | RecordKind::SourceRevision => None,
         };
         if let Some((kind, title, body)) = spec
             && let Some(item) = make_peer_item(vault_name, rec, kind, title, &body)
