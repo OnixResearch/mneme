@@ -40,6 +40,27 @@ guard *files:
     fi
     exec cargo-octet guard "$@" --fail-on-errors
 
+# Apply deterministic Tier-0 pure-syn guard fixes over specified or changed files.
+[positional-arguments]
+guard-fix *files:
+    #!/usr/bin/env bash
+    set -euo pipefail
+    if [ "$#" -eq 0 ]; then
+      exec cargo-octet guard --changed-only --fix --fail-on-errors
+    fi
+    exec cargo-octet guard "$@" --fix --fail-on-errors
+
+# Start a resident `cargo-octet` Unix-socket daemon for sub-millisecond local guard queries.
+daemon socket=".runtime/octet-daemon.sock":
+    mkdir -p "$(dirname "{{socket}}")"
+    exec cargo-octet daemon --socket "{{socket}}" --repo .
+
+# Install the tracked `.githooks/` hooks (including the `<30ms` Tier-0 pre-commit hook).
+install-hooks:
+    git config core.hooksPath .githooks
+    test -x .githooks/pre-commit
+    @echo "Installed git hooks from .githooks (core.hooksPath=.githooks)."
+
 # Find duplicated Rust code seams in files changed relative to `base` (default: HEAD).
 seams base="HEAD":
     cargo-octet seams --changed-only --diff-base {{base}} .
@@ -66,13 +87,17 @@ verify-core-pin:
 
 # Real behavioral acceptance: every required suite must pass and no required
 # capability may remain unimplemented.
-acceptance:
-    cargo run --locked -q -p mneme-cli --features desktop-ui -- eval run --fixtures fixtures/evaluation --required acceptance/required-capabilities.json --report target/acceptance/report.json
+acceptance jobs="8":
+    cargo run --locked -q -p mneme-cli --features desktop-ui -- eval run --fixtures fixtures/evaluation --required acceptance/required-capabilities.json --report target/acceptance/report.json --jobs {{jobs}}
 
 # Development run: tolerates unimplemented or skipped suites so a partial slice
 # can be inspected; any failed case still fails the run.
-acceptance-dev:
-    cargo run --locked -q -p mneme-cli --features desktop-ui -- eval run --fixtures fixtures/evaluation --required acceptance/required-capabilities.json --report target/acceptance/report.json --allow-incomplete
+acceptance-dev jobs="8" *args:
+    cargo run --locked -q -p mneme-cli --features desktop-ui -- eval run --fixtures fixtures/evaluation --required acceptance/required-capabilities.json --report target/acceptance/report.json --allow-incomplete --jobs {{jobs}} {{args}}
+
+# Targeted headless acceptance for files changed relative to `base` (default: HEAD).
+acceptance-changed base="HEAD" jobs="8" *args:
+    cargo run --locked -q -p mneme-cli -- eval run --fixtures fixtures/evaluation --required acceptance/required-capabilities.json --report target/acceptance/report.json --changed --diff-base {{base}} --jobs {{jobs}} {{args}}
 
 specs:
     npm run spec:list

@@ -27,6 +27,7 @@ mod dictationcmd;
 mod directioncmd;
 mod documentcmd;
 mod entitycmd;
+mod evalcmd;
 mod exchangecmd;
 mod federationcmd;
 mod fleettracecmd;
@@ -858,23 +859,7 @@ enum EvalCommand {
     /// Compare raw, deterministic and model-consolidated memory with one frozen reader.
     ConsolidationExperiment(readercmd::ConsolidationArgs),
     /// Run every configured suite and write a report.
-    Run {
-        /// Fixture root containing manifest.json.
-        #[arg(long, default_value = "fixtures/evaluation")]
-        fixtures: std::path::PathBuf,
-        /// Required-capability manifest.
-        #[arg(long, default_value = "acceptance/required-capabilities.json")]
-        required: std::path::PathBuf,
-        /// Destination for the machine-readable report.
-        #[arg(long, default_value = "target/acceptance/report.json")]
-        report: std::path::PathBuf,
-        /// Report gaps but exit successfully (development runs only).
-        #[arg(long)]
-        allow_incomplete: bool,
-        /// Pin the report timestamp (for reproducible fixtures).
-        #[arg(long)]
-        generated_at: Option<String>,
-    },
+    Run(evalcmd::RunArgs),
     /// List registered evaluation suites.
     List,
     /// Execute isolated branching memory, coding and draft-custody scenarios.
@@ -1128,9 +1113,15 @@ fn main() -> std::process::ExitCode {
 }
 
 /// Report a failure on stderr without turning a closed stderr into a panic.
-#[allow(unknown_lints, ignored_result)] // the exit status is already decided; a closed stderr must not change it
 fn report_error(error: &CliError) {
-    let _ = write_stderr(&format!("error: {error}\n"));
+    write_stderr_best_effort(&format!("error: {error}\n"));
+}
+
+/// Write text to stderr when open; a closed stderr must not alter an already-decided exit status.
+fn write_stderr_best_effort(text: &str) {
+    match write_stderr(text) {
+        Ok(()) | Err(_) => {}
+    }
 }
 
 /// Write text to stderr.
@@ -1372,7 +1363,6 @@ pub(crate) fn workspace_record_document(
 
 /// Validate every named file in turn, reporting each failure, and say whether
 /// any of them failed.
-#[allow(unknown_lints, ignored_result)] // the verdict is already decided; a closed stderr must not hide it
 fn validate_files(files: &[String]) -> Result<bool, CliError> {
     let mut is_failed = false;
     for file in files {
@@ -1397,7 +1387,7 @@ fn validate_files(files: &[String]) -> Result<bool, CliError> {
                     mneme_core::render_diagnostics(&diagnostics)
                 );
                 // A closed stderr must not hide the exit status.
-                let _ = write_stderr(&rendered);
+                write_stderr_best_effort(&rendered);
             }
         }
     }
@@ -1434,39 +1424,7 @@ fn eval(command: EvalCommand) -> Result<std::process::ExitCode, CliError> {
             }
             Ok(std::process::ExitCode::SUCCESS)
         }
-        EvalCommand::Run {
-            fixtures,
-            required,
-            report,
-            allow_incomplete,
-            generated_at,
-        } => {
-            let required: mneme_eval::cases::RequiredCapabilities =
-                mneme_eval::entry::load_required(&required)
-                    .map_err(|error| CliError::Message(error.to_string()))?;
-            let generated_at = match generated_at {
-                Some(value) if mneme_eval::summary::is_rfc3339(&value) => Some(value),
-                Some(value) => {
-                    return Err(CliError::Message(format!(
-                        "--generated-at {value:?} is not an RFC 3339 timestamp"
-                    )));
-                }
-                None => now_rfc3339(),
-            };
-            // A run that aborts must never leave the previous satisfying report
-            // in place, so the destination is removed before the harness runs.
-            mneme_eval::summary::invalidate_report(&report).map_err(|error| {
-                CliError::Message(format!("cannot remove {}: {error}", report.display()))
-            })?;
-            let outcome = mneme_eval::entry::run(&fixtures, &required, generated_at)
-                .map_err(|error| CliError::Message(error.to_string()))?;
-            outcome.write_atomic(&report).map_err(|error| {
-                CliError::Message(format!("cannot write {}: {error}", report.display()))
-            })?;
-            write_stdout(&outcome.render_human())?;
-            write_stdout(&format!("report: {}\n", report.display()))?;
-            eval_exit(&outcome, allow_incomplete)
-        }
+        EvalCommand::Run(args) => evalcmd::run(args),
         EvalCommand::Benchmark { command } => benchmarkcmd::run(command),
         EvalCommand::FleetTrace {
             trace,
@@ -1521,34 +1479,6 @@ fn branching(
             std::process::ExitCode::FAILURE
         },
     )
-}
-
-/// The exit status of one run.
-///
-/// `--allow-incomplete` tolerates work that is unimplemented or skipped; it
-/// never tolerates a failed case, because that is a regression rather than a
-/// gap, and a report that says otherwise would be untruthful.
-fn eval_exit(
-    outcome: &mneme_eval::summary::Report,
-    allow_incomplete: bool,
-) -> Result<std::process::ExitCode, CliError> {
-    if outcome.totals.failed > 0 {
-        write_stdout(&format!(
-            "result: failed — {} case(s) failed; --allow-incomplete tolerates only unimplemented or skipped work\n",
-            outcome.totals.failed
-        ))?;
-        return Ok(std::process::ExitCode::FAILURE);
-    }
-    if outcome.is_satisfied() {
-        return Ok(std::process::ExitCode::SUCCESS);
-    }
-    if allow_incomplete {
-        write_stdout(
-            "result: incomplete (allowed by --allow-incomplete: unimplemented or skipped work remains)\n",
-        )?;
-        return Ok(std::process::ExitCode::SUCCESS);
-    }
-    Ok(std::process::ExitCode::FAILURE)
 }
 
 /// A decoded record document is either one envelope or a sequence of them.
@@ -1737,7 +1667,7 @@ fn hex_nibble(byte: u8) -> Result<u8, CliError> {
     }
 }
 
-fn now_rfc3339() -> Option<String> {
+pub(crate) fn now_rfc3339() -> Option<String> {
     clock::wall_rfc3339()
 }
 

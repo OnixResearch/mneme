@@ -39,6 +39,228 @@ const REQUIRED_CASE_MISSING: &str = "required case is missing from the fixture";
 /// The detail of a fixture case the required-capabilities file does not declare.
 const UNDECLARED_CASE: &str = "case is not declared in the required-capabilities file";
 
+/// Upper bound on automatic worker concurrency for parallel suite execution.
+const MAX_DEFAULT_JOBS: u16 = 8;
+
+/// Default bounded concurrency for parallel suite runs (`min(available_parallelism, 8)`).
+pub fn default_jobs() -> u32 {
+    let Ok(parallelism) = std::thread::available_parallelism() else {
+        return 1;
+    };
+    let cap = usize::from(MAX_DEFAULT_JOBS);
+    let mut jobs: u32 = 1;
+    for _ in 1..parallelism.get().min(cap) {
+        jobs = jobs.saturating_add(1);
+    }
+    jobs
+}
+
+/// Options controlling suite selection and parallel execution for [`run_with_options`].
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct RunOptions {
+    /// Optional suite-id filters (prefix or substring match). Empty runs every suite.
+    pub suite_filters: Vec<String>,
+    /// Maximum number of concurrent suite worker threads (must be at least 1).
+    pub jobs: u32,
+}
+
+impl RunOptions {
+    /// Full-suite sequential options matching [`entry::run`].
+    pub const fn sequential() -> Self {
+        Self {
+            suite_filters: Vec::new(),
+            jobs: 1,
+        }
+    }
+
+    /// Full-suite options using bounded default concurrency.
+    pub fn parallel_default() -> Self {
+        Self {
+            suite_filters: Vec::new(),
+            jobs: default_jobs(),
+        }
+    }
+}
+
+/// Run the evaluation harness with explicit suite filters and worker concurrency.
+///
+/// Output capabilities, suites, budgets, latency, comparisons, and executed
+/// observations are always emitted in deterministic manifest order regardless
+/// of `options.jobs`. When `options.suite_filters` is non-empty, only matching
+/// suites run and required capabilities are scoped to those matched suites.
+pub fn run_with_options(
+    fixtures_root: &std::path::Path,
+    required: &cases::RequiredCapabilities,
+    generated_at: Option<String>,
+    options: &RunOptions,
+) -> Result<summary::Report, HarnessError> {
+    required.validate().map_err(|message| HarnessError::Input {
+        subject: "required capabilities".to_owned(),
+        message,
+    })?;
+    validate_generated_at(generated_at.as_deref())?;
+    validate_run_options(options)?;
+    let (manifest, fixture_manifest_digest) = read_manifest(fixtures_root)?;
+    let fixture_files = fixture_file_digests(fixtures_root)?;
+    let required_manifest_digest = required_digest(required)?;
+    let by_suite = group_fixtures(fixtures_root, &manifest);
+    let all_ids = all_suite_ids(required, &manifest);
+    let (suite_ids, effective_required) =
+        select_suites_and_requirements(required, all_ids, &options.suite_filters)?;
+    let suites = run_suites_parallel(
+        fixtures_root,
+        &effective_required,
+        &by_suite,
+        suite_ids,
+        options.jobs,
+    )?;
+    Ok(build_report(
+        ReportEnvelopeInputs {
+            fixture_manifest_digest,
+            fixture_files,
+            required_manifest_digest,
+            generated_at,
+        },
+        &effective_required,
+        suites,
+    ))
+}
+
+struct ReportEnvelopeInputs {
+    fixture_manifest_digest: String,
+    fixture_files: Vec<summary::FixtureFileDigest>,
+    required_manifest_digest: String,
+    generated_at: Option<String>,
+}
+
+fn validate_run_options(options: &RunOptions) -> Result<(), HarnessError> {
+    if options.jobs == 0 {
+        return Err(HarnessError::Input {
+            subject: "--jobs".to_owned(),
+            message: "worker count must be at least 1".to_owned(),
+        });
+    }
+    for filter in &options.suite_filters {
+        if filter.trim().is_empty() {
+            return Err(HarnessError::Input {
+                subject: "--suite".to_owned(),
+                message: "suite filter must not be empty".to_owned(),
+            });
+        }
+    }
+    Ok(())
+}
+
+fn suite_matches_filters(suite_id: &str, filters: &[String]) -> bool {
+    filters
+        .iter()
+        .any(|filter| suite_id.contains(filter.as_str()))
+}
+
+fn select_suites_and_requirements(
+    required: &cases::RequiredCapabilities,
+    all_ids: std::collections::BTreeSet<String>,
+    filters: &[String],
+) -> Result<
+    (
+        std::collections::BTreeSet<String>,
+        cases::RequiredCapabilities,
+    ),
+    HarnessError,
+> {
+    if filters.is_empty() {
+        return Ok((all_ids, required.clone()));
+    }
+    let selected: std::collections::BTreeSet<String> = all_ids
+        .into_iter()
+        .filter(|suite_id| suite_matches_filters(suite_id, filters))
+        .collect();
+    if selected.is_empty() {
+        return Err(HarnessError::Input {
+            subject: "--suite".to_owned(),
+            message: format!("no suites matched filter(s): {}", filters.join(", ")),
+        });
+    }
+    let scoped = scope_required_capabilities(required, &selected);
+    Ok((selected, scoped))
+}
+
+fn scope_required_capabilities(
+    required: &cases::RequiredCapabilities,
+    selected: &std::collections::BTreeSet<String>,
+) -> cases::RequiredCapabilities {
+    let mut capabilities = Vec::new();
+    for capability in &required.capabilities {
+        let suites: Vec<String> = capability
+            .suites
+            .iter()
+            .filter(|suite_id| selected.contains(suite_id.as_str()))
+            .cloned()
+            .collect();
+        if suites.is_empty() {
+            continue;
+        }
+        let cases = capability
+            .cases
+            .iter()
+            .filter(|(suite_id, _)| selected.contains(suite_id.as_str()))
+            .map(|(suite_id, case_ids)| (suite_id.clone(), case_ids.clone()))
+            .collect();
+        capabilities.push(cases::RequiredCapability {
+            capability: capability.capability.clone(),
+            change: capability.change.clone(),
+            suites,
+            cases,
+        });
+    }
+    cases::RequiredCapabilities {
+        format: required.format.clone(),
+        version: required.version,
+        capabilities,
+    }
+}
+
+fn build_report(
+    envelope: ReportEnvelopeInputs,
+    required: &cases::RequiredCapabilities,
+    suites: Vec<summary::SuiteOutcome>,
+) -> summary::Report {
+    let totals = totals_for_suites(&suites);
+    let (capabilities, mut reasons) = capability_outcomes(required, &suites);
+    reasons.extend(unassigned_failure_reasons(required, &suites));
+    let is_satisfied =
+        mneme_kernel::verdict::acceptance_satisfied(&capability_kernel_statuses(&capabilities))
+            && reasons.is_empty();
+    let correctness_gates = capability_gates(&capabilities);
+    let budgets = suite_budgets(&suites);
+    let latency = suite_latency(&suites);
+    let comparisons = suite_comparisons(&suites);
+    let executed = suite_executed(&suites);
+    summary::Report {
+        format: summary::REPORT_FORMAT.to_owned(),
+        version: summary::REPORT_VERSION,
+        fixture_schema_version: cases::FIXTURE_SCHEMA_VERSION,
+        fixture_manifest_digest: envelope.fixture_manifest_digest,
+        fixture_files: envelope.fixture_files,
+        required_manifest_digest: envelope.required_manifest_digest,
+        source_revision: option_env!("MNEME_SOURCE_REVISION").map(str::to_owned),
+        binary_version: concat!(env!("CARGO_PKG_NAME"), "/", env!("CARGO_PKG_VERSION")).to_owned(),
+        generated_at: envelope.generated_at,
+        capabilities,
+        suites,
+        totals,
+        satisfied: is_satisfied,
+        reasons,
+        correctness_gates,
+        quality_metrics: Vec::new(),
+        budgets: Vec::new(),
+        latency: Vec::new(),
+        comparisons,
+        executed,
+    }
+    .with_metrics(Vec::new(), budgets, latency)
+}
+
 /// A harness infrastructure failure. Case failures are report data, not errors.
 #[derive(Debug)]
 pub enum HarnessError {
@@ -254,11 +476,94 @@ fn run_suites(
     by_suite: &std::collections::BTreeMap<String, Vec<cases::ResolvedFixture>>,
     suite_ids: std::collections::BTreeSet<String>,
 ) -> Result<Vec<summary::SuiteOutcome>, HarnessError> {
-    let mut suites = Vec::with_capacity(suite_ids.len());
-    for suite_id in suite_ids {
-        suites.push(run_suite(fixtures_root, required, by_suite, &suite_id)?);
+    run_suites_parallel(fixtures_root, required, by_suite, suite_ids, 1)
+}
+
+fn run_suites_parallel(
+    fixtures_root: &std::path::Path,
+    required: &cases::RequiredCapabilities,
+    by_suite: &std::collections::BTreeMap<String, Vec<cases::ResolvedFixture>>,
+    suite_ids: std::collections::BTreeSet<String>,
+    jobs: u32,
+) -> Result<Vec<summary::SuiteOutcome>, HarnessError> {
+    let ordered: Vec<String> = suite_ids.into_iter().collect();
+    let total = ordered.len();
+    if jobs <= 1 || total <= 1 {
+        let mut suites = Vec::with_capacity(total);
+        for suite_id in &ordered {
+            suites.push(run_suite(fixtures_root, required, by_suite, suite_id)?);
+        }
+        return Ok(suites);
+    }
+    let worker_count = usize::try_from(jobs)
+        .map_err(|_| HarnessError::Input {
+            subject: "--jobs".to_owned(),
+            message: format!("worker count {jobs} exceeds platform limit"),
+        })?
+        .min(total);
+    let slots = execute_parallel_pool(fixtures_root, required, by_suite, &ordered, worker_count)?;
+    let mut suites = Vec::with_capacity(total);
+    for (index, slot) in slots.into_iter().enumerate() {
+        let suite_name = ordered.get(index).map_or("unknown", String::as_str);
+        let outcome = slot.ok_or_else(|| HarnessError::Input {
+            subject: "parallel harness".to_owned(),
+            message: format!("worker exited before producing outcome for suite {suite_name}"),
+        })??;
+        suites.push(outcome);
     }
     Ok(suites)
+}
+
+fn execute_parallel_pool(
+    fixtures_root: &std::path::Path,
+    required: &cases::RequiredCapabilities,
+    by_suite: &std::collections::BTreeMap<String, Vec<cases::ResolvedFixture>>,
+    ordered: &[String],
+    worker_count: usize,
+) -> Result<Vec<Option<Result<summary::SuiteOutcome, HarnessError>>>, HarnessError> {
+    let total = ordered.len();
+    let next_index = std::sync::atomic::AtomicUsize::new(0);
+    let results: std::sync::Mutex<Vec<Option<Result<summary::SuiteOutcome, HarnessError>>>> =
+        std::sync::Mutex::new((0..total).map(|_| None).collect());
+    let mut worker_panicked = false;
+
+    std::thread::scope(|scope| {
+        let mut handles = Vec::with_capacity(worker_count);
+        for _ in 0..worker_count {
+            handles.push(scope.spawn(|| {
+                for _ in 0..total {
+                    let index = next_index.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                    let Some(suite_id) = ordered.get(index) else {
+                        break;
+                    };
+                    let outcome = run_suite(fixtures_root, required, by_suite, suite_id);
+                    let mut guard = match results.lock() {
+                        Ok(guard) => guard,
+                        Err(poisoned) => poisoned.into_inner(),
+                    };
+                    if let Some(slot) = guard.get_mut(index) {
+                        *slot = Some(outcome);
+                    }
+                }
+            }));
+        }
+        for handle in handles {
+            if handle.join().is_err() {
+                worker_panicked = true;
+            }
+        }
+    });
+
+    if worker_panicked {
+        return Err(HarnessError::Input {
+            subject: "parallel harness".to_owned(),
+            message: "a suite worker thread panicked during execution".to_owned(),
+        });
+    }
+    Ok(match results.into_inner() {
+        Ok(slots) => slots,
+        Err(poisoned) => poisoned.into_inner(),
+    })
 }
 
 /// The requirement a suite id belongs to, if the required file declares it.

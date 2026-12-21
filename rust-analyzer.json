@@ -1,0 +1,10 @@
+{
+  "check": {
+    "overrideCommand": [
+      "cargo",
+      "octet",
+      "check",
+      "--message-format=json-diagnostic-rendered-ansi"
+    ]
+  }
+}

@@ -1,0 +1,19 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+# Fast (<30ms) Tier-0 Octet guard + Vein seams check on staged/changed files.
+# Enabled locally via `just install-hooks` (`git config core.hooksPath .githooks`).
+if ! command -v cargo-octet >/dev/null 2>&1; then
+  exit 0
+fi
+
+guard_args=(guard --changed-only --fail-on-errors)
+daemon_socket="${MNEME_OCTET_DAEMON_SOCKET:-.runtime/octet-daemon.sock}"
+if [ -S "$daemon_socket" ]; then
+  guard_args+=(--daemon-socket "$daemon_socket")
+fi
+
+cargo-octet "${guard_args[@]}"
+if git rev-parse --verify HEAD >/dev/null 2>&1; then
+  cargo-octet seams --changed-only --diff-base HEAD .
+fi
