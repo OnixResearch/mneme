@@ -1,9 +1,5 @@
 {
   "format": "mneme.suppression-ceilings",
   "version": 1,
-  "ceilings": {
-    "crates/mneme-cli/src/main.rs": {
-      "ignored_result": 2
-    }
-  }
+  "ceilings": {}
 }

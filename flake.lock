@@ -477,16 +477,16 @@
         "valence": "valence"
       },
       "locked": {
-        "lastModified": 1797863014,
-        "narHash": "sha256-wePJsp3tkJK3wPub3yGe5Poc3Q631HANxM63b3yCeeI=",
+        "lastModified": 1797868086,
+        "narHash": "sha256-5Wd9zUme7Wjt+c0gQaMep81mlRM4vz1Q8VR9DpXn+ZM=",
         "ref": "refs/heads/main",
-        "rev": "8d6172241cde716c2c8549a0731c0f0a2c6f4f85",
-        "revCount": 1381,
+        "rev": "63d79312c133567b66465ec15d452474ce2f2e25",
+        "revCount": 1382,
         "type": "git",
         "url": "https://github.com/OnixResearch/octet"
       },
       "original": {
-        "rev": "8d6172241cde716c2c8549a0731c0f0a2c6f4f85",
+        "rev": "63d79312c133567b66465ec15d452474ce2f2e25",
         "type": "git",
         "url": "https://github.com/OnixResearch/octet"
       }

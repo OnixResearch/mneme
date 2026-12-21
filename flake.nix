@@ -4,7 +4,7 @@
   inputs = {
     # Pinned Octet checked path: lint runner, Dylint library, and its toolchain.
     # Octet remains a development/CI tool; it is not linked into Mneme.
-    octet.url = "git+https://github.com/OnixResearch/octet?rev=8d6172241cde716c2c8549a0731c0f0a2c6f4f85";
+    octet.url = "git+https://github.com/OnixResearch/octet?rev=63d79312c133567b66465ec15d452474ce2f2e25";
     # Public engine source is fetched during flake evaluation and content-pinned
     # by flake.lock. Cargo uses the same immutable Git revision.
     mnemeCore = {
@@ -343,21 +343,7 @@
             mkdir -p "$out/vendor"
             cp -R ${ratsSrc} "$out/vendor/rats"
           '';
-          # Octet's mkConsumerCheck vendors Cargo Git sources through Crane's
-          # builtins.fetchGit path during evaluation, never through sandbox SSH.
-          octetWorkspace = octet.lib.mkConsumerCheck {
-            inherit system;
-            src = octetSrc;
-            cargoExtraArgs = "--all-targets --all-features --ignore-rust-version --offline";
-            cargoLock = ./Cargo.lock;
-            nativeBuildInputs = linuxLinkerInputs;
-            buildInputs = [
-              pkgs.openssl
-              pkgs.sqlite
-            ]
-            ++ nativeUiLibraries
-            ++ nativeAudioLibraries;
-          };
+          # Octet's `checks.octet` and `checks.octet-all` share `octetSinglePass` below.
           # Fast Rats-free, zero-dylint Tier-0 guard over Nickel policy/workflows,
           # pure-core `mneme-notes`, and all workspace Rust error-severity rules.
           octetGuard =
@@ -437,8 +423,11 @@
             cargoLockParsed = notesLock;
             overrideVendorGitCheckout = coreGitCheckout;
           };
-          octetAll =
-            pkgs.runCommand "mneme-octet-all-check"
+          # Single-pass Dylint gate: evaluates the full 77-lint catalog (`dylint-all.toml`)
+          # against `octet-baseline.json` while strictly enforcing all `deny` lints from
+          # `dylint.toml` in one compilation (shared by `checks.octet` and `checks.octet-all`).
+          octetSinglePass =
+            pkgs.runCommand "mneme-octet-single-pass-check"
               {
                 nativeBuildInputs = [
                   pkgs.pkg-config
@@ -456,14 +445,14 @@
                 cp -R ${octetSrc} source
                 chmod -R u+w source
                 cd source
-                cp dylint-all.toml dylint.toml
                 export HOME="$PWD/home"
                 mkdir -p "$HOME"
                 export CARGO_HOME="$PWD/.cargo-home"
                 mkdir -p "$CARGO_HOME"
                 cp ${cargoVendorDir}/config.toml "$CARGO_HOME/config.toml"
                 ${octet.packages.${system}.cargo-octet}/bin/cargo-octet check \
-                  --workspace --baseline octet-baseline.json \
+                  --workspace --config dylint-all.toml --deny-config dylint.toml \
+                  --baseline octet-baseline.json \
                   -- --all-targets --all-features --ignore-rust-version --offline
                 touch "$out"
               '';
@@ -562,7 +551,7 @@
                 cp -R ${self} source
                 chmod -R u+w source
                 cd source
-                cargo fmt -p mneme-notes -p mneme-app -p mneme-desktop -p mneme-eval -p mneme-cli -p mneme-tablet -- --check
+                cargo fmt -p mneme-notes -p mneme-build-info -p mneme-app -p mneme-desktop -p mneme-eval -p mneme-cli -p mneme-tablet -- --check
                 touch "$out"
               '';
           notes-tests =
@@ -663,8 +652,8 @@
         }
         # Octet's pinned flake does not evaluate on macOS (see the dev shell).
         // pkgs.lib.optionalAttrs pkgs.stdenv.isLinux {
-          octet = octetWorkspace;
-          octet-all = octetAll;
+          octet = octetSinglePass;
+          octet-all = octetSinglePass;
           octet-guard = octetGuard;
         }
       );

@@ -2,7 +2,7 @@ set shell := ["bash", "-eu", "-o", "pipefail", "-c"]
 
 # Every workspace member, named explicitly. `--all` would follow the `vendor/rats`
 # symlink and format the external Rats checkout, so formatting is scoped here.
-rust_packages := "-p mneme-notes -p mneme-app -p mneme-desktop -p mneme-eval -p mneme-cli -p mneme-tablet"
+rust_packages := "-p mneme-notes -p mneme-build-info -p mneme-app -p mneme-desktop -p mneme-eval -p mneme-cli -p mneme-tablet"
 
 default:
     @just --list

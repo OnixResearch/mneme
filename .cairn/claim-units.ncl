@@ -18,6 +18,7 @@
     "crates/mneme-eval/src/*",
     "crates/mneme-eval/examples/*",
     "crates/mneme-eval/tests/*",
+    "crates/mneme-build-info",
     "crates/mneme-app/src/*",
     "crates/mneme-app",
     "crates/mneme-notes",

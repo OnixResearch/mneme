@@ -48,8 +48,8 @@ test('the repository satisfies its own policy and the check is not vacuous', () 
   const [, rustFiles, suppressions, banned] = /(\d+) Rust files, (\d+) bug-class suppressions within ceilings \((\d+) of/
     .exec(result.stdout) ?? [];
   assert.ok(Number(rustFiles) > 100, result.stdout);
-  assert.ok(Number(suppressions) > 0, result.stdout);
-  assert.ok(Number(banned) > 0, result.stdout);
+  assert.equal(Number(suppressions), 0, result.stdout);
+  assert.ok(Number(banned) >= 16, result.stdout);
 });
 
 test('a bug-class suppression without a ceiling fails; other lints are not policed', async (t) => {
