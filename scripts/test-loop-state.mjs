@@ -177,6 +177,7 @@ test('all gates run in order, and source changes invalidate successful evidence'
   await f.put('proofs/kernel/.lake/build/lib/generated.olean', 'generated\n');
   await f.put('.runtime/acceptance/report.json', '{"generated":true}\n');
   await f.put('.local/acceptance/screenshot.png', 'generated image bytes\n');
+  await f.put('.octet/cache/lint-cache.json', '{"cache":true}\n');
   await f.put('docs/implementation-progress.md', 'New handoff notes\n');
   expectExit(f.run(['stop']), 0);
   await f.put('src/lib.rs', 'pub fn answer() -> u32 { 43 }\n');

@@ -954,7 +954,7 @@ export function probeProducers(options = {}) {
         required_capability: 'octet-structural-linkage-profiles/v1 (requirements check/verify)',
         status: 'unavailable',
         executable: octetBin,
-        reason: 'pinned cargo-octet in flake.nix (2bdd5819) predates OnixResearch/octet#30 / PR #46 (lacks requirements check/verify structural_linkage intake)',
+        reason: 'installed cargo-octet binary predates OnixResearch/octet#30 / PR #46 (lacks requirements check/verify structural_linkage intake)',
       };
     }
   }

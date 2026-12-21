@@ -25,6 +25,47 @@ rust-test:
     cargo test --locked --workspace --all-targets --all-features
     cargo test --locked --workspace --doc --all-features
 
+# Fast parallel workspace test run via cargo-nextest (excludes doctests).
+test-fast *args:
+    cargo nextest run --locked --workspace --all-features {{args}}
+
+# Fast Tier-0 pure-syn guard (<10ms per file, zero rustc/dylint) over specified
+# files or changed/untracked `.rs`/`.ncl` files relative to HEAD.
+[positional-arguments]
+guard *files:
+    #!/usr/bin/env bash
+    set -euo pipefail
+    targets=("$@")
+    if [ ${#targets[@]} -eq 0 ]; then
+      mapfile -t targets < <(
+        {
+          git diff --name-only --diff-filter=ACMR HEAD -- '*.rs' '*.ncl'
+          git ls-files --others --exclude-standard -- '*.rs' '*.ncl'
+        } | sort -u
+      )
+    fi
+    if [ ${#targets[@]} -eq 0 ]; then
+      echo "octet guard: no changed .rs/.ncl files"
+      exit 0
+    fi
+    status=0
+    for file in "${targets[@]}"; do
+      if [ -f "$file" ]; then
+        if ! cargo-octet guard "$file" --fail-on-findings; then
+          status=1
+        fi
+      fi
+    done
+    exit "$status"
+
+# Find duplicated Rust code seams in files changed relative to `base` (default: HEAD).
+seams base="HEAD":
+    cargo-octet seams --changed-only --diff-base {{base}} .
+
+# Emit deterministic editor configuration wiring rust-analyzer to `cargo octet check`.
+ide-config editor="rust-analyzer" profile="robust":
+    cargo-octet ide-config --editor {{editor}} --profile {{profile}}
+
 fmt:
     cargo fmt {{rust_packages}}
 

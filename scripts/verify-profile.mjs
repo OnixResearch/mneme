@@ -60,7 +60,7 @@ export const PROFILE_DEFINITIONS = Object.freeze({
     Object.freeze({
       id: 'octet-gate',
       argv: Object.freeze([
-        'cargo-octet', 'check', '--workspace', '--baseline', 'octet-baseline.json',
+        'cargo-octet', 'check', '--workspace', '--cache', '--baseline', 'octet-baseline.json',
         '--', '--all-targets', '--all-features',
       ]),
       required: true,

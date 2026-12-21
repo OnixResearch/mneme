@@ -308,6 +308,11 @@ test('verify-profile emits versioned dry-run receipts and writes --output files'
         assert.equal(check.required, true);
         assert.equal(check.status, 'planned');
       }
+      if (profile === 'rust' || profile === 'all') {
+        const octetGate = receipt.checks.find((check) => check.id === 'octet-gate');
+        assert.ok(octetGate, 'expected octet-gate check in rust profile');
+        assert.ok(octetGate.argv.includes('--cache'), 'octet-gate must enable --cache');
+      }
     }
 
     const unknownProfile = spawnSync(process.execPath, [verifyScript, '--profile', 'bogus'], {

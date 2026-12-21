@@ -91,6 +91,78 @@ jobs:
         if: always()
         run: rm -f "$RUNNER_TEMP/mneme_gitconfig"
 
+  octet_guard:
+    name: Tier-0 Octet guard
+    # Rats-free pure-syn Tier-0 guard (<10ms/file, zero rustc/dylint) over tracked
+    # Nickel policy/workflow files and PR-changed `.rs`/`.ncl` files.
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    env:
+      GIT_CONFIG_NOSYSTEM: "1"
+      GIT_TERMINAL_PROMPT: "0"
+    steps:
+      - name: Check out the repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Install Nix
+        uses: cachix/install-nix-action@bb0495a1086c46893eee56f32fd192dfe4a15bb9 # v32.0.0, installs Nix 2.36.0
+      - name: Fetch public OnixResearch sources over HTTPS
+        run: |
+          config="$RUNNER_TEMP/mneme_gitconfig"
+          git config --file "$config" --unset-all credential.helper || true
+          git config --file "$config" url."https://github.com/OnixResearch/".insteadOf "ssh://git@github.com/OnixResearch/"
+          git config --file "$config" --add url."https://github.com/OnixResearch/".insteadOf "git+ssh://git@github.com/OnixResearch/"
+          git config --file "$config" --add url."https://github.com/OnixResearch/".insteadOf "git@github.com:OnixResearch/"
+          echo "GIT_CONFIG_GLOBAL=$config" >>"$GITHUB_ENV"
+      - name: Run Rats-free Nix Tier-0 guard check over Nickel policy and workflows
+        run: >-
+          nix build --no-link --no-update-lock-file --print-build-logs
+          .#checks.x86_64-linux.octet-guard
+      - name: Run Tier-0 guard on PR-changed Rust and Nickel files
+        if: github.event_name == 'pull_request'
+        env:
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+        run: |
+          git fetch --no-tags --depth=1 origin "$BASE_SHA"
+          mapfile -t changed < <(git diff --name-only --diff-filter=ACMR "$BASE_SHA"...HEAD -- '*.rs' '*.ncl')
+          if [ ${#changed[@]} -eq 0 ]; then
+            echo "octet guard: no changed .rs/.ncl files in PR"
+            exit 0
+          fi
+          octet_bin="$(nix eval --no-update-lock-file --raw .#apps.x86_64-linux.octet.program)"
+          test -x "$octet_bin"
+          status=0
+          for file in "${changed[@]}"; do
+            [ -f "$file" ] || continue
+            case "$file" in
+              *.ncl)
+                if ! "$octet_bin" guard "$file" --fail-on-findings; then
+                  status=1
+                fi
+                ;;
+              */tests/*|*_tests.rs|*/tests.rs)
+                # Skip test modules until upstream `cargo-octet guard` recognizes file-path test modules.
+                continue
+                ;;
+              *.rs)
+                json="$("$octet_bin" guard "$file" --output-format json)"
+                count="$(printf '%s' "$json" | jq '.finding_count')"
+                errors="$(printf '%s' "$json" | jq '[.findings[]? | select(.severity == "error")] | length')"
+                if [ "$count" -gt 0 ]; then
+                  "$octet_bin" guard "$file" || true
+                fi
+                if [ "$errors" -gt 0 ]; then
+                  status=1
+                fi
+                ;;
+            esac
+          done
+          exit "$status"
+      - name: Remove temporary git config
+        if: always()
+        run: rm -f "$RUNNER_TEMP/mneme_gitconfig"
+
   rats_access:
     name: Rats access
     runs-on: ubuntu-24.04
@@ -188,8 +260,9 @@ jobs:
           bash -euo pipefail -c '
             cargo fmt -p mneme-notes -p mneme-cli -p mneme-eval -- --check
             cargo clippy --locked -p mneme-notes -p mneme-cli -p mneme-eval --all-targets --all-features -- -D warnings
-            cargo test --locked -p mneme-notes -p mneme-cli -p mneme-eval
-            cargo-octet check -p mneme-notes -p mneme-cli -p mneme-eval -- --all-targets --all-features --ignore-rust-version
+            cargo nextest run --locked -p mneme-notes -p mneme-cli -p mneme-eval
+            cargo test --locked --doc -p mneme-notes -p mneme-cli -p mneme-eval
+            cargo-octet check --cache -p mneme-notes -p mneme-cli -p mneme-eval -- --all-targets --all-features --ignore-rust-version
           '
       - name: Remove the deploy key
         if: always()

@@ -62,15 +62,13 @@
           })
         else
           derivation;
-    in
-    {
-      lib.mnemeCoreSource = mnemeCore.outPath;
 
-      devShells = forAllSystems (
+      perSystem = forAllSystems (
         system:
         let
           pkgs = pkgsFor system;
           rustToolchain = toolchainFor pkgs;
+          craneLib = (crane.mkLib pkgs).overrideToolchain rustToolchain;
           # Rats' selected Iced backend loads these at runtime (tiny-skia/softbuffer).
           nativeUiLibraries = pkgs.lib.optionals pkgs.stdenv.isLinux [
             pkgs.libx11
@@ -82,6 +80,125 @@
           ];
           # Audio playback links ALSA on Linux.
           nativeAudioLibraries = pkgs.lib.optionals pkgs.stdenv.isLinux [ pkgs.alsa-lib ];
+          # `.cargo/config.toml` selects `mold` on Linux (`-fuse-ld=mold`), so every
+          # Linux sandbox derivation that runs Cargo needs `mold` on PATH.
+          linuxLinkerInputs = pkgs.lib.optionals pkgs.stdenv.isLinux [ pkgs.mold ];
+          cargoVendorDir = craneLib.vendorCargoDeps {
+            cargoLock = ./Cargo.lock;
+            overrideVendorGitCheckout = coreGitCheckout;
+          };
+          # Shared Crane arguments reused by `cargoArtifacts`, `packages.default`,
+          # and `checks.rust-checks` so ~300 external dependencies plus pinned
+          # `vendor/rats` compile once per lockfile/Rats revision.
+          commonArgs = {
+            pname = "mneme";
+            version = "0.1.0";
+            src = self;
+            strictDeps = true;
+            cargoLock = ./Cargo.lock;
+            inherit cargoVendorDir;
+            prePatch = ''
+              rm -rf vendor/rats
+              mkdir -p vendor
+              cp -R ${ratsSrc} vendor/rats
+            '';
+            nativeBuildInputs = [ pkgs.pkg-config ] ++ linuxLinkerInputs;
+            buildInputs = [
+              pkgs.openssl
+              pkgs.sqlite
+            ]
+            ++ nativeUiLibraries
+            ++ nativeAudioLibraries;
+          };
+          cargoArtifacts = craneLib.buildDepsOnly (
+            commonArgs
+            // {
+              cargoExtraArgs = "--locked --all-features";
+              CARGO_PROFILE_DEV_DEBUG = "line-tables-only";
+            }
+          );
+          package = craneLib.buildPackage (
+            commonArgs
+            // {
+              inherit cargoArtifacts;
+              nativeBuildInputs =
+                commonArgs.nativeBuildInputs
+                ++ [ pkgs.makeWrapper ]
+                ++ pkgs.lib.optionals pkgs.stdenv.isLinux [ pkgs.desktop-file-utils ];
+              doCheck = false;
+              # Prolog reasoning is on by default: the CLI names the pinned,
+              # conformance-tested Scryer engine unless the caller already set
+              # MNEME_SCRYER_PROLOG. Another engine path selects that engine; an
+              # empty value disables reasoning with the CLI's explicit refusal.
+              postInstall = ''
+                wrapProgram $out/bin/mneme \
+                  --set-default MNEME_SCRYER_PROLOG "${pkgs.scryer-prolog}/bin/scryer-prolog"
+              ''
+              + pkgs.lib.optionalString pkgs.stdenv.isLinux ''
+                wrapProgram $out/bin/mneme-desktop \
+                  --prefix LD_LIBRARY_PATH : "${pkgs.lib.makeLibraryPath nativeUiLibraries}"
+                # The launcher entry. Its basename and StartupWMClass match the
+                # window's application id (mneme_desktop::APP_ID).
+                mkdir -p $out/share/applications
+                cat > $out/share/applications/mneme.desktop <<EOF
+                [Desktop Entry]
+                Type=Application
+                Name=Mneme
+                GenericName=Knowledge workspace
+                Comment=Local knowledge workspace and durable agent memory
+                Exec=$out/bin/mneme-desktop
+                Terminal=false
+                Categories=Office;
+                Keywords=notes;knowledge;memory;
+                StartupWMClass=mneme
+                EOF
+                desktop-file-validate $out/share/applications/mneme.desktop
+              ''
+              + pkgs.lib.optionalString pkgs.stdenv.isDarwin ''
+                # The application bundle Finder, Launchpad and the Dock start.
+                # Its executable is the package's own binary, as nixpkgs links
+                # other bundled applications.
+                contents=$out/Applications/Mneme.app/Contents
+                mkdir -p $contents/MacOS
+                ln -s $out/bin/mneme-desktop $contents/MacOS/mneme-desktop
+                cp ${./packaging/macos/Info.plist} $contents/Info.plist
+              '';
+              meta = {
+                description = "Local knowledge workspace and durable external agent memory";
+                mainProgram = "mneme";
+              };
+            }
+          );
+        in
+        {
+          inherit
+            pkgs
+            rustToolchain
+            craneLib
+            nativeUiLibraries
+            nativeAudioLibraries
+            linuxLinkerInputs
+            cargoVendorDir
+            commonArgs
+            cargoArtifacts
+            package
+            ;
+        }
+      );
+    in
+    {
+      lib.mnemeCoreSource = mnemeCore.outPath;
+
+      devShells = forAllSystems (
+        system:
+        let
+          inherit (perSystem.${system})
+            pkgs
+            rustToolchain
+            nativeUiLibraries
+            nativeAudioLibraries
+            linuxLinkerInputs
+            ;
         in
         {
           default = pkgs.mkShell {
@@ -97,9 +214,12 @@
                 nixfmt
                 curl
                 poppler-utils
+                cargo-nextest
+                sccache
                 # The pinned engine for the optional bounded Prolog profile.
                 scryer-prolog
               ])
+              ++ linuxLinkerInputs
               # The pinned Octet flake names nixpkgs' removed
               # `darwin.apple_sdk` frameworks and does not evaluate on macOS,
               # so its tool and gates are Linux-only (see docs/packaging.md).
@@ -109,7 +229,7 @@
                 pkgs.xvfb-run
                 pkgs.xdotool
               ];
-            nativeBuildInputs = [ pkgs.pkg-config ];
+            nativeBuildInputs = [ pkgs.pkg-config ] ++ linuxLinkerInputs;
             buildInputs = [
               pkgs.openssl
               pkgs.sqlite
@@ -126,92 +246,12 @@
         }
       );
 
-      formatter = forAllSystems (system: (pkgsFor system).nixfmt);
+      formatter = forAllSystems (system: perSystem.${system}.pkgs.nixfmt);
 
       packages = forAllSystems (
         system:
         let
-          pkgs = pkgsFor system;
-          craneLib = (crane.mkLib pkgs).overrideToolchain (toolchainFor pkgs);
-          nativeUiLibraries = pkgs.lib.optionals pkgs.stdenv.isLinux [
-            pkgs.libx11
-            pkgs.libxcursor
-            pkgs.libxi
-            pkgs.libxkbcommon
-            pkgs.libxrandr
-            pkgs.wayland
-          ];
-          # Audio playback links ALSA on Linux.
-          nativeAudioLibraries = pkgs.lib.optionals pkgs.stdenv.isLinux [ pkgs.alsa-lib ];
-          cargoVendorDir = craneLib.vendorCargoDeps {
-            cargoLock = ./Cargo.lock;
-            overrideVendorGitCheckout = coreGitCheckout;
-          };
-          package = craneLib.buildPackage {
-            pname = "mneme";
-            version = "0.1.0";
-            src = self;
-            prePatch = ''
-              rm -rf vendor/rats
-              mkdir -p vendor
-              cp -R ${ratsSrc} vendor/rats
-            '';
-            cargoLock = ./Cargo.lock;
-            inherit cargoVendorDir;
-            buildInputs = [
-              pkgs.openssl
-              pkgs.sqlite
-            ]
-            ++ nativeUiLibraries
-            ++ nativeAudioLibraries;
-            nativeBuildInputs = [
-              pkgs.makeWrapper
-              pkgs.pkg-config
-            ]
-            ++ pkgs.lib.optionals pkgs.stdenv.isLinux [ pkgs.desktop-file-utils ];
-            doCheck = false;
-            # Prolog reasoning is on by default: the CLI names the pinned,
-            # conformance-tested Scryer engine unless the caller already set
-            # MNEME_SCRYER_PROLOG. Another engine path selects that engine; an
-            # empty value disables reasoning with the CLI's explicit refusal.
-            postInstall = ''
-              wrapProgram $out/bin/mneme \
-                --set-default MNEME_SCRYER_PROLOG "${pkgs.scryer-prolog}/bin/scryer-prolog"
-            ''
-            + pkgs.lib.optionalString pkgs.stdenv.isLinux ''
-              wrapProgram $out/bin/mneme-desktop \
-                --prefix LD_LIBRARY_PATH : "${pkgs.lib.makeLibraryPath nativeUiLibraries}"
-              # The launcher entry. Its basename and StartupWMClass match the
-              # window's application id (mneme_desktop::APP_ID).
-              mkdir -p $out/share/applications
-              cat > $out/share/applications/mneme.desktop <<EOF
-              [Desktop Entry]
-              Type=Application
-              Name=Mneme
-              GenericName=Knowledge workspace
-              Comment=Local knowledge workspace and durable agent memory
-              Exec=$out/bin/mneme-desktop
-              Terminal=false
-              Categories=Office;
-              Keywords=notes;knowledge;memory;
-              StartupWMClass=mneme
-              EOF
-              desktop-file-validate $out/share/applications/mneme.desktop
-            ''
-            + pkgs.lib.optionalString pkgs.stdenv.isDarwin ''
-              # The application bundle Finder, Launchpad and the Dock start.
-              # Its executable is the package's own binary, as nixpkgs links
-              # other bundled applications.
-              contents=$out/Applications/Mneme.app/Contents
-              mkdir -p $contents/MacOS
-              ln -s $out/bin/mneme-desktop $contents/MacOS/mneme-desktop
-              cp ${./packaging/macos/Info.plist} $contents/Info.plist
-            '';
-            meta = {
-              description = "Local knowledge workspace and durable external agent memory";
-              mainProgram = "mneme";
-            };
-          };
+          inherit (perSystem.${system}) pkgs package;
           # Voice notes' pinned recognizer: whisper.cpp from this nixpkgs and
           # hash-pinned models, as a recognizer.json to place in Mneme's
           # configuration directory. Kept out of the default package: the
@@ -277,18 +317,17 @@
       checks = forAllSystems (
         system:
         let
-          pkgs = pkgsFor system;
-          rustToolchain = toolchainFor pkgs;
-          nativeUiLibraries = pkgs.lib.optionals pkgs.stdenv.isLinux [
-            pkgs.libx11
-            pkgs.libxcursor
-            pkgs.libxi
-            pkgs.libxkbcommon
-            pkgs.libxrandr
-            pkgs.wayland
-          ];
-          # Audio playback links ALSA on Linux.
-          nativeAudioLibraries = pkgs.lib.optionals pkgs.stdenv.isLinux [ pkgs.alsa-lib ];
+          inherit (perSystem.${system})
+            pkgs
+            rustToolchain
+            craneLib
+            nativeUiLibraries
+            nativeAudioLibraries
+            linuxLinkerInputs
+            cargoVendorDir
+            commonArgs
+            cargoArtifacts
+            ;
           # Octet resolves the whole Cargo workspace, so the ignored Rats
           # vendor tree must exist before the runner starts.
           octetSrc = pkgs.runCommand "mneme-octet-source" { } ''
@@ -306,6 +345,7 @@
             src = octetSrc;
             cargoExtraArgs = "--all-targets --all-features --ignore-rust-version --offline";
             cargoLock = ./Cargo.lock;
+            nativeBuildInputs = linuxLinkerInputs;
             buildInputs = [
               pkgs.openssl
               pkgs.sqlite
@@ -313,7 +353,21 @@
             ++ nativeUiLibraries
             ++ nativeAudioLibraries;
           };
-          craneLib = (crane.mkLib pkgs).overrideToolchain (toolchainFor pkgs);
+          # Fast Rats-free Tier-0 guard over tracked Nickel policy & workflow files.
+          octetGuard =
+            pkgs.runCommand "mneme-octet-guard-check"
+              {
+                nativeBuildInputs = [ octet.packages.${system}.cargo-octet ];
+              }
+              ''
+                cd ${self}
+                for file in .cairn/*.ncl workflows/*.ncl; do
+                  if [ -f "$file" ]; then
+                    cargo-octet guard "$file" --fail-on-findings
+                  fi
+                done
+                touch "$out"
+              '';
           # Cargo resolves the entire workspace even for `cargo test -p`.
           # Keep the real notes manifest and its workspace inheritance, but
           # leave out other members and workspace-wide desktop patches.
@@ -379,17 +433,14 @@
             cargoLockParsed = notesLock;
             overrideVendorGitCheckout = coreGitCheckout;
           };
-          octetVendor = craneLib.vendorCargoDeps {
-            cargoLock = ./Cargo.lock;
-            overrideVendorGitCheckout = coreGitCheckout;
-          };
           octetAll =
             pkgs.runCommand "mneme-octet-all-check"
               {
                 nativeBuildInputs = [
                   pkgs.pkg-config
                   octet.packages.${system}.cargo-octet
-                ];
+                ]
+                ++ linuxLinkerInputs;
                 buildInputs = [
                   pkgs.openssl
                   pkgs.sqlite
@@ -406,7 +457,7 @@
                 mkdir -p "$HOME"
                 export CARGO_HOME="$PWD/.cargo-home"
                 mkdir -p "$CARGO_HOME"
-                cp ${octetVendor}/config.toml "$CARGO_HOME/config.toml"
+                cp ${cargoVendorDir}/config.toml "$CARGO_HOME/config.toml"
                 ${octet.packages.${system}.cargo-octet}/bin/cargo-octet check \
                   --workspace --baseline octet-baseline.json \
                   -- --all-targets --all-features --ignore-rust-version --offline
@@ -516,7 +567,8 @@
                 nativeBuildInputs = [
                   rustToolchain
                   pkgs.python3
-                ];
+                ]
+                ++ linuxLinkerInputs;
                 CARGO_INCREMENTAL = "0";
               }
               ''
@@ -564,61 +616,52 @@
                 cargo test --locked --offline --all-features -p mneme-notes
                 touch "$out"
               '';
-          # Clippy and the locked workspace tests compile the real application
+          # Clippy and the locked workspace tests reuse the shared Crane
+          # `cargoArtifacts` dependency closure and compile the real application
           # sources, including subprocess CLI and evaluation fixtures.
-          rust-checks =
-            pkgs.runCommand "mneme-rust-checks"
-              {
-                nativeBuildInputs = [
-                  rustToolchain
-                  pkgs.pkg-config
-                  # Candidate-verification tests commit throwaway fixture repositories
-                  # and run the profile's real first gate, `npm run check`.
-                  pkgs.git
-                  pkgs.nodejs_22
-                  # The offline ingest and PDF tests invoke these real tools.
-                  pkgs.curl
-                  pkgs.poppler-utils
-                ];
-                buildInputs = [
-                  pkgs.openssl
-                  pkgs.sqlite
-                ]
-                ++ nativeUiLibraries
-                ++ nativeAudioLibraries;
-                MNEME_SCRYER_PROLOG = "${pkgs.scryer-prolog}/bin/scryer-prolog";
-                # reqwest's platform verifier refuses to build a client without a
-                # CA root store, even for the loopback S3 test endpoints, and the
-                # build sandbox has no /etc/ssl.
-                SSL_CERT_FILE = "${pkgs.cacert}/etc/ssl/certs/ca-bundle.crt";
-                # A one-shot sandbox build gains nothing from incremental
-                # caches, and line tables keep panic locations: together they
-                # cut the build's disk use several-fold.
-                CARGO_INCREMENTAL = "0";
-                CARGO_PROFILE_DEV_DEBUG = "line-tables-only";
-              }
-              ''
-                cp -R ${self} source
-                chmod -R u+w source
-                cd source
-                rm -rf vendor/rats
-                mkdir -p vendor
-                cp -R ${ratsSrc} vendor/rats
-                export HOME="$PWD/home"
+          rust-checks = craneLib.mkCargoDerivation (
+            commonArgs
+            // {
+              inherit cargoArtifacts;
+              pnameSuffix = "-rust-checks";
+              doCheck = true;
+              doInstallCargoArtifacts = false;
+              NEXTEST_SHOW_PROGRESS = "counter";
+              nativeBuildInputs = commonArgs.nativeBuildInputs ++ [
+                pkgs.cargo-nextest
+                # Candidate-verification tests commit throwaway fixture repositories
+                # and run the profile's real first gate, `npm run check`.
+                pkgs.git
+                pkgs.nodejs_22
+                # The offline ingest and PDF tests invoke these real tools.
+                pkgs.curl
+                pkgs.poppler-utils
+              ];
+              MNEME_SCRYER_PROLOG = "${pkgs.scryer-prolog}/bin/scryer-prolog";
+              # reqwest's platform verifier refuses to build a client without a
+              # CA root store, even for the loopback S3 test endpoints, and the
+              # build sandbox has no /etc/ssl.
+              SSL_CERT_FILE = "${pkgs.cacert}/etc/ssl/certs/ca-bundle.crt";
+              CARGO_PROFILE_DEV_DEBUG = "line-tables-only";
+              preBuild = ''
+                export HOME="$TMPDIR/home"
                 mkdir -p "$HOME"
-                export CARGO_HOME="$PWD/.cargo-home"
-                mkdir -p "$CARGO_HOME"
-                cp ${octetVendor}/config.toml "$CARGO_HOME/config.toml"
-                cargo clippy --offline --locked --workspace --all-targets --all-features -- -D warnings
-                cargo test --offline --locked --workspace --all-targets --all-features --no-fail-fast
-                cargo test --offline --locked --workspace --doc --all-features
-                touch "$out"
               '';
+              buildPhaseCargoCommand = ''
+                cargoWithProfile clippy --offline --locked --workspace --all-targets --all-features -- -D warnings
+              '';
+              checkPhaseCargoCommand = ''
+                cargo nextest run --offline --locked ''${CARGO_PROFILE:+--cargo-profile $CARGO_PROFILE} --workspace --all-targets --all-features --no-fail-fast
+                cargoWithProfile test --offline --locked --workspace --doc --all-features
+              '';
+            }
+          );
         }
         # Octet's pinned flake does not evaluate on macOS (see the dev shell).
         // pkgs.lib.optionalAttrs pkgs.stdenv.isLinux {
           octet = octetWorkspace;
           octet-all = octetAll;
+          octet-guard = octetGuard;
         }
       );
     };

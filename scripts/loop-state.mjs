@@ -125,6 +125,8 @@ function excluded(relative, entry) {
   if (parts.some((part) => ['.git', 'node_modules', 'target', '.direnv', '.lake'].includes(part))) return true;
   // Nix supplies the pinned Rats source; the local vendor link is environment.
   if (parts[0] === 'vendor' && parts[1] === 'rats') return true;
+  // `cargo-octet check --cache` stores its local lint cache under `.octet/cache`.
+  if (parts[0] === '.octet' && parts[1] === 'cache') return true;
   if (['.mneme-loop', '.runtime', '.local', 'coverage', 'playwright-report', 'test-results', 'dist'].includes(parts[0])) return true;
   if (relative === statePath || relative === progressPath || relative.startsWith(`${statePath}.tmp-`)) return true;
   return parts.length === 1 && /^result(?:-[\w.-]+)?$/.test(relative) && entry.isSymbolicLink();
