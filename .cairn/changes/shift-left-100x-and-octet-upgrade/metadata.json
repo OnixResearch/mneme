@@ -1,0 +1,5 @@
+{
+  "depends_on": [
+    "streamline-workspace-architecture-and-specs"
+  ]
+}

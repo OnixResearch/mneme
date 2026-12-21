@@ -253,7 +253,7 @@ pub fn remove(source: &str, format: crate::Format, name: &str) -> Option<String>
 
 /// Whether `name` can be a property name: letters, digits, `-`, `_` and
 /// spaces, starting with a letter or digit.
-fn is_writable_name(name: &str) -> bool {
+pub(crate) fn is_writable_name(name: &str) -> bool {
     name.chars().next().is_some_and(char::is_alphanumeric)
         && name
             .chars()

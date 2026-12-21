@@ -272,7 +272,7 @@ fn moved_span(
 
 /// The exclusive byte range of an inclusive span, when it lies on character
 /// boundaries within the text.
-fn byte_range(content: &str, span: mneme_core::SourceSpan) -> Option<(usize, usize)> {
+pub(crate) fn byte_range(content: &str, span: mneme_core::SourceSpan) -> Option<(usize, usize)> {
     let start = usize::try_from(span.start()).ok()?;
     let end = usize::try_from(span.end()).ok()?.checked_add(1)?;
     let is_inside =

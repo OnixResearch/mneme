@@ -52,26 +52,32 @@ pub const CAPABILITIES: [Capability; 5] = [
 ];
 
 impl Capability {
+    const fn metadata(self) -> (&'static str, &'static str) {
+        match self {
+            Capability::NotesRead => ("notes.read", "read your committed notes"),
+            Capability::ProposalsWrite => (
+                "proposals.write",
+                "propose note edits you review in the Inbox",
+            ),
+            Capability::PaletteCommand => ("palette.command", "add commands to the palette"),
+            Capability::ViewLayout => (
+                "view.layout",
+                "receive and lay out the rows of the views that name it",
+            ),
+            Capability::ImportFiles => {
+                ("import.files", "turn files you pick into notes you confirm")
+            }
+        }
+    }
+
     /// The capability's manifest name, such as `notes.read`.
     pub const fn name(self) -> &'static str {
-        match self {
-            Capability::NotesRead => "notes.read",
-            Capability::ProposalsWrite => "proposals.write",
-            Capability::PaletteCommand => "palette.command",
-            Capability::ViewLayout => "view.layout",
-            Capability::ImportFiles => "import.files",
-        }
+        self.metadata().0
     }
 
     /// What granting the capability allows, in the reader's words.
     pub const fn describe(self) -> &'static str {
-        match self {
-            Capability::NotesRead => "read your committed notes",
-            Capability::ProposalsWrite => "propose note edits you review in the Inbox",
-            Capability::PaletteCommand => "add commands to the palette",
-            Capability::ViewLayout => "receive and lay out the rows of the views that name it",
-            Capability::ImportFiles => "turn files you pick into notes you confirm",
-        }
+        self.metadata().1
     }
 
     /// The capability a manifest name stands for.

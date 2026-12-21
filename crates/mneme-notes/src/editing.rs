@@ -874,55 +874,56 @@ impl VimState {
         self.normal_command(character)
     }
 
+    fn motion(character: char, count: u16) -> Option<VimAction> {
+        let motion = match character {
+            'h' => VimMotion::Left,
+            'j' => VimMotion::Down,
+            'k' => VimMotion::Up,
+            'l' => VimMotion::Right,
+            'w' => VimMotion::WordRight,
+            'b' => VimMotion::WordLeft,
+            'e' => VimMotion::WordEnd,
+            '0' => VimMotion::Home,
+            '$' => VimMotion::End,
+            _ => return None,
+        };
+        Some(VimAction::Motion(motion, count))
+    }
+
     fn normal_command(self, character: char) -> (VimState, VimAction) {
         let count = self.count.max(1);
-        let pending = self.pending;
-        if pending == VimPending::G && character == 'g' {
-            return self.finish(VimAction::Motion(VimMotion::DocumentStart, count));
-        }
-        if pending == VimPending::Delete && character == 'd' {
-            return self.finish(VimAction::DeleteLines(count));
-        }
-        if pending == VimPending::Yank && character == 'y' {
-            return self.finish(VimAction::YankLines(count));
-        }
-        let action = match character {
-            'g' => return (self.with_pending(VimPending::G), VimAction::Ignore),
-            'd' => return (self.with_pending(VimPending::Delete), VimAction::Ignore),
-            'y' => return (self.with_pending(VimPending::Yank), VimAction::Ignore),
-            'h' => VimAction::Motion(VimMotion::Left, count),
-            'j' => VimAction::Motion(VimMotion::Down, count),
-            'k' => VimAction::Motion(VimMotion::Up, count),
-            'l' => VimAction::Motion(VimMotion::Right, count),
-            'w' => VimAction::Motion(VimMotion::WordRight, count),
-            'b' => VimAction::Motion(VimMotion::WordLeft, count),
-            'e' => VimAction::Motion(VimMotion::WordEnd, count),
-            '0' => VimAction::Motion(VimMotion::Home, count),
-            '$' => VimAction::Motion(VimMotion::End, count),
-            'G' if self.count > 0 => VimAction::GoToLine(count),
-            'G' => VimAction::Motion(VimMotion::DocumentEnd, 1),
-            'i' => VimAction::EnterInsert,
-            'a' => VimAction::EnterInsertAfter,
-            'I' => VimAction::EnterInsertAtHome,
-            'A' => VimAction::EnterInsertAtEnd,
-            'o' => VimAction::EnterInsertBelow,
-            'O' => VimAction::EnterInsertAbove,
-            'x' => VimAction::DeleteCharacters(count),
-            'p' => VimAction::PasteAfter(count),
-            'P' => VimAction::PasteBefore(count),
-            'u' => VimAction::Undo,
-            'v' | 'V' => {
-                return (
-                    VimState {
-                        mode: VimMode::VisualLine,
-                        count: 0,
-                        pending: VimPending::None,
-                        ..self
-                    },
-                    VimAction::EnterVisualLine,
-                );
+        match (self.pending, character) {
+            (VimPending::G, 'g') => {
+                return self.finish(VimAction::Motion(VimMotion::DocumentStart, count));
             }
-            _ => VimAction::Ignore,
+            (VimPending::Delete, 'd') => return self.finish(VimAction::DeleteLines(count)),
+            (VimPending::Yank, 'y') => return self.finish(VimAction::YankLines(count)),
+            _ => {}
+        }
+        let action = if let Some(action) = Self::motion(character, count) {
+            action
+        } else {
+            match character {
+                'g' => return (self.with_pending(VimPending::G), VimAction::Ignore),
+                'd' => return (self.with_pending(VimPending::Delete), VimAction::Ignore),
+                'y' => return (self.with_pending(VimPending::Yank), VimAction::Ignore),
+                'G' if self.count > 0 => VimAction::GoToLine(count),
+                'G' => VimAction::Motion(VimMotion::DocumentEnd, 1),
+                'i' => VimAction::EnterInsert,
+                'a' => VimAction::EnterInsertAfter,
+                'I' => VimAction::EnterInsertAtHome,
+                'A' => VimAction::EnterInsertAtEnd,
+                'o' => VimAction::EnterInsertBelow,
+                'O' => VimAction::EnterInsertAbove,
+                'x' => VimAction::DeleteCharacters(count),
+                'p' => VimAction::PasteAfter(count),
+                'P' => VimAction::PasteBefore(count),
+                'u' => VimAction::Undo,
+                'v' | 'V' => {
+                    return self.enter_mode(VimMode::VisualLine, VimAction::EnterVisualLine);
+                }
+                _ => VimAction::Ignore,
+            }
         };
         if matches!(
             action,
@@ -933,52 +934,43 @@ impl VimState {
                 | VimAction::EnterInsertAbove
                 | VimAction::EnterInsertBelow
         ) {
-            return (
-                VimState {
-                    mode: VimMode::Insert,
-                    count: 0,
-                    pending: VimPending::None,
-                    ..self
-                },
-                action,
-            );
+            return self.enter_mode(VimMode::Insert, action);
         }
         self.finish(action)
     }
 
     fn visual_command(self, character: char) -> (VimState, VimAction) {
         let count = self.count.max(1);
-        let action = match character {
-            'h' => VimAction::Motion(VimMotion::Left, count),
-            'j' => VimAction::Motion(VimMotion::Down, count),
-            'k' => VimAction::Motion(VimMotion::Up, count),
-            'l' => VimAction::Motion(VimMotion::Right, count),
-            'w' => VimAction::Motion(VimMotion::WordRight, count),
-            'b' => VimAction::Motion(VimMotion::WordLeft, count),
-            'e' => VimAction::Motion(VimMotion::WordEnd, count),
-            '0' => VimAction::Motion(VimMotion::Home, count),
-            '$' => VimAction::Motion(VimMotion::End, count),
-            'd' | 'x' => VimAction::DeleteSelection,
-            'y' => VimAction::YankSelection,
-            'v' | 'V' => VimAction::LeaveVisualLine,
-            _ => VimAction::Ignore,
+        let action = if let Some(action) = Self::motion(character, count) {
+            action
+        } else {
+            match character {
+                'd' | 'x' => VimAction::DeleteSelection,
+                'y' => VimAction::YankSelection,
+                'v' | 'V' => VimAction::LeaveVisualLine,
+                _ => VimAction::Ignore,
+            }
         };
         if matches!(
             action,
             VimAction::DeleteSelection | VimAction::YankSelection | VimAction::LeaveVisualLine
         ) {
-            (
-                VimState {
-                    mode: VimMode::Normal,
-                    count: 0,
-                    pending: VimPending::None,
-                    ..self
-                },
-                action,
-            )
+            self.enter_mode(VimMode::Normal, action)
         } else {
             self.finish(action)
         }
+    }
+
+    fn enter_mode(self, mode: VimMode, action: VimAction) -> (VimState, VimAction) {
+        (
+            VimState {
+                mode,
+                count: 0,
+                pending: VimPending::None,
+                ..self
+            },
+            action,
+        )
     }
 
     fn finish(self, action: VimAction) -> (VimState, VimAction) {
