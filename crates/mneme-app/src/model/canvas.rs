@@ -906,8 +906,14 @@ fn atomic_write(path: &std::path::Path, bytes: &[u8]) -> Result<(), String> {
             std::fs::rename(&staged, path)
         });
     if let Err(error) = result {
-        #[allow(unknown_lints, ignored_result)] // best-effort removal of an incomplete stage
-        let _ = std::fs::remove_file(&staged);
+        if let Err(cleanup_error) = std::fs::remove_file(&staged)
+            && cleanup_error.kind() != std::io::ErrorKind::NotFound
+        {
+            return Err(format!(
+                "canvas {}: {error} (cleanup failed: {cleanup_error})",
+                path.display()
+            ));
+        }
         return Err(format!("canvas {}: {error}", path.display()));
     }
     Ok(())

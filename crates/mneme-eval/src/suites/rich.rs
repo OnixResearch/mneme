@@ -58,7 +58,7 @@ fn run_case(case: &crate::cases::Case) -> Result<(), String> {
     } else {
         expectation.source.clone()
     };
-    let outcome = mneme_desktop::preview::parse_reporting_in(format, &source);
+    let outcome = mneme_app::preview::parse_reporting_in(format, &source);
     match expectation.construct.as_str() {
         "highlighted-code" => highlighted_code(&outcome.blocks),
         "plain-code" => plain_code(&outcome.blocks),
@@ -75,15 +75,15 @@ fn run_case(case: &crate::cases::Case) -> Result<(), String> {
     }
 }
 
-fn highlighted_code(blocks: &[mneme_desktop::preview::Block]) -> Result<(), String> {
-    let Some(mneme_desktop::preview::Block::Code {
+fn highlighted_code(blocks: &[mneme_app::preview::Block]) -> Result<(), String> {
+    let Some(mneme_app::preview::Block::Code {
         language: Some(language),
         highlighted: Some(lines),
         highlight_error: None,
         ..
     }) = blocks
         .iter()
-        .find(|block| matches!(block, mneme_desktop::preview::Block::Code { .. }))
+        .find(|block| matches!(block, mneme_app::preview::Block::Code { .. }))
     else {
         return Err("known code language did not produce highlighted source".to_owned());
     };
@@ -92,10 +92,10 @@ fn highlighted_code(blocks: &[mneme_desktop::preview::Block]) -> Result<(), Stri
     }
     let tokens = lines.iter().flatten();
     for wanted in [
-        mneme_desktop::preview::rich::code::Kind::Keyword,
-        mneme_desktop::preview::rich::code::Kind::String,
-        mneme_desktop::preview::rich::code::Kind::Comment,
-        mneme_desktop::preview::rich::code::Kind::Number,
+        mneme_app::preview::rich::code::Kind::Keyword,
+        mneme_app::preview::rich::code::Kind::String,
+        mneme_app::preview::rich::code::Kind::Comment,
+        mneme_app::preview::rich::code::Kind::Number,
     ] {
         if !tokens.clone().any(|token| token.kind == wanted) {
             return Err(format!("the highlighter missed {wanted:?} tokens"));
@@ -104,15 +104,15 @@ fn highlighted_code(blocks: &[mneme_desktop::preview::Block]) -> Result<(), Stri
     Ok(())
 }
 
-fn plain_code(blocks: &[mneme_desktop::preview::Block]) -> Result<(), String> {
-    let Some(mneme_desktop::preview::Block::Code {
+fn plain_code(blocks: &[mneme_app::preview::Block]) -> Result<(), String> {
+    let Some(mneme_app::preview::Block::Code {
         language: Some(language),
         highlighted: None,
         highlight_error: None,
         lines,
     }) = blocks
         .iter()
-        .find(|block| matches!(block, mneme_desktop::preview::Block::Code { .. }))
+        .find(|block| matches!(block, mneme_app::preview::Block::Code { .. }))
     else {
         return Err("unknown code language did not stay plain source".to_owned());
     };
@@ -122,13 +122,13 @@ fn plain_code(blocks: &[mneme_desktop::preview::Block]) -> Result<(), String> {
     Ok(())
 }
 
-fn footnotes(blocks: &[mneme_desktop::preview::Block]) -> Result<(), String> {
+fn footnotes(blocks: &[mneme_app::preview::Block]) -> Result<(), String> {
     if !has_numbered_reference(blocks) {
         return Err("footnote reference did not receive a number".to_owned());
     }
-    let Some(mneme_desktop::preview::Block::Footnotes { entries }) = blocks
+    let Some(mneme_app::preview::Block::Footnotes { entries }) = blocks
         .iter()
-        .find(|block| matches!(block, mneme_desktop::preview::Block::Footnotes { .. }))
+        .find(|block| matches!(block, mneme_app::preview::Block::Footnotes { .. }))
     else {
         return Err("footnote list was not appended to the note".to_owned());
     };
@@ -138,72 +138,72 @@ fn footnotes(blocks: &[mneme_desktop::preview::Block]) -> Result<(), String> {
     Ok(())
 }
 
-fn has_numbered_reference(blocks: &[mneme_desktop::preview::Block]) -> bool {
+fn has_numbered_reference(blocks: &[mneme_app::preview::Block]) -> bool {
     blocks.iter().any(|block| match block {
-        mneme_desktop::preview::Block::Paragraph(spans) => spans.iter().any(|span| {
+        mneme_app::preview::Block::Paragraph(spans) => spans.iter().any(|span| {
             matches!(
                 span,
-                mneme_desktop::preview::Span::FootnoteReference {
+                mneme_app::preview::Span::FootnoteReference {
                     number: Some(1),
                     ..
                 }
             )
         }),
-        mneme_desktop::preview::Block::List { items, .. } => items.iter().any(|item| {
+        mneme_app::preview::Block::List { items, .. } => items.iter().any(|item| {
             item.spans.iter().any(|span| {
                 matches!(
                     span,
-                    mneme_desktop::preview::Span::FootnoteReference {
+                    mneme_app::preview::Span::FootnoteReference {
                         number: Some(1),
                         ..
                     }
                 )
             })
         }),
-        mneme_desktop::preview::Block::Admonition { spans, .. } => spans.iter().any(|span| {
+        mneme_app::preview::Block::Admonition { spans, .. } => spans.iter().any(|span| {
             matches!(
                 span,
-                mneme_desktop::preview::Span::FootnoteReference {
+                mneme_app::preview::Span::FootnoteReference {
                     number: Some(1),
                     ..
                 }
             )
         }),
-        mneme_desktop::preview::Block::Quote(lines) => lines.iter().flatten().any(|span| {
+        mneme_app::preview::Block::Quote(lines) => lines.iter().flatten().any(|span| {
             matches!(
                 span,
-                mneme_desktop::preview::Span::FootnoteReference {
+                mneme_app::preview::Span::FootnoteReference {
                     number: Some(1),
                     ..
                 }
             )
         }),
-        mneme_desktop::preview::Block::Table { header, rows, .. } => {
+        mneme_app::preview::Block::Table { header, rows, .. } => {
             header.iter().chain(rows).flatten().flatten().any(|span| {
                 matches!(
                     span,
-                    mneme_desktop::preview::Span::FootnoteReference {
+                    mneme_app::preview::Span::FootnoteReference {
                         number: Some(1),
                         ..
                     }
                 )
             })
         }
-        mneme_desktop::preview::Block::Heading { .. }
-        | mneme_desktop::preview::Block::Code { .. }
-        | mneme_desktop::preview::Block::Math { .. }
-        | mneme_desktop::preview::Block::Diagram { .. }
-        | mneme_desktop::preview::Block::Footnotes { .. }
-        | mneme_desktop::preview::Block::Fallback { .. }
-        | mneme_desktop::preview::Block::Image { .. }
-        | mneme_desktop::preview::Block::Rule
-        | mneme_desktop::preview::Block::Embed { .. }
-        | mneme_desktop::preview::Block::View { .. }
-        | mneme_desktop::preview::Block::Query { .. } => false,
+        mneme_app::preview::Block::Heading { .. }
+        | mneme_app::preview::Block::Code { .. }
+        | mneme_app::preview::Block::Math { .. }
+        | mneme_app::preview::Block::Diagram { .. }
+        | mneme_app::preview::Block::Footnotes { .. }
+        | mneme_app::preview::Block::Fallback { .. }
+        | mneme_app::preview::Block::Image { .. }
+        | mneme_app::preview::Block::Rule
+        | mneme_app::preview::Block::Embed { .. }
+        | mneme_app::preview::Block::View { .. }
+        | mneme_app::preview::Block::Query { .. } => false,
     })
 }
 
-fn inline_math(blocks: &[mneme_desktop::preview::Block]) -> Result<(), String> {
+fn inline_math(blocks: &[mneme_app::preview::Block]) -> Result<(), String> {
     let formulas = inline_formulas(blocks);
     if formulas == 0 {
         return Err("inline formula was not parsed".to_owned());
@@ -211,14 +211,14 @@ fn inline_math(blocks: &[mneme_desktop::preview::Block]) -> Result<(), String> {
     Ok(())
 }
 
-fn display_math(blocks: &[mneme_desktop::preview::Block]) -> Result<(), String> {
-    let Some(mneme_desktop::preview::Block::Math {
+fn display_math(blocks: &[mneme_app::preview::Block]) -> Result<(), String> {
+    let Some(mneme_app::preview::Block::Math {
         is_display: true,
         layout: Ok(layout),
         ..
     }) = blocks
         .iter()
-        .find(|block| matches!(block, mneme_desktop::preview::Block::Math { .. }))
+        .find(|block| matches!(block, mneme_app::preview::Block::Math { .. }))
     else {
         return Err("display formula was not laid out".to_owned());
     };
@@ -229,12 +229,12 @@ fn display_math(blocks: &[mneme_desktop::preview::Block]) -> Result<(), String> 
 }
 
 fn diagram(
-    blocks: &[mneme_desktop::preview::Block],
+    blocks: &[mneme_app::preview::Block],
     expectation: DiagramExpectation,
 ) -> Result<(), String> {
-    let Some(mneme_desktop::preview::Block::Diagram { source, drawing }) = blocks
+    let Some(mneme_app::preview::Block::Diagram { source, drawing }) = blocks
         .iter()
-        .find(|block| matches!(block, mneme_desktop::preview::Block::Diagram { .. }))
+        .find(|block| matches!(block, mneme_app::preview::Block::Diagram { .. }))
     else {
         return Err("Mermaid source was not recognized".to_owned());
     };
@@ -267,13 +267,13 @@ fn diagram(
     Ok(())
 }
 
-fn unsupported_diagram(blocks: &[mneme_desktop::preview::Block]) -> Result<(), String> {
-    let Some(mneme_desktop::preview::Block::Diagram {
+fn unsupported_diagram(blocks: &[mneme_app::preview::Block]) -> Result<(), String> {
+    let Some(mneme_app::preview::Block::Diagram {
         source,
         drawing: Err(reason),
     }) = blocks
         .iter()
-        .find(|block| matches!(block, mneme_desktop::preview::Block::Diagram { .. }))
+        .find(|block| matches!(block, mneme_app::preview::Block::Diagram { .. }))
     else {
         return Err("unsupported diagram did not fall back with a reason".to_owned());
     };
@@ -286,7 +286,7 @@ fn unsupported_diagram(blocks: &[mneme_desktop::preview::Block]) -> Result<(), S
     }
 }
 
-fn malformed_math(blocks: &[mneme_desktop::preview::Block]) -> Result<(), String> {
+fn malformed_math(blocks: &[mneme_app::preview::Block]) -> Result<(), String> {
     if blocks.iter().any(contains_malformed_math) {
         Ok(())
     } else {
@@ -294,28 +294,28 @@ fn malformed_math(blocks: &[mneme_desktop::preview::Block]) -> Result<(), String
     }
 }
 
-fn contains_malformed_math(block: &mneme_desktop::preview::Block) -> bool {
-    if let mneme_desktop::preview::Block::Paragraph(spans) = block {
+fn contains_malformed_math(block: &mneme_app::preview::Block) -> bool {
+    if let mneme_app::preview::Block::Paragraph(spans) = block {
         return spans.iter().any(is_malformed_math_span);
     }
     false
 }
 
 /// Whether one inline span is a formula whose malformed source carries a reason.
-fn is_malformed_math_span(span: &mneme_desktop::preview::Span) -> bool {
+fn is_malformed_math_span(span: &mneme_app::preview::Span) -> bool {
     match span {
-        mneme_desktop::preview::Span::Math {
+        mneme_app::preview::Span::Math {
             source,
             layout: Err(reason),
         } => is_math_source(source) && !reason.is_empty(),
-        mneme_desktop::preview::Span::Text(_)
-        | mneme_desktop::preview::Span::Strong(_)
-        | mneme_desktop::preview::Span::Emphasis(_)
-        | mneme_desktop::preview::Span::Code(_)
-        | mneme_desktop::preview::Span::Link { .. }
-        | mneme_desktop::preview::Span::LineBreak
-        | mneme_desktop::preview::Span::Math { layout: Ok(_), .. }
-        | mneme_desktop::preview::Span::FootnoteReference { .. } => false,
+        mneme_app::preview::Span::Text(_)
+        | mneme_app::preview::Span::Strong(_)
+        | mneme_app::preview::Span::Emphasis(_)
+        | mneme_app::preview::Span::Code(_)
+        | mneme_app::preview::Span::Link { .. }
+        | mneme_app::preview::Span::LineBreak
+        | mneme_app::preview::Span::Math { layout: Ok(_), .. }
+        | mneme_app::preview::Span::FootnoteReference { .. } => false,
     }
 }
 
@@ -324,7 +324,7 @@ fn is_math_source(source: &str) -> bool {
 }
 
 fn formula_cost(
-    blocks: &[mneme_desktop::preview::Block],
+    blocks: &[mneme_app::preview::Block],
     steps: usize,
     expectation: &Expectation,
 ) -> Result<(), String> {
@@ -350,48 +350,43 @@ fn formula_cost(
     Ok(())
 }
 
-fn inline_formulas(blocks: &[mneme_desktop::preview::Block]) -> usize {
+fn inline_formulas(blocks: &[mneme_app::preview::Block]) -> usize {
     blocks
         .iter()
         .map(|block| match block {
-            mneme_desktop::preview::Block::Paragraph(spans) => inline_formula_count(spans),
-            mneme_desktop::preview::Block::List { items, .. } => items
+            mneme_app::preview::Block::Paragraph(spans) => inline_formula_count(spans),
+            mneme_app::preview::Block::List { items, .. } => items
                 .iter()
                 .map(|item| inline_formula_count(&item.spans))
                 .sum(),
-            mneme_desktop::preview::Block::Admonition { spans, .. } => inline_formula_count(spans),
-            mneme_desktop::preview::Block::Quote(lines) => {
+            mneme_app::preview::Block::Admonition { spans, .. } => inline_formula_count(spans),
+            mneme_app::preview::Block::Quote(lines) => {
                 lines.iter().map(|line| inline_formula_count(line)).sum()
             }
-            mneme_desktop::preview::Block::Table { header, rows, .. } => header
+            mneme_app::preview::Block::Table { header, rows, .. } => header
                 .iter()
                 .chain(rows)
                 .flatten()
                 .map(|cell| inline_formula_count(cell))
                 .sum(),
-            mneme_desktop::preview::Block::Heading { .. }
-            | mneme_desktop::preview::Block::Code { .. }
-            | mneme_desktop::preview::Block::Math { .. }
-            | mneme_desktop::preview::Block::Diagram { .. }
-            | mneme_desktop::preview::Block::Footnotes { .. }
-            | mneme_desktop::preview::Block::Fallback { .. }
-            | mneme_desktop::preview::Block::Image { .. }
-            | mneme_desktop::preview::Block::Rule
-            | mneme_desktop::preview::Block::Embed { .. }
-            | mneme_desktop::preview::Block::View { .. }
-            | mneme_desktop::preview::Block::Query { .. } => 0,
+            mneme_app::preview::Block::Heading { .. }
+            | mneme_app::preview::Block::Code { .. }
+            | mneme_app::preview::Block::Math { .. }
+            | mneme_app::preview::Block::Diagram { .. }
+            | mneme_app::preview::Block::Footnotes { .. }
+            | mneme_app::preview::Block::Fallback { .. }
+            | mneme_app::preview::Block::Image { .. }
+            | mneme_app::preview::Block::Rule
+            | mneme_app::preview::Block::Embed { .. }
+            | mneme_app::preview::Block::View { .. }
+            | mneme_app::preview::Block::Query { .. } => 0,
         })
         .sum()
 }
 
-fn inline_formula_count(spans: &[mneme_desktop::preview::Span]) -> usize {
+fn inline_formula_count(spans: &[mneme_app::preview::Span]) -> usize {
     spans
         .iter()
-        .filter(|span| {
-            matches!(
-                span,
-                mneme_desktop::preview::Span::Math { layout: Ok(_), .. }
-            )
-        })
+        .filter(|span| matches!(span, mneme_app::preview::Span::Math { layout: Ok(_), .. }))
         .count()
 }

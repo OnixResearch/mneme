@@ -11,10 +11,10 @@
 use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
 
+use mneme_app::model::research::passage::Citation;
+use mneme_app::model::research::{Attachment, MAX_ITEMS, MAX_TEXT, RecordPin, Relation};
+use mneme_app::notes::Vault;
 use mneme_core::{ContentDigest, ScopeClass, ScopeId, Timestamp};
-use mneme_desktop::model::research::passage::Citation;
-use mneme_desktop::model::research::{Attachment, MAX_ITEMS, MAX_TEXT, RecordPin, Relation};
-use mneme_desktop::notes::Vault;
 use serde::{Deserialize, Serialize};
 
 /// Maximum trail JSON file size accepted on read (4 MiB).

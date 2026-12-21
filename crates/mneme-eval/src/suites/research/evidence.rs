@@ -8,9 +8,9 @@ fn rev(byte: u8) -> mneme_core::RevisionId {
 }
 
 struct Seed {
-    claim: mneme_desktop::model::research::RecordPin,
+    claim: mneme_app::model::research::RecordPin,
     sources: Vec<mneme_core::RecordId>,
-    evidence: Vec<mneme_desktop::model::research::RecordPin>,
+    evidence: Vec<mneme_app::model::research::RecordPin>,
 }
 
 const SUPPORT_BYTES: [u8; 3] = [0x51, 0x53, 0x55];
@@ -34,7 +34,7 @@ impl Support {
 }
 
 fn commit(
-    vault: &mneme_desktop::notes::Vault,
+    vault: &mneme_app::notes::Vault,
     key: &str,
     records: Vec<mneme_store::RecordDraft>,
 ) -> Result<(), String> {
@@ -55,22 +55,22 @@ fn commit(
     Ok(())
 }
 
-fn seed(vault: &mneme_desktop::notes::Vault, support: Support) -> Result<Seed, String> {
+fn seed(vault: &mneme_app::notes::Vault, support: Support) -> Result<Seed, String> {
     let (sources, pins) = seed_sources(vault)?;
     commit_subject(vault)?;
     seed_observations(vault, support, &pins)?;
     Ok(Seed {
-        claim: mneme_desktop::model::research::RecordPin::new(rid(0x60), rev(0x64)),
+        claim: mneme_app::model::research::RecordPin::new(rid(0x60), rev(0x64)),
         sources,
         evidence: SUPPORT_BYTES
             .iter()
-            .map(|b| mneme_desktop::model::research::RecordPin::new(rid(*b), rev(*b)))
+            .map(|b| mneme_app::model::research::RecordPin::new(rid(*b), rev(*b)))
             .collect(),
     })
 }
 
 fn seed_sources(
-    vault: &mneme_desktop::notes::Vault,
+    vault: &mneme_app::notes::Vault,
 ) -> Result<(Vec<mneme_core::RecordId>, Vec<mneme_doc::SourcePin>), String> {
     let titles = [
         "Synthetic source 0",
@@ -88,14 +88,14 @@ fn seed_sources(
 }
 
 fn seed_source(
-    vault: &mneme_desktop::notes::Vault,
+    vault: &mneme_app::notes::Vault,
     index: usize,
     title: &str,
 ) -> Result<(mneme_core::RecordId, mneme_doc::SourcePin), String> {
     let source = format!("# Source {index}\n\nRetained observation {index}.\n");
     let document = super::create_source_note(
         vault,
-        mneme_desktop::notes::creation::AuthoredNote {
+        mneme_app::notes::creation::AuthoredNote {
             title,
             format: mneme_notes::Format::Markdown,
             source: &source,
@@ -105,7 +105,7 @@ fn seed_source(
     Ok((document.source.source, document.source))
 }
 
-fn commit_subject(vault: &mneme_desktop::notes::Vault) -> Result<(), String> {
+fn commit_subject(vault: &mneme_app::notes::Vault) -> Result<(), String> {
     commit(
         vault,
         "research-subject",
@@ -123,7 +123,7 @@ fn commit_subject(vault: &mneme_desktop::notes::Vault) -> Result<(), String> {
 }
 
 fn seed_observations(
-    vault: &mneme_desktop::notes::Vault,
+    vault: &mneme_app::notes::Vault,
     support: Support,
     pins: &[mneme_doc::SourcePin],
 ) -> Result<(), String> {
@@ -143,7 +143,7 @@ fn seed_observations(
 }
 
 fn seed_steps(
-    vault: &mneme_desktop::notes::Vault,
+    vault: &mneme_app::notes::Vault,
     support: Support,
     pins: &[mneme_doc::SourcePin],
     references: &[mneme_core::Reference],
@@ -202,7 +202,7 @@ fn seed_steps(
 }
 
 fn decide(
-    vault: &mneme_desktop::notes::Vault,
+    vault: &mneme_app::notes::Vault,
     byte: u8,
     lifecycle: mneme_core::Lifecycle,
     kind: mneme_memory::DecisionKind,
@@ -242,7 +242,7 @@ fn decide(
 }
 
 fn withdraw(
-    vault: &mneme_desktop::notes::Vault,
+    vault: &mneme_app::notes::Vault,
     source: mneme_core::RecordId,
     operation: mneme_retention::OperationKind,
 ) -> Result<(), String> {
@@ -272,23 +272,23 @@ fn withdraw(
     Ok(())
 }
 
-fn data(seed: &Seed) -> mneme_desktop::model::research::Investigation {
+fn data(seed: &Seed) -> mneme_app::model::research::Investigation {
     let mut data = investigation();
     data.attempts[0].sources.push(seed.evidence[0].clone());
     data.attempts[0].artifacts.push(seed.evidence[0].clone());
     data.attempts[1].sources.push(seed.evidence[1].clone());
     data.assumptions
-        .push(mneme_desktop::model::research::Assumption {
+        .push(mneme_app::model::research::Assumption {
             id: "decisive".to_owned(),
             statement: "The current candidate is admissible under the stated limits".to_owned(),
             claim: seed.claim.clone(),
         });
     data.decisions[0].assumptions.push("decisive".to_owned());
     data.decisions[0].claims.push(seed.claim.clone());
-    data.links.push(mneme_desktop::model::research::Link {
+    data.links.push(mneme_app::model::research::Link {
         from: "failure".to_owned(),
         to: "keep".to_owned(),
-        relation: mneme_desktop::model::research::Relation::Support,
+        relation: mneme_app::model::research::Relation::Support,
         evidence: Some(seed.evidence[0].clone()),
     });
     data
@@ -390,7 +390,7 @@ fn reconsideration() -> Result<(), String> {
     Ok(())
 }
 
-fn seed_for_prune(vault: &mneme_desktop::notes::Vault) -> Result<Seed, String> {
+fn seed_for_prune(vault: &mneme_app::notes::Vault) -> Result<Seed, String> {
     seed(vault, Support::Independent)
 }
 
@@ -415,22 +415,18 @@ pub(super) fn relations() -> Result<(), String> {
     let mut edit = vault
         .prepare_research(Some(&saved.id), None)
         .map_err(text)?;
-    edit.proposal
-        .links
-        .push(mneme_desktop::model::research::Link {
-            from: "baseline".to_owned(),
-            to: "candidate".to_owned(),
-            relation: mneme_desktop::model::research::Relation::Prerequisite,
-            evidence: None,
-        });
-    edit.proposal
-        .links
-        .push(mneme_desktop::model::research::Link {
-            from: "candidate".to_owned(),
-            to: "baseline".to_owned(),
-            relation: mneme_desktop::model::research::Relation::Prerequisite,
-            evidence: None,
-        });
+    edit.proposal.links.push(mneme_app::model::research::Link {
+        from: "baseline".to_owned(),
+        to: "candidate".to_owned(),
+        relation: mneme_app::model::research::Relation::Prerequisite,
+        evidence: None,
+    });
+    edit.proposal.links.push(mneme_app::model::research::Link {
+        from: "candidate".to_owned(),
+        to: "baseline".to_owned(),
+        relation: mneme_app::model::research::Relation::Prerequisite,
+        evidence: None,
+    });
     require_refusal(vault.save_research(&edit), "cycle")?;
     edit.proposal.links.truncate(1);
     edit.proposal.links[0].to = "candidate".to_owned();
@@ -442,10 +438,10 @@ pub(super) fn relations() -> Result<(), String> {
     bounded
         .proposal
         .assumptions
-        .push(mneme_desktop::model::research::Assumption {
+        .push(mneme_app::model::research::Assumption {
             id: "other".to_owned(),
             statement: "Another explicit assumption".to_owned(),
-            claim: mneme_desktop::model::research::RecordPin::new(rid(0x72), rev(0x72)),
+            claim: mneme_app::model::research::RecordPin::new(rid(0x72), rev(0x72)),
         });
     let mut successor = bounded.proposal.decisions[0].clone();
     successor.id = "bounded-successor".to_owned();
@@ -475,10 +471,10 @@ pub(super) fn relations() -> Result<(), String> {
 }
 
 fn relations_steps(
-    vault: &mneme_desktop::notes::Vault,
-    mut edit: mneme_desktop::model::research::Edit,
+    vault: &mneme_app::notes::Vault,
+    mut edit: mneme_app::model::research::Edit,
 ) -> Result<(), String> {
-    edit.proposal.links[0].relation = mneme_desktop::model::research::Relation::Organization;
+    edit.proposal.links[0].relation = mneme_app::model::research::Relation::Organization;
     require_refusal(
         vault.save_research(&edit),
         "cannot borrow evidence authority",

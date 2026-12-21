@@ -4,7 +4,7 @@
 pub mod audio;
 pub mod canvas;
 pub mod cluster;
-pub(crate) mod comments;
+pub mod comments;
 pub mod dictation;
 pub mod direction;
 mod drafts;

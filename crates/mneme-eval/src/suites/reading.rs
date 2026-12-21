@@ -32,27 +32,6 @@ pub fn run(
     super::ui::load_and_run(fixtures, "ui/reading", "phone-reading", run_case)
 }
 
-pub(super) fn kind(block: &mneme_desktop::preview::Block) -> &'static str {
-    match block {
-        mneme_desktop::preview::Block::Heading { .. } => "Heading",
-        mneme_desktop::preview::Block::Paragraph(_) => "Paragraph",
-        mneme_desktop::preview::Block::List { .. } => "List",
-        mneme_desktop::preview::Block::Code { .. } => "Code",
-        mneme_desktop::preview::Block::Math { .. } => "Math",
-        mneme_desktop::preview::Block::Diagram { .. } => "Diagram",
-        mneme_desktop::preview::Block::Footnotes { .. } => "Footnotes",
-        mneme_desktop::preview::Block::Fallback { .. } => "Fallback",
-        mneme_desktop::preview::Block::Quote(_) => "Quote",
-        mneme_desktop::preview::Block::Admonition { .. } => "Admonition",
-        mneme_desktop::preview::Block::Image { .. } => "Image",
-        mneme_desktop::preview::Block::Rule => "Rule",
-        mneme_desktop::preview::Block::Embed { .. } => "Embed",
-        mneme_desktop::preview::Block::View { .. } => "View",
-        mneme_desktop::preview::Block::Query { .. } => "Query",
-        mneme_desktop::preview::Block::Table { .. } => "Table",
-    }
-}
-
 fn rendered_case(case: &crate::cases::Case) -> Result<(), String> {
     let expected: PhoneExpectation = super::ui::decode(case)?;
     let mut opened = super::companion::open(&expected.notes)?;
@@ -70,7 +49,12 @@ fn rendered_case(case: &crate::cases::Case) -> Result<(), String> {
     opened
         .shell
         .update(mneme_desktop::shell::mobile::Message::OpenNote(document));
-    let blocks: Vec<&str> = opened.shell.rendered().iter().map(kind).collect();
+    let blocks: Vec<&str> = opened
+        .shell
+        .rendered()
+        .iter()
+        .map(super::preview_block_kind)
+        .collect();
     if blocks != expected.blocks || opened.shell.is_source_shown() {
         return Err(format!("the phone rendered {blocks:?}"));
     }

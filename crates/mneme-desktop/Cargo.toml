@@ -10,6 +10,7 @@ name = "mneme-desktop"
 path = "src/main.rs"
 
 [dependencies]
+mneme-app.workspace = true
 mneme-consolidation.workspace = true
 mneme-core.workspace = true
 mneme-datalog.workspace = true

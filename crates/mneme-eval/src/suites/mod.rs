@@ -15,11 +15,14 @@ mod canvas;
 mod capabilities;
 mod clip;
 mod comments;
+#[cfg(feature = "desktop-ui")]
 mod companion;
 mod consolidation;
 mod continuation;
 mod daily;
 mod datalog;
+#[cfg(feature = "desktop-ui")]
+mod desktop_render;
 mod dictation;
 mod direction;
 mod documents;
@@ -36,6 +39,7 @@ mod images;
 mod import;
 mod inbox;
 mod ink;
+#[cfg(feature = "desktop-ui")]
 mod keys;
 mod lensing;
 mod markdown;
@@ -47,11 +51,14 @@ mod navigation;
 mod plugins;
 mod prolog;
 pub mod ranking;
+#[cfg(feature = "desktop-ui")]
 mod reach;
+#[cfg(feature = "desktop-ui")]
 mod reading;
 mod reasoning;
 mod recall;
 pub(crate) mod recognition;
+#[cfg(feature = "desktop-ui")]
 mod remembering;
 mod rendering;
 mod reporting;
@@ -65,6 +72,7 @@ mod structured;
 mod syncing;
 mod tasks;
 mod templates;
+#[cfg(feature = "desktop-ui")]
 mod theming;
 mod typedrecords;
 pub(crate) mod ui;
@@ -150,7 +158,8 @@ pub const REGISTERED: &[(&str, Executor)] = &[
     ("ui/edit", ui::edit),
     ("ui/draft-custody", ui::draft_custody),
     ("ui/evidence", ui::evidence),
-    ("ui/render", ui::render),
+    #[cfg(feature = "desktop-ui")]
+    ("ui/render", desktop_render::render),
     ("ui/notes", ui::notes),
     ("ui/note-management", ui::note_management),
     ("ui/vault-index", ui::vault_index),
@@ -158,8 +167,10 @@ pub const REGISTERED: &[(&str, Executor)] = &[
     ("ui/editor", editor::essentials),
     ("ui/bookmarks", bookmarks::run),
     ("ui/canvas", canvas::run),
+    #[cfg(feature = "desktop-ui")]
     ("ui/companion", companion::run),
     ("ui/blocks", blocks::run),
+    #[cfg(feature = "desktop-ui")]
     ("ui/reading", reading::run),
     ("ui/plugins", plugins::run),
     ("ui/comments", comments::run),
@@ -173,6 +184,7 @@ pub const REGISTERED: &[(&str, Executor)] = &[
     ("ui/tasks", tasks::run_suite),
     ("ui/sync", syncing::conflicts),
     ("ui/exchange", exchange::run),
+    #[cfg(feature = "desktop-ui")]
     ("ui/reach", reach::desktop),
     ("ui/rendered", rendering::parts),
     ("ui/rich", rich::suite),
@@ -190,13 +202,17 @@ pub const REGISTERED: &[(&str, Executor)] = &[
     ("ui/research", research::execute),
     ("ui/glance", glancing::cards),
     ("ui/import", import::execute),
+    #[cfg(feature = "desktop-ui")]
     ("ui/keys", keys::run),
+    #[cfg(feature = "desktop-ui")]
     ("ui/remember", remembering::window),
     ("ui/lens", lensing::filters),
+    #[cfg(feature = "desktop-ui")]
     ("ui/themes", theming::files),
     ("ui/templates", templates::notes),
     ("ui/daily", daily::notes),
-    ("ui/visual", ui::visual),
+    #[cfg(feature = "desktop-ui")]
+    ("ui/visual", desktop_render::visual),
     ("ui/launcher", ui::launcher),
     ("metamorphic/recall", metamorphic::recall_suite),
     ("metamorphic/datalog", metamorphic::datalog_suite),
@@ -214,6 +230,18 @@ pub const REGISTERED: &[(&str, Executor)] = &[
     ("workspace/miner", capabilities::miner_contract),
     ("memory/global-workspace", capabilities::global_workspace),
     ("ui/cluster-graph", capabilities::cluster_graph),
+];
+
+/// Suites that require the optional `desktop-ui` feature (`mneme-desktop` + `iced`).
+pub const DESKTOP_UI_SUITES: &[&str] = &[
+    "ui/render",
+    "ui/visual",
+    "ui/reach",
+    "ui/remember",
+    "ui/themes",
+    "ui/keys",
+    "ui/companion",
+    "ui/reading",
 ];
 
 /// Find a runner by suite id.
@@ -494,12 +522,33 @@ pub(super) fn need<T>(
     value.ok_or_else(|| format!("fixture case {} is missing {name}", case.id))
 }
 
+pub(super) fn preview_block_kind(block: &mneme_app::preview::Block) -> &'static str {
+    match block {
+        mneme_app::preview::Block::Heading { .. } => "Heading",
+        mneme_app::preview::Block::Paragraph(_) => "Paragraph",
+        mneme_app::preview::Block::List { .. } => "List",
+        mneme_app::preview::Block::Code { .. } => "Code",
+        mneme_app::preview::Block::Math { .. } => "Math",
+        mneme_app::preview::Block::Diagram { .. } => "Diagram",
+        mneme_app::preview::Block::Footnotes { .. } => "Footnotes",
+        mneme_app::preview::Block::Fallback { .. } => "Fallback",
+        mneme_app::preview::Block::Quote(_) => "Quote",
+        mneme_app::preview::Block::Admonition { .. } => "Admonition",
+        mneme_app::preview::Block::Image { .. } => "Image",
+        mneme_app::preview::Block::Rule => "Rule",
+        mneme_app::preview::Block::Embed { .. } => "Embed",
+        mneme_app::preview::Block::View { .. } => "View",
+        mneme_app::preview::Block::Query { .. } => "Query",
+        mneme_app::preview::Block::Table { .. } => "Table",
+    }
+}
+
 pub(super) fn vault_with_markdown<'a>(
     notes: impl IntoIterator<Item = (&'a str, &'a str)>,
 ) -> Result<
     (
         tempfile::TempDir,
-        mneme_desktop::notes::Vault,
+        mneme_app::notes::Vault,
         std::collections::BTreeMap<String, mneme_core::RecordId>,
     ),
     String,

@@ -758,7 +758,7 @@ struct BranchContext {
     initial_repo_digest: String,
     draft_document: Option<mneme_core::RecordId>,
     draft_source: Option<mneme_core::RecordId>,
-    draft_candidates: Vec<mneme_desktop::model::views::persistence::DraftCandidate>,
+    draft_candidates: Vec<mneme_app::model::views::persistence::DraftCandidate>,
     draft_root: Option<std::path::PathBuf>,
 }
 
@@ -812,7 +812,7 @@ struct OmittedDraftInputs {
 }
 
 struct OmissionScan {
-    inventory: mneme_desktop::model::views::persistence::DraftInventory,
+    inventory: mneme_app::model::views::persistence::DraftInventory,
     files: Vec<std::path::PathBuf>,
     orphan_relative: String,
 }
@@ -856,11 +856,10 @@ fn register_draft_participants(workspace: &mut mneme_store::Workspace) -> Result
 }
 
 fn register_legacy_draft_participant(workspace: &mut mneme_store::Workspace) -> Result<(), String> {
-    let locator =
-        mneme_desktop::model::views::persistence::DraftStore::INVENTORY_LOCATOR.to_owned();
+    let locator = mneme_app::model::views::persistence::DraftStore::INVENTORY_LOCATOR.to_owned();
     workspace
         .register_retention_participant(mneme_store::RetentionParticipant {
-            name: mneme_desktop::model::views::persistence::DRAFT_PARTICIPANT_NAME.to_owned(),
+            name: mneme_app::model::views::persistence::DRAFT_PARTICIPANT_NAME.to_owned(),
             storage_role: "document-keyed-files".to_owned(),
             supports_invalidation: true,
             supports_purge: true,
@@ -874,12 +873,10 @@ fn register_legacy_draft_participant(workspace: &mut mneme_store::Workspace) -> 
 fn register_session_draft_participant(
     workspace: &mut mneme_store::Workspace,
 ) -> Result<(), String> {
-    let locator =
-        mneme_desktop::model::views::persistence::DraftStore::INVENTORY_LOCATOR.to_owned();
+    let locator = mneme_app::model::views::persistence::DraftStore::INVENTORY_LOCATOR.to_owned();
     workspace
         .register_retention_participant(mneme_store::RetentionParticipant {
-            name: mneme_desktop::model::views::persistence::DRAFT_SESSION_PARTICIPANT_NAME
-                .to_owned(),
+            name: mneme_app::model::views::persistence::DRAFT_SESSION_PARTICIPANT_NAME.to_owned(),
             storage_role: "document-session-files".to_owned(),
             supports_invalidation: true,
             supports_purge: true,
@@ -2422,7 +2419,7 @@ impl BranchContext {
         self.draft_document = Some(revision.document_id);
         self.draft_source = Some(revision.source.source);
         self.draft_root = Some(
-            mneme_desktop::model::views::persistence::DraftStore::new(&self.workspace_root)
+            mneme_app::model::views::persistence::DraftStore::new(&self.workspace_root)
                 .root()
                 .to_path_buf(),
         );
@@ -2463,8 +2460,8 @@ impl BranchContext {
         &self,
         name: &str,
         document: mneme_core::RecordId,
-    ) -> Result<mneme_desktop::model::WorkspaceController, String> {
-        mneme_desktop::model::WorkspaceController::open_shared(
+    ) -> Result<mneme_app::model::WorkspaceController, String> {
+        mneme_app::model::WorkspaceController::open_shared(
             &self.workspace_root,
             name,
             self.scope.clone(),
@@ -2481,7 +2478,7 @@ impl BranchContext {
         let document = self
             .draft_document
             .ok_or_else(|| "draft discovery has no production document".to_owned())?;
-        let controller = mneme_desktop::model::WorkspaceController::open_shared(
+        let controller = mneme_app::model::WorkspaceController::open_shared(
             &self.workspace_root,
             "branching-session-discovery",
             self.scope.clone(),
@@ -2563,7 +2560,7 @@ impl BranchContext {
         let document = self
             .draft_document
             .ok_or_else(|| "draft recovery has no production document".to_owned())?;
-        let mut controller = mneme_desktop::model::WorkspaceController::open_shared(
+        let mut controller = mneme_app::model::WorkspaceController::open_shared(
             &self.workspace_root,
             "branching-session-recovery",
             self.scope.clone(),
@@ -2640,8 +2637,8 @@ impl BranchContext {
         let original = self.omitted_draft_original()?;
         let original_bytes = std::fs::read(original.path())
             .map_err(|error| format!("cannot read original draft artifact: {error}"))?;
-        let orphan_path = original
-            .artifact_path(mneme_desktop::model::views::persistence::DraftArtifact::Temporary);
+        let orphan_path =
+            original.artifact_path(mneme_app::model::views::persistence::DraftArtifact::Temporary);
         ensure_orphan_absent(&orphan_path)?;
         Ok(OmittedDraftInputs {
             document,
@@ -2670,7 +2667,7 @@ impl BranchContext {
 
     fn omitted_draft_original(
         &self,
-    ) -> Result<&mneme_desktop::model::views::persistence::DraftCandidate, String> {
+    ) -> Result<&mneme_app::model::views::persistence::DraftCandidate, String> {
         self.draft_candidates
             .first()
             .ok_or_else(|| "draft cleanup has no pre-cleanup candidate".to_owned())
@@ -2792,7 +2789,7 @@ impl BranchContext {
         report: &mut crate::branching::BranchReport,
         setup: &OmittedDraftSetup,
         outcome: &mneme_retention::Outcome,
-    ) -> Result<mneme_desktop::model::views::persistence::DraftCandidate, String> {
+    ) -> Result<mneme_app::model::views::persistence::DraftCandidate, String> {
         let scan = self.scan_omitted_draft(setup)?;
         self.record_omission_evidence(report, setup, outcome, &scan);
         omitted_artifact_candidate(&scan.inventory, &setup.orphan_path)
@@ -2800,9 +2797,8 @@ impl BranchContext {
 
     fn scan_omitted_draft(&self, setup: &OmittedDraftSetup) -> Result<OmissionScan, String> {
         let orphan_relative = omitted_artifact_relative(&self.workspace_root, &setup.orphan_path)?;
-        let inventory =
-            mneme_desktop::model::views::persistence::DraftStore::new(&self.workspace_root)
-                .discover(setup.document);
+        let inventory = mneme_app::model::views::persistence::DraftStore::new(&self.workspace_root)
+            .discover(setup.document);
         let files = enumerate_regular_files(&setup.draft_root)?;
         Ok(OmissionScan {
             inventory,
@@ -2836,7 +2832,7 @@ impl BranchContext {
         report: &mut crate::branching::BranchReport,
         setup: &OmittedDraftSetup,
         outcome: &mneme_retention::Outcome,
-        orphan: &mneme_desktop::model::views::persistence::DraftCandidate,
+        orphan: &mneme_app::model::views::persistence::DraftCandidate,
     ) -> Result<BranchControl, String> {
         self.remove_omitted_draft_artifact(orphan)?;
         let resumed = self.resume_omitted_draft_cleanup(outcome)?;
@@ -2852,10 +2848,10 @@ impl BranchContext {
 
     fn remove_omitted_draft_artifact(
         &mut self,
-        orphan: &mneme_desktop::model::views::persistence::DraftCandidate,
+        orphan: &mneme_app::model::views::persistence::DraftCandidate,
     ) -> Result<(), String> {
         let draft_store =
-            mneme_desktop::model::views::persistence::DraftStore::new(&self.workspace_root);
+            mneme_app::model::views::persistence::DraftStore::new(&self.workspace_root);
         let workspace = self.workspace()?;
         let generation = workspace
             .eligibility_generation()
@@ -2915,7 +2911,7 @@ fn omission_detected(
     setup: &OmittedDraftSetup,
     outcome: &mneme_retention::Outcome,
     orphan_relative: &str,
-    inventory: &mneme_desktop::model::views::persistence::DraftInventory,
+    inventory: &mneme_app::model::views::persistence::DraftInventory,
     unplanned_count: usize,
 ) -> bool {
     setup.orphan_path.is_file()
@@ -2958,7 +2954,7 @@ fn is_unplanned_file(
 }
 
 fn orphan_in_inventory(
-    inventory: &mneme_desktop::model::views::persistence::DraftInventory,
+    inventory: &mneme_app::model::views::persistence::DraftInventory,
     orphan_path: &std::path::Path,
 ) -> bool {
     inventory
@@ -2968,9 +2964,9 @@ fn orphan_in_inventory(
 }
 
 fn omitted_artifact_candidate(
-    inventory: &mneme_desktop::model::views::persistence::DraftInventory,
+    inventory: &mneme_app::model::views::persistence::DraftInventory,
     orphan_path: &std::path::Path,
-) -> Result<mneme_desktop::model::views::persistence::DraftCandidate, String> {
+) -> Result<mneme_app::model::views::persistence::DraftCandidate, String> {
     inventory
         .candidates
         .iter()

@@ -5,7 +5,7 @@ pub(super) const ACTOR: &str = "local-operator";
 pub(super) struct Fixture {
     pub temp: tempfile::TempDir,
     pub workspace: mneme_store::Workspace,
-    pub service: mneme_desktop::model::direction::Service,
+    pub service: mneme_app::model::direction::Service,
     pub scope: mneme_core::ScopeId,
 }
 
@@ -112,9 +112,9 @@ impl Fixture {
         &self,
         profile: mneme_notes::direction::Profile,
         key: &str,
-    ) -> Result<mneme_desktop::model::direction::Edit, String> {
+    ) -> Result<mneme_app::model::direction::Edit, String> {
         let (base, generation) = self.service.metadata().map_err(err)?;
-        Ok(mneme_desktop::model::direction::Edit {
+        Ok(mneme_app::model::direction::Edit {
             id: id(0xe0).to_hex(),
             expected: self
                 .workspace
@@ -133,12 +133,12 @@ impl Fixture {
         &self,
         profile: mneme_notes::direction::Profile,
         key: &str,
-    ) -> Result<mneme_desktop::model::direction::Receipt, String> {
+    ) -> Result<mneme_app::model::direction::Receipt, String> {
         self.service.save(&self.edit(profile, key)?).map_err(err)
     }
 
-    pub fn query(&self, input: &Input) -> mneme_desktop::model::direction::Query {
-        mneme_desktop::model::direction::Query::new(
+    pub fn query(&self, input: &Input) -> mneme_app::model::direction::Query {
+        mneme_app::model::direction::Query::new(
             id(0xe0).to_hex(),
             input.problem.clone(),
             "2026-11-17T00:00:00Z".to_owned(),
@@ -150,9 +150,9 @@ impl Fixture {
         &self,
         value: T,
         key: &str,
-    ) -> Result<mneme_desktop::model::direction::Mutation<T>, String> {
+    ) -> Result<mneme_app::model::direction::Mutation<T>, String> {
         let (base, generation) = self.service.metadata().map_err(err)?;
-        Ok(mneme_desktop::model::direction::Mutation {
+        Ok(mneme_app::model::direction::Mutation {
             base,
             generation,
             value,
@@ -165,7 +165,7 @@ impl Fixture {
         direction: mneme_notes::direction::Pin,
         decisions: Vec<mneme_notes::direction::Pin>,
         assumptions: Vec<mneme_notes::direction::Pin>,
-    ) -> Result<mneme_desktop::model::direction::Mutation<mneme_notes::direction::Binding>, String>
+    ) -> Result<mneme_app::model::direction::Mutation<mneme_notes::direction::Binding>, String>
     {
         let (workspace, _) = self.service.metadata().map_err(err)?;
         self.mutation(
@@ -363,8 +363,8 @@ fn open_workspace(root: &std::path::Path) -> Result<mneme_store::Workspace, Stri
 fn open_service(
     root: &std::path::Path,
     scope: &mneme_core::ScopeId,
-) -> mneme_desktop::model::direction::Service {
-    mneme_desktop::model::direction::Service::new(
+) -> mneme_app::model::direction::Service {
+    mneme_app::model::direction::Service::new(
         root,
         ACTOR,
         scope.clone(),

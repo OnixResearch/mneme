@@ -111,7 +111,7 @@ fn naming_case(case: &crate::cases::Case) -> Result<(), String> {
 }
 
 /// The conflicts of a report as (copy, note) pairs.
-fn pairs(report: &mneme_desktop::notes::folder::Report) -> Vec<(String, String)> {
+fn pairs(report: &mneme_app::notes::folder::Report) -> Vec<(String, String)> {
     report
         .conflicts
         .iter()
@@ -122,7 +122,7 @@ fn pairs(report: &mneme_desktop::notes::folder::Report) -> Vec<(String, String)>
 fn report_case(case: &crate::cases::Case) -> Result<(), String> {
     let expectation: ReportExpectation = super::ui::decode(case)?;
     let (_temp, _root, vault) = super::folders::opened(&expectation.files)?;
-    let report = super::folders::synced(&vault, &mneme_desktop::notes::folder::Scan::empty())?;
+    let report = super::folders::synced(&vault, &mneme_app::notes::folder::Scan::empty())?;
     if report.added != expectation.added || pairs(&report) != expectation.conflicts {
         return Err(format!(
             "the sync added {} notes and reported {:?}",
@@ -153,14 +153,14 @@ fn report_case(case: &crate::cases::Case) -> Result<(), String> {
 
 /// The review token that accompanied a comparison for `copy`.
 fn review_of<'a>(
-    report: &'a mneme_desktop::notes::folder::Report,
+    report: &'a mneme_app::notes::folder::Report,
     copy: &str,
-) -> Result<&'a mneme_desktop::notes::folder::ConflictReview, String> {
+) -> Result<&'a mneme_app::notes::folder::ConflictReview, String> {
     report
         .conflicts
         .iter()
         .find(|item| item.conflict.copy == copy)
-        .and_then(mneme_desktop::notes::folder::Conflicted::review)
+        .and_then(mneme_app::notes::folder::Conflicted::review)
         .ok_or_else(|| format!("{copy} was not compared"))
 }
 
@@ -171,7 +171,7 @@ fn read(root: &std::path::Path, path: &str) -> Result<String, String> {
 fn settle_case(case: &crate::cases::Case) -> Result<(), String> {
     let expectation: SettleExpectation = super::ui::decode(case)?;
     let (_temp, root, vault) = super::folders::opened(&expectation.files)?;
-    let report = super::folders::synced(&vault, &mneme_desktop::notes::folder::Scan::empty())?;
+    let report = super::folders::synced(&vault, &mneme_app::notes::folder::Scan::empty())?;
     let settled = pairs(&report);
     let [(other, replaced), (current, kept), (both, _)] = settled.as_slice() else {
         return Err(format!("three conflicts were expected, not {settled:?}"));
@@ -179,12 +179,9 @@ fn settle_case(case: &crate::cases::Case) -> Result<(), String> {
     let other_text = read(&root, other)?;
     let kept_text = read(&root, kept)?;
     for (copy, resolution) in [
-        (other, mneme_desktop::notes::folder::Resolution::UseOther),
-        (
-            current,
-            mneme_desktop::notes::folder::Resolution::KeepCurrent,
-        ),
-        (both, mneme_desktop::notes::folder::Resolution::KeepBoth),
+        (other, mneme_app::notes::folder::Resolution::UseOther),
+        (current, mneme_app::notes::folder::Resolution::KeepCurrent),
+        (both, mneme_app::notes::folder::Resolution::KeepBoth),
     ] {
         vault
             .settle_conflict(review_of(&report, copy)?, resolution)
@@ -222,7 +219,7 @@ fn settle_case(case: &crate::cases::Case) -> Result<(), String> {
 fn guard_case(case: &crate::cases::Case) -> Result<(), String> {
     let expectation: GuardExpectation = super::ui::decode(case)?;
     let (_temp, root, vault) = super::folders::opened(&expectation.files)?;
-    let report = super::folders::synced(&vault, &mneme_desktop::notes::folder::Scan::empty())?;
+    let report = super::folders::synced(&vault, &mneme_app::notes::folder::Scan::empty())?;
     let review = review_of(&report, &expectation.copy)?;
     let original = mneme_notes::vault::sync::copy_of(review.copy())
         .ok_or("the review did not name a conflict copy")?;
@@ -236,7 +233,7 @@ fn guard_case(case: &crate::cases::Case) -> Result<(), String> {
         .and_then(|mut controller| controller.set_draft(expectation.draft.clone()))
         .map_err(|error| error.to_string())?;
     if vault
-        .settle_conflict(review, mneme_desktop::notes::folder::Resolution::UseOther)
+        .settle_conflict(review, mneme_app::notes::folder::Resolution::UseOther)
         .is_ok()
         || !root.join(review.copy()).exists()
     {
@@ -248,7 +245,7 @@ fn guard_case(case: &crate::cases::Case) -> Result<(), String> {
 fn merge_case(case: &crate::cases::Case) -> Result<(), String> {
     let expectation: MergeExpectation = super::ui::decode(case)?;
     let (_temp, _root, vault) = super::folders::opened(&expectation.files)?;
-    super::folders::synced(&vault, &mneme_desktop::notes::folder::Scan::empty())?;
+    super::folders::synced(&vault, &mneme_app::notes::folder::Scan::empty())?;
     let index = vault.index().map_err(|error| error.to_string())?;
     let unmerged: Vec<String> = index
         .unmerged()
@@ -268,9 +265,8 @@ fn ignore_case(case: &crate::cases::Case) -> Result<(), String> {
     super::folders::write_files(root, &expectation.files)?;
     std::fs::write(root.join(".gitignore"), &expectation.existing)
         .map_err(|error| error.to_string())?;
-    let vault =
-        mneme_desktop::notes::Vault::ensure_folder(root, "folder-test", super::ui::scope()?)
-            .map_err(|error| error.to_string())?;
+    let vault = mneme_app::notes::Vault::ensure_folder(root, "folder-test", super::ui::scope()?)
+        .map_err(|error| error.to_string())?;
     if read(root, ".gitignore")? != expectation.gitignore
         || read(root, ".stignore")? != expectation.stignore
     {
@@ -289,7 +285,7 @@ fn missing_case(case: &crate::cases::Case) -> Result<(), String> {
     let expectation: MissingExpectation = super::ui::decode(case)?;
     let file = expectation.file;
     let (_temp, root, vault) = super::folders::opened(std::slice::from_ref(&file))?;
-    let first = super::folders::synced(&vault, &mneme_desktop::notes::folder::Scan::empty())?;
+    let first = super::folders::synced(&vault, &mneme_app::notes::folder::Scan::empty())?;
     let at = root.join(&file.path);
     std::fs::remove_file(&at).map_err(|error| error.to_string())?;
     let report = super::folders::synced(&vault, &first.scan)?;

@@ -117,14 +117,9 @@ impl Harness {
         })
     }
 
-    fn controller(&self) -> Result<mneme_desktop::model::WorkspaceController, String> {
-        mneme_desktop::model::WorkspaceController::open(
-            &self.root,
-            "ui-eval",
-            scope()?,
-            self.document,
-        )
-        .map_err(|error| error.to_string())
+    fn controller(&self) -> Result<mneme_app::model::WorkspaceController, String> {
+        mneme_app::model::WorkspaceController::open(&self.root, "ui-eval", scope()?, self.document)
+            .map_err(|error| error.to_string())
     }
 
     fn snapshot(&self) -> Result<mneme_store::Snapshot, String> {
@@ -336,23 +331,6 @@ struct ForgetExpectation {
     expect_inspectable: bool,
 }
 
-#[derive(Deserialize)]
-#[serde(rename_all = "camelCase", deny_unknown_fields)]
-struct ShellExpectation {
-    regions: Vec<String>,
-    min_region_ink: usize,
-    expect_distinct_themes: bool,
-}
-
-#[derive(Deserialize)]
-#[serde(rename_all = "camelCase", deny_unknown_fields)]
-struct TokenExpectation {
-    themes: Vec<String>,
-    min_text_contrast: f32,
-    min_muted_contrast: f32,
-    expect_disabled_styles: bool,
-}
-
 fn run_case(case: &crate::cases::Case) -> Result<(), String> {
     match case.id.as_str() {
         "snapshot-metadata-and-projection" => snapshot_case(case),
@@ -363,7 +341,6 @@ fn run_case(case: &crate::cases::Case) -> Result<(), String> {
         "claim-inspector-evidence-spans" => claim_inspector_case(case),
         "pruned-source-keeps-claim" => pruned_claim_case(case),
         "forget-is-explicit" => forget_claim_case(case),
-        "shell-render-three-panes" => shell_render_case(case),
         other => Err(format!("unknown UI acceptance case {other}")),
     }
 }
@@ -415,7 +392,7 @@ fn snapshot_case(case: &crate::cases::Case) -> Result<(), String> {
 /// The projection must be labelled with the committed revision and carry the
 /// committed entity, its label and every property value the fixture declares.
 fn check_projection(
-    controller: &mneme_desktop::model::WorkspaceController,
+    controller: &mneme_app::model::WorkspaceController,
     snapshot: &mneme_store::Snapshot,
     committed: &[mneme_core::RecordId],
     expectation: &SnapshotExpectation,
@@ -469,7 +446,7 @@ fn cross_scope_case(case: &crate::cases::Case) -> Result<(), String> {
     let expectation: CrossScopeExpectation = decode(case)?;
     let expected_scope = scope_with(&expectation.scope_class, &expectation.scope_local)?;
     let harness = Harness::new()?;
-    let Err(error) = mneme_desktop::model::WorkspaceController::open(
+    let Err(error) = mneme_app::model::WorkspaceController::open(
         &harness.root,
         "ui-eval",
         expected_scope,
@@ -477,7 +454,7 @@ fn cross_scope_case(case: &crate::cases::Case) -> Result<(), String> {
     ) else {
         return Err("a controller opened a document outside its scope".to_owned());
     };
-    if expectation.error == "denied" && matches!(error, mneme_desktop::model::UiError::Denied) {
+    if expectation.error == "denied" && matches!(error, mneme_app::model::UiError::Denied) {
         return Ok(());
     }
     Err(format!(
@@ -532,7 +509,7 @@ fn stale_draft_case(case: &crate::cases::Case) -> Result<(), String> {
         .map_err(|error| format!("the competing save failed: {error}"))?;
     match stale.save_draft() {
         Ok(_) => return Err("a draft behind a changed source was committed".to_owned()),
-        Err(mneme_desktop::model::UiError::Conflict(_)) => {}
+        Err(mneme_app::model::UiError::Conflict(_)) => {}
         Err(error) => {
             return Err(format!(
                 "the stale draft failed with {error} instead of a conflict"
@@ -568,8 +545,8 @@ fn property_edit_case(case: &crate::cases::Case) -> Result<(), String> {
 }
 
 fn first_entity(
-    projection: &mneme_desktop::model::views::entities::WorkspaceProjection,
-) -> Result<&mneme_desktop::model::views::entities::ProjectedEntity, String> {
+    projection: &mneme_app::model::views::entities::WorkspaceProjection,
+) -> Result<&mneme_app::model::views::entities::ProjectedEntity, String> {
     projection
         .entities
         .first()
@@ -577,9 +554,9 @@ fn first_entity(
 }
 
 fn property_control<'a>(
-    entity: &'a mneme_desktop::model::views::entities::ProjectedEntity,
+    entity: &'a mneme_app::model::views::entities::ProjectedEntity,
     name: &str,
-) -> Result<&'a mneme_desktop::model::views::entities::PropertyControl, String> {
+) -> Result<&'a mneme_app::model::views::entities::PropertyControl, String> {
     entity
         .editable_properties
         .iter()
@@ -588,7 +565,7 @@ fn property_control<'a>(
 }
 
 fn check_original_property(
-    control: &mneme_desktop::model::views::entities::PropertyControl,
+    control: &mneme_app::model::views::entities::PropertyControl,
     expectation: &PropertyEditExpectation,
 ) -> Result<(), String> {
     if control.value != mneme_core::Value::string(expectation.expected_original.clone()) {
@@ -601,10 +578,10 @@ fn check_original_property(
 }
 
 fn edit_selection(
-    projection: &mneme_desktop::model::views::entities::WorkspaceProjection,
-    entity: &mneme_desktop::model::views::entities::ProjectedEntity,
-) -> mneme_desktop::model::views::entities::Selection {
-    mneme_desktop::model::views::entities::Selection {
+    projection: &mneme_app::model::views::entities::WorkspaceProjection,
+    entity: &mneme_app::model::views::entities::ProjectedEntity,
+) -> mneme_app::model::views::entities::Selection {
+    mneme_app::model::views::entities::Selection {
         projection: entity.projection.clone(),
         canonical: entity.canonical,
         revision: projection.revision,
@@ -613,10 +590,10 @@ fn edit_selection(
 }
 
 fn commit_property_edit(
-    controller: &mut mneme_desktop::model::WorkspaceController,
-    selection: &mneme_desktop::model::views::entities::Selection,
+    controller: &mut mneme_app::model::WorkspaceController,
+    selection: &mneme_app::model::views::entities::Selection,
     expectation: &PropertyEditExpectation,
-) -> Result<mneme_desktop::model::views::runtime::UiOutcome, String> {
+) -> Result<mneme_app::model::views::runtime::UiOutcome, String> {
     controller
         .edit_property(
             selection,
@@ -685,7 +662,7 @@ fn read_property(
 
 struct AvailableClaim {
     explanation: Box<mneme_memory::Explanation>,
-    evidence: Vec<mneme_desktop::model::views::audit::ClaimEvidence>,
+    evidence: Vec<mneme_app::model::views::audit::ClaimEvidence>,
     ancestry_roots: Vec<(mneme_core::RecordId, mneme_core::RevisionId)>,
 }
 
@@ -704,13 +681,13 @@ fn claim_inspector_case(case: &crate::cases::Case) -> Result<(), String> {
 }
 
 fn available_claim_inspector(
-    controller: &mneme_desktop::model::WorkspaceController,
+    controller: &mneme_app::model::WorkspaceController,
     assertion: mneme_core::RecordId,
 ) -> Result<AvailableClaim, String> {
     let inspector = controller
         .claim_inspector(assertion)
         .map_err(|error| error.to_string())?;
-    let mneme_desktop::model::views::audit::ClaimInspector::Available {
+    let mneme_app::model::views::audit::ClaimInspector::Available {
         explanation,
         evidence,
         ancestry_roots,
@@ -747,7 +724,7 @@ fn verify_claim_explanation(
 }
 
 fn verify_inspected_evidence(
-    evidence: &[mneme_desktop::model::views::audit::ClaimEvidence],
+    evidence: &[mneme_app::model::views::audit::ClaimEvidence],
     harness: &Harness,
     expectation: &ClaimInspectorExpectation,
 ) -> Result<(), String> {
@@ -766,7 +743,7 @@ fn verify_inspected_evidence(
 }
 
 fn verify_evidence_span(
-    first: &mneme_desktop::model::views::audit::ClaimEvidence,
+    first: &mneme_app::model::views::audit::ClaimEvidence,
     expectation: &ClaimInspectorExpectation,
 ) -> Result<(), String> {
     if first.explanation.span_start != Some(expectation.span_start)
@@ -784,7 +761,7 @@ fn verify_evidence_span(
 }
 
 fn verify_evidence_provenance(
-    first: &mneme_desktop::model::views::audit::ClaimEvidence,
+    first: &mneme_app::model::views::audit::ClaimEvidence,
     harness: &Harness,
     expectation: &ClaimInspectorExpectation,
 ) -> Result<(), String> {
@@ -816,10 +793,10 @@ fn pruned_claim_case(case: &crate::cases::Case) -> Result<(), String> {
 }
 
 fn pruned_claim_evidence(
-    controller: &mneme_desktop::model::WorkspaceController,
+    controller: &mneme_app::model::WorkspaceController,
     assertion: mneme_core::RecordId,
-) -> Result<Vec<mneme_desktop::model::views::audit::ClaimEvidence>, String> {
-    let mneme_desktop::model::views::audit::ClaimInspector::Available { evidence, .. } = controller
+) -> Result<Vec<mneme_app::model::views::audit::ClaimEvidence>, String> {
+    let mneme_app::model::views::audit::ClaimInspector::Available { evidence, .. } = controller
         .claim_inspector(assertion)
         .map_err(|error| error.to_string())?
     else {
@@ -829,7 +806,7 @@ fn pruned_claim_evidence(
 }
 
 fn verify_pruned_evidence(
-    evidence: &[mneme_desktop::model::views::audit::ClaimEvidence],
+    evidence: &[mneme_app::model::views::audit::ClaimEvidence],
     expectation: &PrunedExpectation,
 ) -> Result<(), String> {
     if evidence.len() != expectation.evidence_count {
@@ -850,7 +827,7 @@ fn verify_pruned_evidence(
 }
 
 fn verify_pruned_availability(
-    first: &mneme_desktop::model::views::audit::ClaimEvidence,
+    first: &mneme_app::model::views::audit::ClaimEvidence,
     expectation: &PrunedExpectation,
 ) -> Result<(), String> {
     if first.explanation.availability.name() != expectation.availability {
@@ -876,12 +853,12 @@ fn forget_claim_case(case: &crate::cases::Case) -> Result<(), String> {
 }
 
 fn verify_forget_inspectability(
-    inspector: &mneme_desktop::model::views::audit::ClaimInspector,
+    inspector: &mneme_app::model::views::audit::ClaimInspector,
     expectation: &ForgetExpectation,
 ) -> Result<(), String> {
     let is_inspectable = matches!(
         inspector,
-        mneme_desktop::model::views::audit::ClaimInspector::Available { .. }
+        mneme_app::model::views::audit::ClaimInspector::Available { .. }
     );
     if is_inspectable != expectation.expect_inspectable {
         return Err(format!(
@@ -921,109 +898,6 @@ fn retain_source_outcome(
             policy: retention_policy(),
         })
         .map_err(|error| error.to_string())
-}
-
-/// The four panes the shell frame places, in render order.
-const SHELL_REGION_COUNT: usize = 4;
-
-fn shell_region(name: &str) -> Result<mneme_desktop::design::ShellRegion, String> {
-    match name {
-        "header" => Ok(mneme_desktop::design::ShellRegion::Header),
-        "sidebar" => Ok(mneme_desktop::design::ShellRegion::Sidebar),
-        "main" => Ok(mneme_desktop::design::ShellRegion::Main),
-        "context" => Ok(mneme_desktop::design::ShellRegion::Context),
-        other => Err(format!("fixture names the unknown shell region {other:?}")),
-    }
-}
-
-fn check_shell(
-    shell: &mneme_desktop::design::ShellRender,
-    expectation: &ShellExpectation,
-) -> Result<(), String> {
-    let mut declared = Vec::with_capacity(expectation.regions.len());
-    for name in &expectation.regions {
-        let region = shell_region(name)?;
-        if declared.contains(&region) {
-            return Err(format!("the fixture declares the {name} pane twice"));
-        }
-        for (mode, ink) in [("dark", shell.dark_ink), ("light", shell.light_ink)] {
-            let count = ink.get(region);
-            if count < expectation.min_region_ink {
-                return Err(format!(
-                    "the {mode} {} pane holds {count} ink pixels, below the declared floor of {}",
-                    region.label(),
-                    expectation.min_region_ink
-                ));
-            }
-        }
-        declared.push(region);
-    }
-    if declared.len() != SHELL_REGION_COUNT {
-        return Err(format!(
-            "the fixture verifies {} panes but the shell places {SHELL_REGION_COUNT}",
-            declared.len()
-        ));
-    }
-    if shell.dark_digest.is_empty() || shell.light_digest.is_empty() {
-        return Err("the shell rendered an empty content digest".to_owned());
-    }
-    if expectation.expect_distinct_themes && shell.dark_digest == shell.light_digest {
-        return Err("the dark and light shell captures are identical".to_owned());
-    }
-    Ok(())
-}
-
-fn shell_render_case(case: &crate::cases::Case) -> Result<(), String> {
-    let expectation: ShellExpectation = decode(case)?;
-    let shell = mneme_desktop::shell_render_smoke()?;
-    check_shell(&shell, &expectation)
-}
-
-fn theme_mode(name: &str) -> Result<mneme_desktop::design::ThemeMode, String> {
-    match name {
-        "dark" => Ok(mneme_desktop::design::ThemeMode::Dark),
-        "light" => Ok(mneme_desktop::design::ThemeMode::Light),
-        other => Err(format!("fixture names the unknown theme {other:?}")),
-    }
-}
-
-fn token_case(case: &crate::cases::Case) -> Result<(), String> {
-    let expectation: TokenExpectation = decode(case)?;
-    if expectation.themes.len() != 2 {
-        return Err(format!(
-            "the fixture declares {} themes but the desktop has dark and light",
-            expectation.themes.len()
-        ));
-    }
-    for name in &expectation.themes {
-        let mode = theme_mode(name)?;
-        let theme = mneme_desktop::design::theme(mode);
-        let palette = theme.palette();
-        let text = palette.text.relative_contrast(palette.background);
-        if text < expectation.min_text_contrast {
-            return Err(format!(
-                "the {name} primary text contrast is {text}, below the declared floor of {}",
-                expectation.min_text_contrast
-            ));
-        }
-        let muted = mneme_desktop::design::muted(&theme).relative_contrast(palette.background);
-        if muted < expectation.min_muted_contrast {
-            return Err(format!(
-                "the {name} muted text contrast is {muted}, below the declared floor of {}",
-                expectation.min_muted_contrast
-            ));
-        }
-    }
-    if expectation.expect_disabled_styles {
-        mneme_desktop::design::token_self_check()?;
-    }
-    Ok(())
-}
-
-fn themed_shell_case(case: &crate::cases::Case) -> Result<(), String> {
-    let expectation: ShellExpectation = decode(case)?;
-    let shell = mneme_desktop::shell_render_smoke()?;
-    check_shell(&shell, &expectation)
 }
 
 #[derive(Deserialize)]
@@ -1076,7 +950,7 @@ fn launcher_path_case(case: &crate::cases::Case) -> Result<(), String> {
 }
 
 fn check_launcher_path(declared: &LauncherPath) -> Result<(), String> {
-    let resolved = mneme_desktop::notes::creation::workspace_path_for(
+    let resolved = mneme_app::notes::creation::workspace_path_for(
         declared.explicit.clone().map(std::path::PathBuf::from),
         declared.xdg_data_home.clone().map(std::path::PathBuf::from),
         declared.home.clone().map(std::path::PathBuf::from),
@@ -1095,7 +969,7 @@ fn launcher_ensure_case(case: &crate::cases::Case) -> Result<(), String> {
     let expectation: EnsureExpectation = decode(case)?;
     let temp = tempfile::tempdir().map_err(|error| error.to_string())?;
     let root = temp.path().join(&expectation.root);
-    let vault = mneme_desktop::notes::Vault::ensure(&root, "ui-eval", scope()?)
+    let vault = mneme_app::notes::Vault::ensure(&root, "ui-eval", scope()?)
         .map_err(|error| error.to_string())?;
     vault
         .create_note(&expectation.title, mneme_notes::Format::AsciiDoc)
@@ -1121,7 +995,7 @@ fn launcher_refusal_case(case: &crate::cases::Case) -> Result<(), String> {
     let existing = root.join(&expectation.existing_file);
     std::fs::write(&existing, expectation.existing_bytes.as_bytes())
         .map_err(|error| error.to_string())?;
-    if mneme_desktop::notes::Vault::ensure(&root, "ui-eval", scope()?).is_ok() {
+    if mneme_app::notes::Vault::ensure(&root, "ui-eval", scope()?).is_ok() {
         return Err("a non-empty directory without a ledger was initialized".to_owned());
     }
     let kept = std::fs::read(&existing).map_err(|error| error.to_string())?;
@@ -1224,14 +1098,14 @@ pub(super) fn fresh_vault() -> Result<
     (
         tempfile::TempDir,
         std::path::PathBuf,
-        mneme_desktop::notes::Vault,
+        mneme_app::notes::Vault,
     ),
     String,
 > {
     let temp = tempfile::tempdir().map_err(|error| error.to_string())?;
     let root = temp.path().to_path_buf();
     mneme_store::Workspace::create(&root, workspace_config()).map_err(|error| error.to_string())?;
-    let vault = mneme_desktop::notes::Vault::open(&root, "ui-eval", scope()?);
+    let vault = mneme_app::notes::Vault::open(&root, "ui-eval", scope()?);
     Ok((temp, root, vault))
 }
 
@@ -1306,7 +1180,7 @@ fn note_creation(case: &crate::cases::Case) -> Result<(), String> {
 }
 
 pub(super) fn save_note(
-    vault: &mneme_desktop::notes::Vault,
+    vault: &mneme_app::notes::Vault,
     document: mneme_core::RecordId,
     source: &str,
 ) -> Result<(), String> {
@@ -1395,7 +1269,7 @@ fn committed_backlinks(case: &crate::cases::Case) -> Result<(), String> {
 
 fn preview_blocks(case: &crate::cases::Case) -> Result<(), String> {
     let expectation: PreviewBlocksExpectation = decode(case)?;
-    let blocks = mneme_desktop::preview::parse(&expectation.source);
+    let blocks = mneme_app::preview::parse(&expectation.source);
     if blocks.len() != expectation.blocks.len() {
         return Err(format!(
             "the preview produced {} blocks instead of {}",
@@ -1416,30 +1290,30 @@ fn preview_blocks(case: &crate::cases::Case) -> Result<(), String> {
     Ok(())
 }
 
-fn block_matches(declared: &str, block: &mneme_desktop::preview::Block) -> bool {
+fn block_matches(declared: &str, block: &mneme_app::preview::Block) -> bool {
     match (declared, block) {
-        ("paragraph", mneme_desktop::preview::Block::Paragraph(_)) => true,
+        ("paragraph", mneme_app::preview::Block::Paragraph(_)) => true,
         (
             "bullets",
-            mneme_desktop::preview::Block::List {
-                kind: mneme_desktop::preview::ListKind::Bullets,
+            mneme_app::preview::Block::List {
+                kind: mneme_app::preview::ListKind::Bullets,
                 ..
             },
         ) => true,
         (
             "ordered",
-            mneme_desktop::preview::Block::List {
-                kind: mneme_desktop::preview::ListKind::Ordered,
+            mneme_app::preview::Block::List {
+                kind: mneme_app::preview::ListKind::Ordered,
                 ..
             },
         ) => true,
-        ("quote", mneme_desktop::preview::Block::Quote(_)) => true,
-        ("rule", mneme_desktop::preview::Block::Rule) => true,
-        ("admonition", mneme_desktop::preview::Block::Admonition { .. }) => true,
-        (declared, mneme_desktop::preview::Block::Heading { level, .. }) => {
+        ("quote", mneme_app::preview::Block::Quote(_)) => true,
+        ("rule", mneme_app::preview::Block::Rule) => true,
+        ("admonition", mneme_app::preview::Block::Admonition { .. }) => true,
+        (declared, mneme_app::preview::Block::Heading { level, .. }) => {
             declared == format!("heading:{level}")
         }
-        (declared, mneme_desktop::preview::Block::Code { lines, .. }) => {
+        (declared, mneme_app::preview::Block::Code { lines, .. }) => {
             declared == format!("code:{}", lines.join("\n"))
         }
         _ => false,
@@ -1448,16 +1322,16 @@ fn block_matches(declared: &str, block: &mneme_desktop::preview::Block) -> bool 
 
 fn preview_inline(case: &crate::cases::Case) -> Result<(), String> {
     let expectation: PreviewInlineExpectation = decode(case)?;
-    let spans = mneme_desktop::preview::parse_inline(&expectation.source);
+    let spans = mneme_app::preview::parse_inline(&expectation.source);
     if !spans.iter().any(|span| {
-        matches!(span, mneme_desktop::preview::Span::Strong(text) if text == &expectation.strong)
+        matches!(span, mneme_app::preview::Span::Strong(text) if text == &expectation.strong)
     }) {
         return Err(format!("the preview has no strong span {:?}", expectation.strong));
     }
     if !spans.iter().any(|span| {
         matches!(
             span,
-            mneme_desktop::preview::Span::Emphasis(text) if text == &expectation.emphasis
+            mneme_app::preview::Span::Emphasis(text) if text == &expectation.emphasis
         )
     }) {
         return Err(format!(
@@ -1465,15 +1339,18 @@ fn preview_inline(case: &crate::cases::Case) -> Result<(), String> {
             expectation.emphasis
         ));
     }
-    if !spans.iter().any(|span| {
-        matches!(span, mneme_desktop::preview::Span::Code(text) if text == &expectation.code)
-    }) {
-        return Err(format!("the preview has no code span {:?}", expectation.code));
+    if !spans.iter().any(
+        |span| matches!(span, mneme_app::preview::Span::Code(text) if text == &expectation.code),
+    ) {
+        return Err(format!(
+            "the preview has no code span {:?}",
+            expectation.code
+        ));
     }
     if !spans.iter().any(|span| {
         matches!(
             span,
-            mneme_desktop::preview::Span::Link { target, wiki: true, .. }
+            mneme_app::preview::Span::Link { target, wiki: true, .. }
                 if target == &expectation.link_target
         )
     }) {
@@ -1491,7 +1368,7 @@ fn out_of_scope_note(case: &crate::cases::Case) -> Result<(), String> {
     vault
         .create_note(&expectation.in_scope_title, mneme_notes::Format::AsciiDoc)
         .map_err(|error| error.to_string())?;
-    let other = mneme_desktop::notes::Vault::open(&root, "ui-eval", other_scope()?);
+    let other = mneme_app::notes::Vault::open(&root, "ui-eval", other_scope()?);
     let beta = other
         .create_note(
             &expectation.out_of_scope_title,
@@ -1628,7 +1505,7 @@ fn rename_preserves(case: &crate::cases::Case) -> Result<(), String> {
     let change = vault
         .rename_note(
             alpha,
-            mneme_desktop::notes::creation::RenameRequest {
+            mneme_app::notes::creation::RenameRequest {
                 title: &expectation.new_title,
                 path: &expectation.new_path,
             },
@@ -1639,7 +1516,7 @@ fn rename_preserves(case: &crate::cases::Case) -> Result<(), String> {
 }
 
 fn create_ascii_fixture(
-    vault: &mneme_desktop::notes::Vault,
+    vault: &mneme_app::notes::Vault,
     title: &str,
 ) -> Result<mneme_core::RecordId, String> {
     vault
@@ -1648,7 +1525,7 @@ fn create_ascii_fixture(
 }
 
 fn original_note_source(
-    vault: &mneme_desktop::notes::Vault,
+    vault: &mneme_app::notes::Vault,
     document: mneme_core::RecordId,
 ) -> Result<String, String> {
     Ok(vault
@@ -1660,7 +1537,7 @@ fn original_note_source(
 }
 
 fn verify_rename_receipt(
-    change: &mneme_desktop::notes::creation::NoteChange,
+    change: &mneme_app::notes::creation::NoteChange,
     alpha: mneme_core::RecordId,
     expectation: &RenameExpectation,
 ) -> Result<(), String> {
@@ -1674,7 +1551,7 @@ fn verify_rename_receipt(
 }
 
 fn verify_renamed_note(
-    vault: &mneme_desktop::notes::Vault,
+    vault: &mneme_app::notes::Vault,
     alpha: mneme_core::RecordId,
     expectation: &RenameExpectation,
     original: &str,
@@ -1698,7 +1575,7 @@ fn rename_collision(case: &crate::cases::Case) -> Result<(), String> {
     if vault
         .rename_note(
             beta,
-            mneme_desktop::notes::creation::RenameRequest {
+            mneme_app::notes::creation::RenameRequest {
                 title: &expectation.beta_title,
                 path: &expectation.occupied_path,
             },
@@ -1711,7 +1588,7 @@ fn rename_collision(case: &crate::cases::Case) -> Result<(), String> {
 }
 
 fn verify_collision_paths(
-    vault: &mneme_desktop::notes::Vault,
+    vault: &mneme_app::notes::Vault,
     alpha: mneme_core::RecordId,
     beta: mneme_core::RecordId,
     expectation: &RenameCollisionExpectation,
@@ -1782,7 +1659,7 @@ fn archive_collision(case: &crate::cases::Case) -> Result<(), String> {
     vault
         .rename_note(
             beta,
-            mneme_desktop::notes::creation::RenameRequest {
+            mneme_app::notes::creation::RenameRequest {
                 title: &expectation.beta_title,
                 path: &expectation.occupied_path,
             },
@@ -1792,7 +1669,7 @@ fn archive_collision(case: &crate::cases::Case) -> Result<(), String> {
 }
 
 fn verify_archive_refusal(
-    vault: &mneme_desktop::notes::Vault,
+    vault: &mneme_app::notes::Vault,
     alpha: mneme_core::RecordId,
     beta: mneme_core::RecordId,
     occupied_path: &str,
@@ -1920,7 +1797,7 @@ fn search_scope_isolated(case: &crate::cases::Case) -> Result<(), String> {
             expectation.in_scope_title, expectation.phrase
         ),
     )?;
-    let other = mneme_desktop::notes::Vault::open(&root, "ui-eval", other_scope()?);
+    let other = mneme_app::notes::Vault::open(&root, "ui-eval", other_scope()?);
     let birch = other
         .create_note(
             &expectation.out_of_scope_title,
@@ -2189,14 +2066,6 @@ pub fn evidence(
     load_and_run(fixtures, "ui/evidence", "workspace-interface", run_case)
 }
 
-/// The real three-pane shell rendered headlessly, priced per pane.
-pub fn render(
-    _root: &std::path::Path,
-    fixtures: &[crate::cases::ResolvedFixture],
-) -> Result<crate::summary::SuiteOutcome, crate::HarnessError> {
-    load_and_run(fixtures, "ui/render", "workspace-interface", run_case)
-}
-
 /// The notes-vault shell model over real workspaces and committed sources.
 pub fn notes(
     _root: &std::path::Path,
@@ -2348,7 +2217,7 @@ fn search_operator_case(case: &crate::cases::Case) -> Result<(), String> {
 }
 
 fn search_operator_notes(
-    vault: &mneme_desktop::notes::Vault,
+    vault: &mneme_app::notes::Vault,
 ) -> Result<Vec<mneme_core::RecordId>, String> {
     search_examples()
         .into_iter()
@@ -2383,7 +2252,7 @@ const fn search_examples() -> [SearchExample; 3] {
 }
 
 fn seed_search_example(
-    vault: &mneme_desktop::notes::Vault,
+    vault: &mneme_app::notes::Vault,
     example: SearchExample,
 ) -> Result<mneme_core::RecordId, String> {
     let document = create_markdown_fixture(vault, example.title)?;
@@ -2392,7 +2261,7 @@ fn seed_search_example(
         vault
             .rename_note(
                 document,
-                mneme_desktop::notes::creation::RenameRequest {
+                mneme_app::notes::creation::RenameRequest {
                     title: example.title,
                     path,
                 },
@@ -2403,7 +2272,7 @@ fn seed_search_example(
 }
 
 fn create_markdown_fixture(
-    vault: &mneme_desktop::notes::Vault,
+    vault: &mneme_app::notes::Vault,
     title: &str,
 ) -> Result<mneme_core::RecordId, String> {
     vault
@@ -2509,7 +2378,7 @@ fn search_reports_incomplete_sources(case: &crate::cases::Case) -> Result<(), St
 fn search_replace_commits_one_folder_revision(case: &crate::cases::Case) -> Result<(), String> {
     let expectation: SearchReplaceExpectation = decode(case)?;
     let folder = tempfile::tempdir().map_err(|error| error.to_string())?;
-    let vault = mneme_desktop::notes::Vault::ensure_folder(folder.path(), "ui-eval", scope()?)
+    let vault = mneme_app::notes::Vault::ensure_folder(folder.path(), "ui-eval", scope()?)
         .map_err(|error| error.to_string())?;
     let documents = seed_replace_notes(&vault, &expectation)?;
     let revision = commit_replacement_review(&vault, &expectation)?;
@@ -2517,7 +2386,7 @@ fn search_replace_commits_one_folder_revision(case: &crate::cases::Case) -> Resu
 }
 
 fn seed_replace_notes(
-    vault: &mneme_desktop::notes::Vault,
+    vault: &mneme_app::notes::Vault,
     expectation: &SearchReplaceExpectation,
 ) -> Result<[mneme_core::RecordId; 2], String> {
     let first = create_markdown_fixture(vault, &expectation.first_title)?;
@@ -2536,7 +2405,7 @@ fn seed_replace_notes(
 }
 
 fn commit_replacement_review(
-    vault: &mneme_desktop::notes::Vault,
+    vault: &mneme_app::notes::Vault,
     expectation: &SearchReplaceExpectation,
 ) -> Result<mneme_core::WorkspaceRevisionId, String> {
     let base = open_workspace(vault.root())?
@@ -2550,11 +2419,11 @@ fn commit_replacement_review(
 }
 
 fn reviewed_replacement(
-    vault: &mneme_desktop::notes::Vault,
+    vault: &mneme_app::notes::Vault,
     expectation: &SearchReplaceExpectation,
 ) -> Result<mneme_core::WorkspaceRevisionId, String> {
     let preview = vault
-        .preview_replace(mneme_desktop::notes::replace::PreviewRequest {
+        .preview_replace(mneme_app::notes::replace::PreviewRequest {
             query: &expectation.find,
             find: &expectation.find,
             replacement: &expectation.replacement,
@@ -2567,7 +2436,7 @@ fn reviewed_replacement(
 }
 
 fn verify_replace_review(
-    preview: &mneme_desktop::notes::replace::ReplacementPreview,
+    preview: &mneme_app::notes::replace::ReplacementPreview,
     expectation: &SearchReplaceExpectation,
 ) -> Result<(), String> {
     if preview.sources.len() != 2 || preview.changes.len() != 2 {
@@ -2605,7 +2474,7 @@ fn verify_replace_review(
 }
 
 fn verify_replaced_folder_notes(
-    vault: &mneme_desktop::notes::Vault,
+    vault: &mneme_app::notes::Vault,
     folder: &std::path::Path,
     documents: &[mneme_core::RecordId],
     revision: mneme_core::WorkspaceRevisionId,
@@ -2660,10 +2529,10 @@ fn search_replace_refuses_draft(case: &crate::cases::Case) -> Result<(), String>
 }
 
 fn open_unsaved_fixture(
-    vault: &mneme_desktop::notes::Vault,
+    vault: &mneme_app::notes::Vault,
     document: mneme_core::RecordId,
     title: &str,
-) -> Result<mneme_desktop::model::WorkspaceController, String> {
+) -> Result<mneme_app::model::WorkspaceController, String> {
     let mut controller = vault
         .open_note(document)
         .map_err(|error| error.to_string())?;
@@ -2674,10 +2543,10 @@ fn open_unsaved_fixture(
 }
 
 fn verify_draft_refusal(
-    vault: &mneme_desktop::notes::Vault,
+    vault: &mneme_app::notes::Vault,
     expectation: &SearchDraftRefusalExpectation,
 ) -> Result<(), String> {
-    let error = match vault.preview_replace(mneme_desktop::notes::replace::PreviewRequest {
+    let error = match vault.preview_replace(mneme_app::notes::replace::PreviewRequest {
         query: &expectation.find,
         find: &expectation.find,
         replacement: &expectation.replacement,
@@ -2856,7 +2725,7 @@ fn index_scope(case: &crate::cases::Case) -> Result<(), String> {
         save_note(&vault, document, &format!("= {title}\n\n{link}\n"))?;
         linkers.push(document);
     }
-    let other = mneme_desktop::notes::Vault::open(&root, "ui-eval", other_scope()?);
+    let other = mneme_app::notes::Vault::open(&root, "ui-eval", other_scope()?);
     let foreign_title = &expectation.other_scope_title;
     let foreign = other
         .create_note(foreign_title, mneme_notes::Format::AsciiDoc)
@@ -3002,7 +2871,7 @@ fn list_window_coverage(case: &crate::cases::Case) -> Result<(), String> {
 fn note_open_recovery(case: &crate::cases::Case) -> Result<(), String> {
     let expectation: NoteOpenRecoveryExpectation = decode(case)?;
     let (_temp, root, _) = fresh_vault()?;
-    let ensured = mneme_desktop::notes::Vault::ensure(&root, "ui-eval", scope()?)
+    let ensured = mneme_app::notes::Vault::ensure(&root, "ui-eval", scope()?)
         .map_err(|error| error.to_string())?;
     let note = ensured
         .create_note(&expectation.title, mneme_notes::Format::AsciiDoc)
@@ -3015,29 +2884,13 @@ fn note_open_recovery(case: &crate::cases::Case) -> Result<(), String> {
     if opened.state().recovery.is_some() || !orphan.exists() {
         return Err("a note open repeated startup recovery".to_owned());
     }
-    mneme_desktop::notes::Vault::open(&root, "ui-eval", scope()?)
+    mneme_app::notes::Vault::open(&root, "ui-eval", scope()?)
         .open_note(note)
         .map_err(|error| error.to_string())?;
     if orphan.exists() {
         return Err("a vault without startup recovery skipped it on open".to_owned());
     }
     Ok(())
-}
-
-fn visual_case(case: &crate::cases::Case) -> Result<(), String> {
-    match case.id.as_str() {
-        "theme-tokens" => token_case(case),
-        "shell-render-both-themes" => themed_shell_case(case),
-        other => Err(format!("unknown visual acceptance case {other}")),
-    }
-}
-
-/// The desktop visual system tokens and the themed shell rendering.
-pub fn visual(
-    _root: &std::path::Path,
-    fixtures: &[crate::cases::ResolvedFixture],
-) -> Result<crate::summary::SuiteOutcome, crate::HarnessError> {
-    load_and_run(fixtures, "ui/visual", "desktop-visual-system", visual_case)
 }
 
 /// Desktop launcher workspace bootstrap and path resolution.
@@ -3253,7 +3106,7 @@ fn stale_draft_fence(case: &crate::cases::Case) -> Result<(), String> {
     }
     if !matches!(
         controller.set_draft(&expected.second_source),
-        Err(mneme_desktop::model::UiError::Store(
+        Err(mneme_app::model::UiError::Store(
             mneme_store::Failure::BarrierAdvanced { .. }
         ))
     ) {

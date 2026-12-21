@@ -162,7 +162,7 @@ fn preflight(options: &MeasureOptions) -> Result<Preflight> {
 fn time_startup(
     options: &MeasureOptions,
     total: usize,
-) -> Result<(Operation, mneme_desktop::notes::Vault)> {
+) -> Result<(Operation, mneme_app::notes::Vault)> {
     let mut startup = Operation::new("startup_recovery", total);
     let mut vault = None;
     for call in (0u64..).take(total) {
@@ -179,7 +179,7 @@ fn time_startup(
 /// Every cataloged note's document by path, refused unless the catalog holds
 /// the bound number of notes.
 fn notes_by_path(
-    vault: &mneme_desktop::notes::Vault,
+    vault: &mneme_app::notes::Vault,
     binding: &super::corpus::SeedBinding,
 ) -> Result<std::collections::BTreeMap<String, mneme_core::RecordId>> {
     let catalog = vault.catalog()?;
@@ -288,7 +288,7 @@ pub fn measure_vault(options: &MeasureOptions) -> Result<super::schema::MeasureR
 /// `Vault::open_note` returned, with the vault's shared record cache and its
 /// publication recovery.
 struct Journey<'a> {
-    vault: &'a mneme_desktop::notes::Vault,
+    vault: &'a mneme_app::notes::Vault,
     folder: &'a std::path::Path,
     open: Operation,
     save: Operation,
@@ -298,7 +298,7 @@ struct Journey<'a> {
 
 impl<'a> Journey<'a> {
     fn new(
-        vault: &'a mneme_desktop::notes::Vault,
+        vault: &'a mneme_app::notes::Vault,
         folder: &'a std::path::Path,
         expected_calls: usize,
     ) -> Self {
@@ -339,7 +339,7 @@ impl<'a> Journey<'a> {
         controller.set_draft(edited.as_str())?;
         let load = load1_centis();
         let (outcome, elapsed_ns) = super::timing::timed(|| {
-            Ok(controller.apply(mneme_desktop::model::views::runtime::UiIntent::SaveDraft)?)
+            Ok(controller.apply(mneme_app::model::views::runtime::UiIntent::SaveDraft)?)
         })?;
         let outcome = outcome.ok_or("save returned no outcome")?;
         let is_published = outcome.status == "committed" && outcome.publication == "published";
@@ -351,7 +351,7 @@ impl<'a> Journey<'a> {
 
         let load = load1_centis();
         let ((), elapsed_ns) = super::timing::timed(|| {
-            controller.apply(mneme_desktop::model::views::runtime::UiIntent::Refresh)?;
+            controller.apply(mneme_app::model::views::runtime::UiIntent::Refresh)?;
             Ok(())
         })?;
         if controller.state().revision != outcome.revision || controller.state().source != edited {

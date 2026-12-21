@@ -7,8 +7,8 @@
 use serde::Deserialize;
 
 /// Fuel and memory small enough that a looping plugin stops quickly.
-const LIMITS: mneme_desktop::notes::workers::plugins::Limits =
-    mneme_desktop::notes::workers::plugins::Limits {
+const LIMITS: mneme_app::notes::workers::plugins::Limits =
+    mneme_app::notes::workers::plugins::Limits {
         fuel: 1_000_000,
         memory_bytes: 1 << 20,
     };
@@ -166,7 +166,7 @@ fn install(
     manifest_extra: &str,
     capabilities: &[&str],
     wat: &str,
-) -> Result<mneme_desktop::notes::workers::plugins::Installed, String> {
+) -> Result<mneme_app::notes::workers::plugins::Installed, String> {
     let directory = root.join(name);
     std::fs::create_dir_all(&directory).map_err(|error| error.to_string())?;
     let capabilities: Vec<String> = capabilities
@@ -179,17 +179,17 @@ fn install(
         capabilities.join(", ")
     );
     std::fs::write(
-        directory.join(mneme_desktop::notes::workers::plugins::MANIFEST_FILE),
+        directory.join(mneme_app::notes::workers::plugins::MANIFEST_FILE),
         manifest,
     )
     .map_err(|error| error.to_string())?;
     let module = wat::parse_str(wat).map_err(|error| error.to_string())?;
     std::fs::write(
-        directory.join(mneme_desktop::notes::workers::plugins::MODULE_FILE),
+        directory.join(mneme_app::notes::workers::plugins::MODULE_FILE),
         module,
     )
     .map_err(|error| error.to_string())?;
-    mneme_desktop::notes::workers::plugins::load(&directory)
+    mneme_app::notes::workers::plugins::load(&directory)
 }
 
 const COMMAND: &str = r#", "commands": [{"id": "go", "title": "Go"}]"#;
@@ -201,18 +201,18 @@ fn granted(
 }
 
 fn command(
-    installed: &mneme_desktop::notes::workers::plugins::Installed,
+    installed: &mneme_app::notes::workers::plugins::Installed,
     standing: &mneme_notes::vault::plugins::Standing,
     index: Option<std::sync::Arc<mneme_notes::vault::NoteIndex>>,
-) -> Result<mneme_notes::vault::plugins::Answer, mneme_desktop::notes::workers::plugins::Stop> {
-    mneme_desktop::notes::workers::plugins::run(
+) -> Result<mneme_notes::vault::plugins::Answer, mneme_app::notes::workers::plugins::Stop> {
+    mneme_app::notes::workers::plugins::run(
         installed,
         standing,
-        mneme_desktop::notes::workers::plugins::Request {
+        mneme_app::notes::workers::plugins::Request {
             call: mneme_notes::vault::plugins::Call::Command,
-            input: mneme_desktop::notes::workers::plugins::command_input("go", None),
+            input: mneme_app::notes::workers::plugins::command_input("go", None),
             index,
-            lease: mneme_desktop::notes::workers::plugins::Lease::default(),
+            lease: mneme_app::notes::workers::plugins::Lease::default(),
             limits: LIMITS,
         },
     )
@@ -224,7 +224,7 @@ fn vault_with(
 ) -> Result<
     (
         tempfile::TempDir,
-        mneme_desktop::notes::Vault,
+        mneme_app::notes::Vault,
         std::sync::Arc<mneme_notes::vault::NoteIndex>,
     ),
     String,
@@ -234,7 +234,7 @@ fn vault_with(
         vault
             .create_note_at_path(
                 &note.path,
-                mneme_desktop::notes::creation::AuthoredNote {
+                mneme_app::notes::creation::AuthoredNote {
                     title: &note.title,
                     format: mneme_notes::Format::of_path(&note.path),
                     source: &note.source,
@@ -302,21 +302,16 @@ fn read_case(case: &crate::cases::Case) -> Result<(), String> {
 }
 
 fn stop_name(
-    outcome: &Result<
-        mneme_notes::vault::plugins::Answer,
-        mneme_desktop::notes::workers::plugins::Stop,
-    >,
+    outcome: &Result<mneme_notes::vault::plugins::Answer, mneme_app::notes::workers::plugins::Stop>,
 ) -> String {
     match outcome {
         Ok(_) => "answered".to_owned(),
-        Err(mneme_desktop::notes::workers::plugins::Stop::Fuel) => "fuel".to_owned(),
-        Err(mneme_desktop::notes::workers::plugins::Stop::Memory) => "memory".to_owned(),
-        Err(mneme_desktop::notes::workers::plugins::Stop::Trap(_)) => "trap".to_owned(),
-        Err(mneme_desktop::notes::workers::plugins::Stop::NotGranted(_)) => {
-            "not-granted".to_owned()
-        }
-        Err(mneme_desktop::notes::workers::plugins::Stop::Silent(_)) => "silent".to_owned(),
-        Err(mneme_desktop::notes::workers::plugins::Stop::Malformed(_)) => "malformed".to_owned(),
+        Err(mneme_app::notes::workers::plugins::Stop::Fuel) => "fuel".to_owned(),
+        Err(mneme_app::notes::workers::plugins::Stop::Memory) => "memory".to_owned(),
+        Err(mneme_app::notes::workers::plugins::Stop::Trap(_)) => "trap".to_owned(),
+        Err(mneme_app::notes::workers::plugins::Stop::NotGranted(_)) => "not-granted".to_owned(),
+        Err(mneme_app::notes::workers::plugins::Stop::Silent(_)) => "silent".to_owned(),
+        Err(mneme_app::notes::workers::plugins::Stop::Malformed(_)) => "malformed".to_owned(),
     }
 }
 
@@ -360,17 +355,17 @@ fn edit_case(case: &crate::cases::Case) -> Result<(), String> {
     )
     .map_err(|stop| stop.to_string())?;
     let proposed =
-        mneme_desktop::notes::workers::plugins::proposals(&installed, &answer.edits, &index)?;
+        mneme_app::notes::workers::plugins::proposals(&installed, &answer.edits, &index)?;
     let settings = tempfile::tempdir().map_err(|error| error.to_string())?;
-    let mut store = mneme_desktop::notes::prefs::Store::open(settings.path(), temp.path())?;
-    mneme_desktop::notes::workers::plugins::keep_pending(&mut store, &proposed)?;
-    let reopened = mneme_desktop::notes::prefs::Store::open(settings.path(), temp.path())?;
-    let waiting = mneme_desktop::notes::workers::plugins::pending(&reopened);
+    let mut store = mneme_app::notes::prefs::Store::open(settings.path(), temp.path())?;
+    mneme_app::notes::workers::plugins::keep_pending(&mut store, &proposed)?;
+    let reopened = mneme_app::notes::prefs::Store::open(settings.path(), temp.path())?;
+    let waiting = mneme_app::notes::workers::plugins::pending(&reopened);
     let edit = waiting
         .first()
         .ok_or("the edit did not wait in the vault's settings")?;
     let document = mneme_core::RecordId::from_hex(&edit.document).map_err(str::to_owned)?;
-    let committed = |vault: &mneme_desktop::notes::Vault| {
+    let committed = |vault: &mneme_app::notes::Vault| {
         vault
             .open_note(document)
             .map(|controller| controller.state().source.clone())
@@ -428,7 +423,7 @@ fn grant_case(case: &crate::cases::Case) -> Result<(), String> {
     standings.push(standing_name(&after));
     if !matches!(
         command(&changed, &after, None),
-        Err(mneme_desktop::notes::workers::plugins::Stop::NotGranted(_))
+        Err(mneme_app::notes::workers::plugins::Stop::NotGranted(_))
     ) {
         return Err("changed code ran on its old grant".to_owned());
     }
@@ -462,16 +457,16 @@ fn layout_case(case: &crate::cases::Case) -> Result<(), String> {
         &["view.layout"],
         &constant(&answer),
     )?;
-    let request = mneme_desktop::notes::workers::plugins::layout_input(&shown);
+    let request = mneme_app::notes::workers::plugins::layout_input(&shown);
     let lay = |standing: &mneme_notes::vault::plugins::Standing| {
-        mneme_desktop::notes::workers::plugins::run(
+        mneme_app::notes::workers::plugins::run(
             &installed,
             standing,
-            mneme_desktop::notes::workers::plugins::Request {
+            mneme_app::notes::workers::plugins::Request {
                 call: mneme_notes::vault::plugins::Call::Layout,
                 input: request.clone(),
                 index: Some(std::sync::Arc::clone(&index)),
-                lease: mneme_desktop::notes::workers::plugins::Lease::default(),
+                lease: mneme_app::notes::workers::plugins::Lease::default(),
                 limits: LIMITS,
             },
         )
@@ -479,7 +474,7 @@ fn layout_case(case: &crate::cases::Case) -> Result<(), String> {
     let ungranted = granted(&[]);
     if !matches!(
         lay(&ungranted),
-        Err(mneme_desktop::notes::workers::plugins::Stop::NotGranted(_))
+        Err(mneme_app::notes::workers::plugins::Stop::NotGranted(_))
     ) {
         return Err("a plugin without view.layout laid a view out".to_owned());
     }
@@ -487,12 +482,12 @@ fn layout_case(case: &crate::cases::Case) -> Result<(), String> {
         mneme_notes::vault::plugins::Capability::ViewLayout,
     ]))
     .map_err(|stop| stop.to_string())?;
-    let blocks: Vec<&'static str> = mneme_desktop::preview::parse_in(
+    let blocks: Vec<&'static str> = mneme_app::preview::parse_in(
         mneme_notes::Format::Markdown,
         answer.markdown.as_deref().unwrap_or_default(),
     )
     .iter()
-    .map(super::reading::kind)
+    .map(super::preview_block_kind)
     .collect();
     if blocks == expected.blocks {
         Ok(())
@@ -520,23 +515,23 @@ fn import_case(case: &crate::cases::Case) -> Result<(), String> {
         &["import.files"],
         &constant(&answer),
     )?;
-    let request = mneme_desktop::notes::workers::plugins::import_input(&[(
+    let request = mneme_app::notes::workers::plugins::import_input(&[(
         "beds.csv".to_owned(),
         "Beans,9".to_owned(),
     )]);
-    let converted = mneme_desktop::notes::workers::plugins::run(
+    let converted = mneme_app::notes::workers::plugins::run(
         &installed,
         &granted(&[mneme_notes::vault::plugins::Capability::ImportFiles]),
-        mneme_desktop::notes::workers::plugins::Request {
+        mneme_app::notes::workers::plugins::Request {
             call: mneme_notes::vault::plugins::Call::Import,
             input: request,
             index: None,
-            lease: mneme_desktop::notes::workers::plugins::Lease::default(),
+            lease: mneme_app::notes::workers::plugins::Lease::default(),
             limits: LIMITS,
         },
     )
     .map_err(|stop| stop.to_string())?;
-    let titles = |vault: &mneme_desktop::notes::Vault| -> Result<Vec<String>, String> {
+    let titles = |vault: &mneme_app::notes::Vault| -> Result<Vec<String>, String> {
         let index = vault.index().map_err(|error| error.to_string())?;
         Ok(index.notes().map(|note| note.title.clone()).collect())
     };

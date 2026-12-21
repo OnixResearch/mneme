@@ -66,7 +66,7 @@ pub fn execute(
 }
 
 fn seed(
-    vault: &mneme_desktop::notes::Vault,
+    vault: &mneme_app::notes::Vault,
     title: &str,
     sources: &[String],
 ) -> Result<mneme_core::RecordId, String> {
@@ -110,9 +110,9 @@ fn metadata_case(case: &crate::cases::Case) -> Result<(), String> {
 }
 
 fn verify_engine_metadata(
-    vault: &mneme_desktop::notes::Vault,
+    vault: &mneme_app::notes::Vault,
     document: mneme_core::RecordId,
-    entries: &[mneme_desktop::notes::revisions::NoteHistoryEntry],
+    entries: &[mneme_app::notes::revisions::NoteHistoryEntry],
     expected_actor: &str,
 ) -> Result<(), String> {
     let workspace = vault
@@ -141,9 +141,9 @@ fn verify_engine_metadata(
 }
 
 fn verify_size_changes(
-    vault: &mneme_desktop::notes::Vault,
+    vault: &mneme_app::notes::Vault,
     document: mneme_core::RecordId,
-    entries: &[mneme_desktop::notes::revisions::NoteHistoryEntry],
+    entries: &[mneme_app::notes::revisions::NoteHistoryEntry],
     current: Option<&String>,
 ) -> Result<(), String> {
     let current = current.ok_or_else(|| "fixture has no current source".to_owned())?;
@@ -230,7 +230,7 @@ fn restore_case(case: &crate::cases::Case) -> Result<(), String> {
 }
 
 fn verify_restored_versions(
-    vault: &mneme_desktop::notes::Vault,
+    vault: &mneme_app::notes::Vault,
     document: mneme_core::RecordId,
     expectation: &RestoreExpectation,
     later_sequence: u64,
@@ -271,7 +271,7 @@ fn paging_case(case: &crate::cases::Case) -> Result<(), String> {
 }
 
 fn verify_pages(
-    vault: &mneme_desktop::notes::Vault,
+    vault: &mneme_app::notes::Vault,
     document: mneme_core::RecordId,
     expectation: &PagingExpectation,
 ) -> Result<(), String> {
@@ -351,9 +351,9 @@ fn forgotten_case(case: &crate::cases::Case) -> Result<(), String> {
 }
 
 fn sequence_for_source(
-    vault: &mneme_desktop::notes::Vault,
+    vault: &mneme_app::notes::Vault,
     document: mneme_core::RecordId,
-    entries: &[mneme_desktop::notes::revisions::NoteHistoryEntry],
+    entries: &[mneme_app::notes::revisions::NoteHistoryEntry],
     expected_source: &str,
 ) -> Result<u64, String> {
     for entry in entries {

@@ -179,7 +179,7 @@ fn vault_with(
 ) -> Result<
     (
         tempfile::TempDir,
-        mneme_desktop::notes::Vault,
+        mneme_app::notes::Vault,
         std::collections::BTreeMap<String, mneme_core::RecordId>,
     ),
     String,
@@ -220,7 +220,7 @@ fn listing(case: &crate::cases::Case) -> Result<(), String> {
 }
 
 fn selected_task(
-    vault: &mneme_desktop::notes::Vault,
+    vault: &mneme_app::notes::Vault,
     view_text: &str,
     target: &str,
     text: &str,

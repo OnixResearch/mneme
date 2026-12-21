@@ -158,7 +158,10 @@ impl fmt::Display for EpistemicDiffError {
                 "Tile digest contract revision {actual:?} does not match pinned {expected:?}"
             ),
             Self::Dec2026FramingRequired => {
-                write!(f, "Tile workspace replay requires DEC 2026 synchronized framing")
+                write!(
+                    f,
+                    "Tile workspace replay requires DEC 2026 synchronized framing"
+                )
             }
             Self::TileDeterminismMismatch {
                 first_digest,
@@ -271,7 +274,9 @@ pub struct CounterfactualBlastRadius {
 }
 
 /// Classification of a read-only Vein Platonic spark exported for Kiln & Animus.
-#[derive(Clone, Copy, Debug, Eq, Hash, Ord, PartialEq, PartialOrd, serde::Serialize, serde::Deserialize)]
+#[derive(
+    Clone, Copy, Debug, Eq, Hash, Ord, PartialEq, PartialOrd, serde::Serialize, serde::Deserialize,
+)]
 #[serde(rename_all = "snake_case")]
 #[cfg_attr(dylint_lib = "octet", octet::sealed_enum)]
 pub enum PlatonicSparkKind {
@@ -935,10 +940,26 @@ fn compute_standing_projection_digest(receipt: &HeadRevStandingProjectionV1) -> 
         "previous_rev",
         receipt.previous_rev.as_deref().unwrap_or("").as_bytes(),
     );
-    push_field(&mut buf, "writer_version", &receipt.writer_version.to_be_bytes());
-    push_field(&mut buf, "reader_version", &receipt.reader_version.to_be_bytes());
-    push_field(&mut buf, "datalog_view_rev", receipt.datalog_view_rev.as_bytes());
-    push_field(&mut buf, "recall_index_rev", receipt.recall_index_rev.as_bytes());
+    push_field(
+        &mut buf,
+        "writer_version",
+        &receipt.writer_version.to_be_bytes(),
+    );
+    push_field(
+        &mut buf,
+        "reader_version",
+        &receipt.reader_version.to_be_bytes(),
+    );
+    push_field(
+        &mut buf,
+        "datalog_view_rev",
+        receipt.datalog_view_rev.as_bytes(),
+    );
+    push_field(
+        &mut buf,
+        "recall_index_rev",
+        receipt.recall_index_rev.as_bytes(),
+    );
     push_str_slice(
         &mut buf,
         "active_standing_view_ids",
@@ -1001,15 +1022,31 @@ fn compute_blast_radius_digest(radius: &CounterfactualBlastRadius) -> String {
     push_field(&mut buf, "timelapse", &tl_count.to_be_bytes());
     for point in &radius.timelapse {
         push_field(&mut buf, "sequence", &point.sequence.to_be_bytes());
-        push_field(&mut buf, "revision_blake3", point.revision_blake3.as_bytes());
-        push_field(&mut buf, "accepted_count", &point.accepted_count.to_be_bytes());
-        push_field(&mut buf, "disputed_count", &point.disputed_count.to_be_bytes());
+        push_field(
+            &mut buf,
+            "revision_blake3",
+            point.revision_blake3.as_bytes(),
+        );
+        push_field(
+            &mut buf,
+            "accepted_count",
+            &point.accepted_count.to_be_bytes(),
+        );
+        push_field(
+            &mut buf,
+            "disputed_count",
+            &point.disputed_count.to_be_bytes(),
+        );
         push_field(
             &mut buf,
             "retracted_count",
             &point.retracted_count.to_be_bytes(),
         );
-        push_field(&mut buf, "conflict_count", &point.conflict_count.to_be_bytes());
+        push_field(
+            &mut buf,
+            "conflict_count",
+            &point.conflict_count.to_be_bytes(),
+        );
     }
     blake3_hex(&buf)
 }
@@ -1082,7 +1119,11 @@ fn compute_epistemic_diff_digest(receipt: &EpistemicDiffReceiptV1) -> String {
         push_field(&mut buf, "shape_blake3", spark.shape_blake3.as_bytes());
         push_str_slice(&mut buf, "affected_repos", &spark.affected_repos);
         push_str_slice(&mut buf, "member_symbols", &spark.member_symbols);
-        push_field(&mut buf, "roi_score_bps", &spark.roi_score_bps.to_be_bytes());
+        push_field(
+            &mut buf,
+            "roi_score_bps",
+            &spark.roi_score_bps.to_be_bytes(),
+        );
         push_field(
             &mut buf,
             "read_only_proposed",
@@ -1109,7 +1150,10 @@ mod tests {
         ch.to_string().repeat(BLAKE3_HEX_LEN)
     }
 
-    fn sample_standing_input(head_rev: &str, prev_rev: Option<String>) -> HeadRevStandingProjectionInput {
+    fn sample_standing_input(
+        head_rev: &str,
+        prev_rev: Option<String>,
+    ) -> HeadRevStandingProjectionInput {
         HeadRevStandingProjectionInput {
             vault_scope: "workspace:onix".to_owned(),
             head_rev: head_rev.to_owned(),
@@ -1126,10 +1170,16 @@ mod tests {
         }
     }
 
-    fn sample_blast_radius(head_rev: &str, prev_rev: &str) -> Result<CounterfactualBlastRadius, EpistemicDiffError> {
+    fn sample_blast_radius(
+        head_rev: &str,
+        prev_rev: &str,
+    ) -> Result<CounterfactualBlastRadius, EpistemicDiffError> {
         build_counterfactual_blast_radius(&CounterfactualBlastRadiusInput {
             target_assertion_id: "assert-kernel-1".to_owned(),
-            contracted_assertion_ids: vec!["assert-derived-2".to_owned(), "assert-derived-1".to_owned()],
+            contracted_assertion_ids: vec![
+                "assert-derived-2".to_owned(),
+                "assert-derived-1".to_owned(),
+            ],
             impacted_decision_ids: vec!["dec-gate-1".to_owned()],
             why_not_witnesses: vec![WhyNotAbsenceWitness {
                 predicate: "admissible_turn".to_owned(),
@@ -1185,11 +1235,15 @@ mod tests {
     }
 
     #[test]
-    fn standing_projection_epistemic_diff_and_tile_replay_roundtrip() -> Result<(), EpistemicDiffError> {
+    fn standing_projection_epistemic_diff_and_tile_replay_roundtrip()
+    -> Result<(), EpistemicDiffError> {
         let rev_r1 = hex('1');
         let rev_r2 = hex('2');
 
-        let standing = build_head_rev_standing_projection(&sample_standing_input(&rev_r2, Some(rev_r1.clone())))?;
+        let standing = build_head_rev_standing_projection(&sample_standing_input(
+            &rev_r2,
+            Some(rev_r1.clone()),
+        ))?;
         assert_eq!(standing.active_standing_view_ids, vec!["rec-a", "rec-b"]);
         assert_eq!(standing.active_recall_index_ids, vec!["rec-a", "rec-c"]);
         assert!(is_canonical_blake3_hex(&standing.projection_digest));
@@ -1214,10 +1268,11 @@ mod tests {
         assert!(is_canonical_blake3_hex(&receipt.receipt_digest));
         verify_epistemic_diff_receipt(&receipt)?;
 
-        let json = serde_json::to_string(&receipt).map_err(|_| EpistemicDiffError::InvalidField {
-            field: "json",
-            reason: "serialize failed",
-        })?;
+        let json =
+            serde_json::to_string(&receipt).map_err(|_| EpistemicDiffError::InvalidField {
+                field: "json",
+                reason: "serialize failed",
+            })?;
         let decoded: EpistemicDiffReceiptV1 =
             serde_json::from_str(&json).map_err(|_| EpistemicDiffError::InvalidField {
                 field: "json",
@@ -1232,7 +1287,9 @@ mod tests {
     fn purged_tombstone_leak_fails_closed_in_standing_view_and_recall_index() {
         let rev = hex('a');
         let mut leak_standing = sample_standing_input(&rev, None);
-        leak_standing.active_standing_view_ids.push("tomb-old-1".to_owned());
+        leak_standing
+            .active_standing_view_ids
+            .push("tomb-old-1".to_owned());
         assert_eq!(
             build_head_rev_standing_projection(&leak_standing),
             Err(EpistemicDiffError::PurgedTombstoneLeak {
@@ -1242,7 +1299,9 @@ mod tests {
         );
 
         let mut leak_recall = sample_standing_input(&rev, None);
-        leak_recall.active_recall_index_ids.push("tomb-old-2".to_owned());
+        leak_recall
+            .active_recall_index_ids
+            .push("tomb-old-2".to_owned());
         assert_eq!(
             build_head_rev_standing_projection(&leak_recall),
             Err(EpistemicDiffError::PurgedTombstoneLeak {
@@ -1348,10 +1407,14 @@ mod tests {
     }
 
     #[test]
-    fn tampered_receipt_digest_and_non_read_only_spark_fail_closed() -> Result<(), EpistemicDiffError> {
+    fn tampered_receipt_digest_and_non_read_only_spark_fail_closed()
+    -> Result<(), EpistemicDiffError> {
         let rev_r1 = hex('1');
         let rev_r2 = hex('2');
-        let standing = build_head_rev_standing_projection(&sample_standing_input(&rev_r2, Some(rev_r1.clone())))?;
+        let standing = build_head_rev_standing_projection(&sample_standing_input(
+            &rev_r2,
+            Some(rev_r1.clone()),
+        ))?;
         let radius = sample_blast_radius(&rev_r2, &rev_r1)?;
 
         let mut promoted_spark = vec![PlatonicSparkExport {
@@ -1364,7 +1427,12 @@ mod tests {
             read_only_proposed: false,
         }];
         assert!(matches!(
-            export_epistemic_diff_receipt(standing.clone(), radius.clone(), promoted_spark.clone(), None),
+            export_epistemic_diff_receipt(
+                standing.clone(),
+                radius.clone(),
+                promoted_spark.clone(),
+                None
+            ),
             Err(EpistemicDiffError::InvalidField {
                 field: "platonic_spark.read_only_proposed",
                 ..

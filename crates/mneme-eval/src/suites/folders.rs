@@ -86,14 +86,14 @@ pub(super) fn opened(
     (
         tempfile::TempDir,
         std::path::PathBuf,
-        mneme_desktop::notes::Vault,
+        mneme_app::notes::Vault,
     ),
     String,
 > {
     let temp = tempfile::tempdir().map_err(|error| error.to_string())?;
     let root = temp.path().join("vault");
     write_files(&root, files)?;
-    let vault = mneme_desktop::notes::Vault::ensure_folder(&root, "ui-eval", super::ui::scope()?)
+    let vault = mneme_app::notes::Vault::ensure_folder(&root, "ui-eval", super::ui::scope()?)
         .map_err(|error| error.to_string())?;
     Ok((temp, root, vault))
 }
@@ -112,9 +112,9 @@ pub(super) fn write_files(root: &std::path::Path, files: &[File]) -> Result<(), 
 
 /// One sync from `scan`, failing on any refused file.
 pub(super) fn synced(
-    vault: &mneme_desktop::notes::Vault,
-    scan: &mneme_desktop::notes::folder::Scan,
-) -> Result<mneme_desktop::notes::folder::Report, String> {
+    vault: &mneme_app::notes::Vault,
+    scan: &mneme_app::notes::folder::Scan,
+) -> Result<mneme_app::notes::folder::Report, String> {
     vault.sync_folder(scan).map_err(|error| error.to_string())
 }
 
@@ -125,7 +125,7 @@ fn open_case(case: &crate::cases::Case) -> Result<(), String> {
     if !root.join(mneme_store::FOLDER_WORKSPACE_DIRECTORY).is_dir() {
         return Err("the workspace is not in the folder's .mneme directory".to_owned());
     }
-    let report = synced(&vault, &mneme_desktop::notes::folder::Scan::empty())?;
+    let report = synced(&vault, &mneme_app::notes::folder::Scan::empty())?;
     if report.added != expectation.files.len() || !report.failed.is_empty() {
         return Err(format!("the first sync gave {report:?}"));
     }
@@ -152,7 +152,7 @@ fn open_case(case: &crate::cases::Case) -> Result<(), String> {
 fn edit_case(case: &crate::cases::Case) -> Result<(), String> {
     let expectation: EditExpectation = super::ui::decode(case)?;
     let (_temp, root, vault) = opened(&expectation.initial)?;
-    let first = synced(&vault, &mneme_desktop::notes::folder::Scan::empty())?;
+    let first = synced(&vault, &mneme_app::notes::folder::Scan::empty())?;
     write_files(&root, &expectation.edits)?;
     for path in &expectation.removed {
         std::fs::remove_file(root.join(path)).map_err(|error| error.to_string())?;
@@ -190,7 +190,7 @@ fn edit_case(case: &crate::cases::Case) -> Result<(), String> {
 fn save_case(case: &crate::cases::Case) -> Result<(), String> {
     let expectation: SaveExpectation = super::ui::decode(case)?;
     let (_temp, root, vault) = opened(std::slice::from_ref(&expectation.file))?;
-    let first = synced(&vault, &mneme_desktop::notes::folder::Scan::empty())?;
+    let first = synced(&vault, &mneme_app::notes::folder::Scan::empty())?;
     let note = vault
         .notes()
         .map_err(|error| error.to_string())?
@@ -214,7 +214,7 @@ fn save_case(case: &crate::cases::Case) -> Result<(), String> {
 fn link_case(case: &crate::cases::Case) -> Result<(), String> {
     let expectation: LinkExpectation = super::ui::decode(case)?;
     let (_temp, _root, vault) = opened(&expectation.files)?;
-    synced(&vault, &mneme_desktop::notes::folder::Scan::empty())?;
+    synced(&vault, &mneme_app::notes::folder::Scan::empty())?;
     let index = vault.index().map_err(|error| error.to_string())?;
     let path_of = |document: mneme_core::RecordId| {
         index
@@ -247,7 +247,7 @@ fn refusal_case(case: &crate::cases::Case) -> Result<(), String> {
         source: expectation.refused.clone(),
     };
     let (_temp, root, vault) = opened(std::slice::from_ref(&refused))?;
-    let first = synced(&vault, &mneme_desktop::notes::folder::Scan::empty())?;
+    let first = synced(&vault, &mneme_app::notes::folder::Scan::empty())?;
     if first.added != 0 || first.failed.len() != 1 || first.failed[0].0 != expectation.path {
         return Err(format!("the refused file gave {first:?}"));
     }

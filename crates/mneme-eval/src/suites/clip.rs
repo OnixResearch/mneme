@@ -38,9 +38,7 @@ pub fn pages(
     super::ui::load_and_run(fixtures, "ui/clip", "web-clipper", run_case)
 }
 
-fn fetch_case(
-    expectation: &Expectation,
-) -> Result<mneme_desktop::notes::workers::clip::Page, String> {
+fn fetch_case(expectation: &Expectation) -> Result<mneme_app::notes::workers::clip::Page, String> {
     let directory = tempfile::tempdir().map_err(|error| error.to_string())?;
     let response = response_json(expectation)?;
     let settings = fake_settings(directory.path(), &response)?;
@@ -48,7 +46,7 @@ fn fetch_case(
         .url
         .as_deref()
         .ok_or_else(|| "fixture has no request URL".to_owned())?;
-    let page = mneme_desktop::notes::workers::clip::fetch(&settings, url)?;
+    let page = mneme_app::notes::workers::clip::fetch(&settings, url)?;
     let request_path = directory.path().join("request.json");
     let request: serde_json::Value =
         serde_json::from_slice(&std::fs::read(&request_path).map_err(|error| error.to_string())?)
@@ -87,7 +85,7 @@ fn response_json(expectation: &Expectation) -> Result<Vec<u8>, String> {
 fn fake_settings(
     directory: &std::path::Path,
     response: &[u8],
-) -> Result<mneme_desktop::notes::workers::clip::Settings, String> {
+) -> Result<mneme_app::notes::workers::clip::Settings, String> {
     let script = directory.join("fetcher.sh");
     let request = directory.join("request.json");
     let response = std::str::from_utf8(response)
@@ -111,7 +109,7 @@ fn fake_settings(
         serde_json::to_vec(&configuration).map_err(|error| error.to_string())?,
     )
     .map_err(|error| error.to_string())?;
-    mneme_desktop::notes::workers::clip::Settings::read(directory)?
+    mneme_app::notes::workers::clip::Settings::read(directory)?
         .ok_or_else(|| "fake fetcher configuration was not loaded".to_owned())
 }
 
@@ -122,7 +120,7 @@ fn article_case(expectation: &Expectation) -> Result<(), String> {
         .as_deref()
         .ok_or_else(|| "fixture has no capture time".to_owned())?;
     let imported =
-        mneme_desktop::notes::workers::clip::import_html(&page.html, &page.final_url, captured)?;
+        mneme_app::notes::workers::clip::import_html(&page.html, &page.final_url, captured)?;
     if imported.title != expectation.title.as_deref().unwrap_or_default() {
         return Err(format!("page title was {:?}", imported.title));
     }
@@ -146,7 +144,7 @@ fn source_case(expectation: &Expectation) -> Result<(), String> {
         .as_deref()
         .ok_or_else(|| "fixture has no capture time".to_owned())?;
     let imported =
-        mneme_desktop::notes::workers::clip::import_html(&page.html, &page.final_url, captured)?;
+        mneme_app::notes::workers::clip::import_html(&page.html, &page.final_url, captured)?;
     let (_temporary, _root, vault) = super::ui::fresh_vault()?;
     let document = commit_import(&vault, &imported)?;
     let notes = vault.notes().map_err(|error| error.to_string())?;
@@ -158,11 +156,11 @@ fn source_case(expectation: &Expectation) -> Result<(), String> {
 
 /// Commit one clipped page as the note its metadata describes.
 fn commit_import(
-    vault: &mneme_desktop::notes::Vault,
-    imported: &mneme_desktop::notes::workers::clip::ImportedSource,
+    vault: &mneme_app::notes::Vault,
+    imported: &mneme_app::notes::workers::clip::ImportedSource,
 ) -> Result<mneme_core::RecordId, String> {
     vault
-        .create_note_from_source(mneme_desktop::notes::creation::AuthoredNote {
+        .create_note_from_source(mneme_app::notes::creation::AuthoredNote {
             title: &imported.title,
             format: mneme_notes::Format::Markdown,
             source: &imported.source,
@@ -172,8 +170,8 @@ fn commit_import(
 
 fn require_imported_note(
     total: usize,
-    controller: &mneme_desktop::model::WorkspaceController,
-    imported: &mneme_desktop::notes::workers::clip::ImportedSource,
+    controller: &mneme_app::model::WorkspaceController,
+    imported: &mneme_app::notes::workers::clip::ImportedSource,
 ) -> Result<(), String> {
     if total != 1
         || controller.state().title != imported.title
@@ -185,8 +183,8 @@ fn require_imported_note(
 }
 
 fn require_source_properties(
-    controller: &mneme_desktop::model::WorkspaceController,
-    page: &mneme_desktop::notes::workers::clip::Page,
+    controller: &mneme_app::model::WorkspaceController,
+    page: &mneme_app::notes::workers::clip::Page,
     expected_captured: &str,
 ) -> Result<(), String> {
     let properties = mneme_notes::vault::properties::of_source(
@@ -206,9 +204,9 @@ fn require_source_properties(
 }
 
 fn opened_controller(
-    vault: &mneme_desktop::notes::Vault,
+    vault: &mneme_app::notes::Vault,
     document: mneme_core::RecordId,
-) -> Result<mneme_desktop::model::WorkspaceController, String> {
+) -> Result<mneme_app::model::WorkspaceController, String> {
     vault.open_note(document).map_err(|error| error.to_string())
 }
 
@@ -248,7 +246,7 @@ fn refusal_case(expectation: &Expectation) -> Result<(), String> {
 
 fn absent_case() -> Result<(), String> {
     let directory = tempfile::tempdir().map_err(|error| error.to_string())?;
-    let settings = mneme_desktop::notes::workers::clip::Settings::read(directory.path())?;
+    let settings = mneme_app::notes::workers::clip::Settings::read(directory.path())?;
     if settings.is_some() || directory.path().join("web-clipper.json").exists() {
         return Err("an absent fetcher was created or treated as configured".to_owned());
     }

@@ -121,7 +121,7 @@ fn vault_with(
 ) -> Result<
     (
         tempfile::TempDir,
-        mneme_desktop::notes::Vault,
+        mneme_app::notes::Vault,
         std::collections::BTreeMap<String, mneme_core::RecordId>,
     ),
     String,
@@ -313,31 +313,31 @@ fn fence_case(case: &crate::cases::Case) -> Result<(), String> {
 
 /// The block kinds a fence example produces, in source order.
 fn fence_blocks(preview: &str) -> Vec<String> {
-    mneme_desktop::preview::parse_in(mneme_notes::Format::Markdown, preview)
+    mneme_app::preview::parse_in(mneme_notes::Format::Markdown, preview)
         .iter()
         .map(describe_block)
         .collect()
 }
 
-fn describe_block(block: &mneme_desktop::preview::Block) -> String {
+fn describe_block(block: &mneme_app::preview::Block) -> String {
     match block {
-        mneme_desktop::preview::Block::View { definition } => format!("view:{definition}"),
-        mneme_desktop::preview::Block::Code { language, .. } => {
+        mneme_app::preview::Block::View { definition } => format!("view:{definition}"),
+        mneme_app::preview::Block::Code { language, .. } => {
             format!("code:{}", language.as_deref().unwrap_or_default())
         }
-        mneme_desktop::preview::Block::Heading { .. }
-        | mneme_desktop::preview::Block::Paragraph(_)
-        | mneme_desktop::preview::Block::List { .. }
-        | mneme_desktop::preview::Block::Math { .. }
-        | mneme_desktop::preview::Block::Diagram { .. }
-        | mneme_desktop::preview::Block::Footnotes { .. }
-        | mneme_desktop::preview::Block::Fallback { .. }
-        | mneme_desktop::preview::Block::Quote(_)
-        | mneme_desktop::preview::Block::Admonition { .. }
-        | mneme_desktop::preview::Block::Image { .. }
-        | mneme_desktop::preview::Block::Rule
-        | mneme_desktop::preview::Block::Embed { .. }
-        | mneme_desktop::preview::Block::Query { .. }
-        | mneme_desktop::preview::Block::Table { .. } => "other".to_owned(),
+        mneme_app::preview::Block::Heading { .. }
+        | mneme_app::preview::Block::Paragraph(_)
+        | mneme_app::preview::Block::List { .. }
+        | mneme_app::preview::Block::Math { .. }
+        | mneme_app::preview::Block::Diagram { .. }
+        | mneme_app::preview::Block::Footnotes { .. }
+        | mneme_app::preview::Block::Fallback { .. }
+        | mneme_app::preview::Block::Quote(_)
+        | mneme_app::preview::Block::Admonition { .. }
+        | mneme_app::preview::Block::Image { .. }
+        | mneme_app::preview::Block::Rule
+        | mneme_app::preview::Block::Embed { .. }
+        | mneme_app::preview::Block::Query { .. }
+        | mneme_app::preview::Block::Table { .. } => "other".to_owned(),
     }
 }

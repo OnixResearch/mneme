@@ -74,8 +74,8 @@ fn whole_case(case: &crate::cases::Case) -> Result<(), String> {
     let expectation: WholeExpectation = super::ui::decode(case)?;
     for (index, note) in expectation.notes.iter().enumerate() {
         let format = super::format_named(&note.format)?;
-        let whole = mneme_desktop::preview::parse_in(format, &note.source);
-        let rendered = mneme_desktop::preview::parse_parts(format, &note.source);
+        let whole = mneme_app::preview::parse_in(format, &note.source);
+        let rendered = mneme_app::preview::parse_parts(format, &note.source);
         if rendered.blocks != whole {
             return Err(format!(
                 "note {index} renders {} blocks part by part and {} whole, or different ones",
@@ -119,7 +119,7 @@ fn task_case(case: &crate::cases::Case) -> Result<(), String> {
 
 /// The source line of every checklist box in the rendered note.
 fn task_lines(format: mneme_notes::Format, source: &str) -> Vec<usize> {
-    mneme_desktop::preview::parse_parts(format, source)
+    mneme_app::preview::parse_parts(format, source)
         .blocks
         .iter()
         .filter_map(list_items)
@@ -128,25 +128,23 @@ fn task_lines(format: mneme_notes::Format, source: &str) -> Vec<usize> {
         .collect()
 }
 
-fn list_items(
-    block: &mneme_desktop::preview::Block,
-) -> Option<&[mneme_desktop::preview::ListItem]> {
+fn list_items(block: &mneme_app::preview::Block) -> Option<&[mneme_app::preview::ListItem]> {
     match block {
-        mneme_desktop::preview::Block::List { items, .. } => Some(items.as_slice()),
-        mneme_desktop::preview::Block::Heading { .. }
-        | mneme_desktop::preview::Block::Paragraph(_)
-        | mneme_desktop::preview::Block::Code { .. }
-        | mneme_desktop::preview::Block::Math { .. }
-        | mneme_desktop::preview::Block::Diagram { .. }
-        | mneme_desktop::preview::Block::Footnotes { .. }
-        | mneme_desktop::preview::Block::Fallback { .. }
-        | mneme_desktop::preview::Block::Quote(_)
-        | mneme_desktop::preview::Block::Admonition { .. }
-        | mneme_desktop::preview::Block::Image { .. }
-        | mneme_desktop::preview::Block::Rule
-        | mneme_desktop::preview::Block::Embed { .. }
-        | mneme_desktop::preview::Block::View { .. }
-        | mneme_desktop::preview::Block::Query { .. }
-        | mneme_desktop::preview::Block::Table { .. } => None,
+        mneme_app::preview::Block::List { items, .. } => Some(items.as_slice()),
+        mneme_app::preview::Block::Heading { .. }
+        | mneme_app::preview::Block::Paragraph(_)
+        | mneme_app::preview::Block::Code { .. }
+        | mneme_app::preview::Block::Math { .. }
+        | mneme_app::preview::Block::Diagram { .. }
+        | mneme_app::preview::Block::Footnotes { .. }
+        | mneme_app::preview::Block::Fallback { .. }
+        | mneme_app::preview::Block::Quote(_)
+        | mneme_app::preview::Block::Admonition { .. }
+        | mneme_app::preview::Block::Image { .. }
+        | mneme_app::preview::Block::Rule
+        | mneme_app::preview::Block::Embed { .. }
+        | mneme_app::preview::Block::View { .. }
+        | mneme_app::preview::Block::Query { .. }
+        | mneme_app::preview::Block::Table { .. } => None,
     }
 }

@@ -52,9 +52,8 @@ pub(crate) fn run(command: Command) -> Result<std::process::ExitCode, crate::Cli
             scope,
         } => {
             let vault = vault(&root, &scope)?;
-            let found =
-                mneme_desktop::model::dictation::files::discover(&vault, record(&document)?)
-                    .map_err(cli)?;
+            let found = mneme_app::model::dictation::files::discover(&vault, record(&document)?)
+                .map_err(cli)?;
             crate::print_json(
                 &serde_json::json!({"sessions":found.into_iter().map(|s| s.journal).collect::<Vec<_>>() }),
             )?;
@@ -75,11 +74,8 @@ fn record(id: &str) -> Result<mneme_core::RecordId, crate::CliError> {
     mneme_core::RecordId::from_hex(id).map_err(cli)
 }
 
-fn vault(
-    root: &std::path::Path,
-    scope: &str,
-) -> Result<mneme_desktop::notes::Vault, crate::CliError> {
-    Ok(mneme_desktop::notes::Vault::open(
+fn vault(root: &std::path::Path, scope: &str) -> Result<mneme_app::notes::Vault, crate::CliError> {
+    Ok(mneme_app::notes::Vault::open(
         root,
         "mneme-live-dictation",
         crate::parse_scope_id(scope)?,
@@ -88,9 +84,9 @@ fn vault(
 
 fn settings(
     path: &std::path::Path,
-) -> Result<mneme_desktop::model::dictation::streaming::Settings, String> {
-    let bytes = mneme_desktop::model::dictation::files::bounded_file(path, 64 * 1024)?;
-    mneme_desktop::model::dictation::streaming::Settings::from_json(
+) -> Result<mneme_app::model::dictation::streaming::Settings, String> {
+    let bytes = mneme_app::model::dictation::files::bounded_file(path, 64 * 1024)?;
+    mneme_app::model::dictation::streaming::Settings::from_json(
         std::str::from_utf8(&bytes).map_err(|e| e.to_string())?,
     )
 }
@@ -115,9 +111,9 @@ pub(crate) struct ListenArgs {
 /// Journal, audio store and target draft of one live dictation session.
 #[cfg(not(target_os = "android"))]
 struct Live {
-    store: mneme_desktop::model::dictation::files::Store,
-    journal: mneme_desktop::model::dictation::Journal,
-    controller: mneme_desktop::model::WorkspaceController,
+    store: mneme_app::model::dictation::files::Store,
+    journal: mneme_app::model::dictation::Journal,
+    controller: mneme_app::model::WorkspaceController,
     is_non_retained: bool,
 }
 
@@ -127,9 +123,9 @@ impl Live {
     fn fence(&mut self, is_complete: bool, result: &Result<(), String>) {
         self.journal.fence(
             if is_complete {
-                mneme_desktop::model::dictation::Lifecycle::Complete
+                mneme_app::model::dictation::Lifecycle::Complete
             } else {
-                mneme_desktop::model::dictation::Lifecycle::Interrupted
+                mneme_app::model::dictation::Lifecycle::Interrupted
             },
             result
                 .as_ref()
@@ -144,8 +140,8 @@ impl Live {
 #[cfg(not(target_os = "android"))]
 struct Session {
     live: Live,
-    runner: mneme_desktop::model::dictation::streaming::Runner,
-    recording: mneme_desktop::model::audio::Recording,
+    runner: mneme_app::model::dictation::streaming::Runner,
+    recording: mneme_app::model::audio::Recording,
     control: mneme_recall::inference::InvocationControl,
     source: String,
     offset: usize,
@@ -153,23 +149,23 @@ struct Session {
 
 #[cfg(not(target_os = "android"))]
 fn begin(
-    vault: &mneme_desktop::notes::Vault,
-    controller: mneme_desktop::model::WorkspaceController,
+    vault: &mneme_app::notes::Vault,
+    controller: mneme_app::model::WorkspaceController,
     args: &ListenArgs,
-    settings: &mneme_desktop::model::dictation::streaming::Settings,
+    settings: &mneme_app::model::dictation::streaming::Settings,
     source: String,
 ) -> Result<Session, crate::CliError> {
     let (connection, identity) =
-        mneme_desktop::model::dictation::streaming::Connection::connect(settings).map_err(cli)?;
+        mneme_app::model::dictation::streaming::Connection::connect(settings).map_err(cli)?;
     let control = crate::modelconfig::interruptible_control()?;
     let is_non_retained = args.non_retained;
-    let (mut store, mut journal) = mneme_desktop::model::dictation::files::Store::create(
+    let (mut store, mut journal) = mneme_app::model::dictation::files::Store::create(
         vault,
         &controller,
         if is_non_retained {
-            mneme_desktop::model::dictation::Retention::NonRetained
+            mneme_app::model::dictation::Retention::NonRetained
         } else {
-            mneme_desktop::model::dictation::Retention::Retained
+            mneme_app::model::dictation::Retention::Retained
         },
         String::new(),
     )
@@ -179,14 +175,14 @@ fn begin(
     let (channels, rate) = recording.format();
     journal.channels = channels;
     journal.sample_rate = rate;
-    let runner = match mneme_desktop::model::dictation::streaming::Runner::start(
+    let runner = match mneme_app::model::dictation::streaming::Runner::start(
         connection, audio, channels, rate,
     ) {
         Ok(runner) => runner,
         Err(error) => {
             let _stopped = recording.stop();
             journal.fence(
-                mneme_desktop::model::dictation::Lifecycle::Failed,
+                mneme_app::model::dictation::Lifecycle::Failed,
                 error.clone(),
             );
             journal.original_unavailable_reason = Some("dictation stream did not start".to_owned());
@@ -215,7 +211,7 @@ fn begin(
 fn capture(session: &mut Session, seconds: u32, started: std::time::Instant) -> Result<(), String> {
     let mut anchored = std::mem::take(&mut session.source);
     let prefix = session.live.journal.source_prefix()?;
-    let marker = mneme_desktop::model::dictation::place_anchor(
+    let marker = mneme_app::model::dictation::place_anchor(
         &anchored,
         session.offset,
         &session.live.journal.session_id,
@@ -225,8 +221,8 @@ fn capture(session: &mut Session, seconds: u32, started: std::time::Instant) -> 
         &format!("{prefix}{}", session.live.journal.anchor_line()),
     );
     session.live.journal.expected_source_digest =
-        mneme_desktop::model::dictation::source_digest(&anchored);
-    session.live.journal.lifecycle = mneme_desktop::model::dictation::Lifecycle::Listening;
+        mneme_app::model::dictation::source_digest(&anchored);
+    session.live.journal.lifecycle = mneme_app::model::dictation::Lifecycle::Listening;
     let cancelled = session.control.shared_flag();
     let Session { live, runner, .. } = session;
     let Live {
@@ -274,10 +270,10 @@ fn finish(
     result: Result<(), String>,
 ) -> Result<std::process::ExitCode, crate::CliError> {
     stop_capture(session.recording, &mut session.live, started)?;
-    let published = mneme_desktop::model::dictation::publication::finish(
+    let published = mneme_app::model::dictation::publication::finish(
         &mut session.live.store,
         &mut session.live.journal,
-        mneme_desktop::model::dictation::publication::Ending::Stopped,
+        mneme_app::model::dictation::publication::Ending::Stopped,
         current_worker,
     );
     crate::print_json(&serde_json::json!({"event":"stopped", "draft-only":true,
@@ -289,14 +285,14 @@ fn finish(
 
 #[cfg(not(target_os = "android"))]
 fn stop_capture(
-    recording: mneme_desktop::model::audio::Recording,
+    recording: mneme_app::model::audio::Recording,
     live: &mut Live,
     started: std::time::Instant,
 ) -> Result<(), crate::CliError> {
     // Always close capture and clean non-retained bytes, even if a barrier or
     // journal write failed. A lost response leaves a discoverable journal.
     let capture = live.journal.finish_capture(recording.stop());
-    live.journal.elapsed_ms = mneme_desktop::model::views::runtime::elapsed_ms(started);
+    live.journal.elapsed_ms = mneme_app::model::views::runtime::elapsed_ms(started);
     let saved = live.store.save(&live.journal);
     if live.is_non_retained {
         live.store.discard_audio().map_err(cli)?;
@@ -328,10 +324,10 @@ fn listen(args: &ListenArgs) -> Result<std::process::ExitCode, crate::CliError> 
 
 #[cfg(not(target_os = "android"))]
 fn listen_ok(
-    controller: &mut mneme_desktop::model::WorkspaceController,
-    store: &mut mneme_desktop::model::dictation::files::Store,
-    journal: &mut mneme_desktop::model::dictation::Journal,
-    hypothesis: mneme_desktop::model::dictation::streaming::Hypothesis,
+    controller: &mut mneme_app::model::WorkspaceController,
+    store: &mut mneme_app::model::dictation::files::Store,
+    journal: &mut mneme_app::model::dictation::Journal,
+    hypothesis: mneme_app::model::dictation::streaming::Hypothesis,
 ) -> Result<(), String> {
     crate::print_json(
         &serde_json::json!({"event":"hypothesis", "session":journal.session_id,
@@ -350,10 +346,10 @@ fn listen(_args: &ListenArgs) -> Result<std::process::ExitCode, crate::CliError>
 }
 
 fn apply(
-    store: &mut mneme_desktop::model::dictation::files::Store,
-    journal: &mut mneme_desktop::model::dictation::Journal,
-    controller: &mut mneme_desktop::model::WorkspaceController,
-    hypothesis: mneme_desktop::model::dictation::streaming::Hypothesis,
+    store: &mut mneme_app::model::dictation::files::Store,
+    journal: &mut mneme_app::model::dictation::Journal,
+    controller: &mut mneme_app::model::WorkspaceController,
+    hypothesis: mneme_app::model::dictation::streaming::Hypothesis,
 ) -> Result<(), String> {
     journal.captured_frames = journal.captured_frames.max(hypothesis.end_frame);
     journal.elapsed_ms = hypothesis.elapsed_ms;
@@ -369,7 +365,7 @@ fn apply(
     }
     let latency = hypothesis
         .elapsed_ms
-        .saturating_sub(mneme_desktop::model::dictation::frame_ms(
+        .saturating_sub(mneme_app::model::dictation::frame_ms(
             hypothesis.start_frame,
             journal.sample_rate,
         )?);
@@ -387,9 +383,9 @@ fn apply(
 }
 
 fn deliver(
-    store: &mut mneme_desktop::model::dictation::files::Store,
-    journal: &mut mneme_desktop::model::dictation::Journal,
-    controller: &mut mneme_desktop::model::WorkspaceController,
+    store: &mut mneme_app::model::dictation::files::Store,
+    journal: &mut mneme_app::model::dictation::Journal,
+    controller: &mut mneme_app::model::WorkspaceController,
     sequence: u64,
 ) -> Result<(), String> {
     store.check()?;
@@ -398,14 +394,14 @@ fn deliver(
     }
     let mut source = controller.draft_source().to_owned();
     let edit = if journal.accepts_output() {
-        mneme_desktop::model::dictation::delivery(
+        mneme_app::model::dictation::delivery(
             journal,
             &source,
             sequence,
             controller.state().generation,
         )?
     } else {
-        mneme_desktop::model::dictation::recovery_delivery(
+        mneme_app::model::dictation::recovery_delivery(
             journal,
             &source,
             sequence,
@@ -418,7 +414,7 @@ fn deliver(
             .set_draft(source.as_str())
             .map_err(|e| e.to_string())?;
     }
-    journal.expected_source_digest = mneme_desktop::model::dictation::source_digest(&source);
+    journal.expected_source_digest = mneme_app::model::dictation::source_digest(&source);
     journal.delivered.insert(sequence);
     store.save(journal)
 }
@@ -433,7 +429,7 @@ fn recover(
     let document = record(document)?;
     let mut controller = vault.open_note(document).map_err(cli)?;
     let (mut store, mut journal) =
-        mneme_desktop::model::dictation::files::Store::reopen(&vault, document, session)
+        mneme_app::model::dictation::files::Store::reopen(&vault, document, session)
             .map_err(cli)?;
     if journal.may_recover_finals() {
         let pending: Vec<_> = journal
@@ -446,15 +442,15 @@ fn recover(
             deliver(&mut store, &mut journal, &mut controller, sequence).map_err(cli)?;
         }
         journal.fence(
-            mneme_desktop::model::dictation::Lifecycle::Interrupted,
+            mneme_app::model::dictation::Lifecycle::Interrupted,
             "durable finals recovered; start a new streaming session explicitly",
         );
     }
     store.save(&journal).map_err(cli)?;
-    mneme_desktop::model::dictation::publication::finish(
+    mneme_app::model::dictation::publication::finish(
         &mut store,
         &mut journal,
-        mneme_desktop::model::dictation::publication::Ending::Stopped,
+        mneme_app::model::dictation::publication::Ending::Stopped,
         current_worker,
     )
     .map_err(cli)?;
@@ -470,22 +466,22 @@ fn publish_worker(
     path: &std::path::Path,
     expected: &str,
 ) -> Result<std::process::ExitCode, crate::CliError> {
-    let bytes = mneme_desktop::model::dictation::files::bounded_file(
+    let bytes = mneme_app::model::dictation::files::bounded_file(
         path,
-        mneme_desktop::model::dictation::MAX_JOURNAL_BYTES as u64,
+        mneme_app::model::dictation::MAX_JOURNAL_BYTES as u64,
     )
     .map_err(cli)?;
-    if mneme_desktop::model::dictation::streaming::sha256_bytes(&bytes) != expected {
+    if mneme_app::model::dictation::streaming::sha256_bytes(&bytes) != expected {
         return Err(cli("frozen dictation journal digest differs"));
     }
-    let journal: mneme_desktop::model::dictation::Journal =
+    let journal: mneme_app::model::dictation::Journal =
         serde_json::from_slice(&bytes).map_err(cli)?;
     journal.validate().map_err(cli)?;
     let stdin = std::io::stdin();
     let mut input = Vec::new();
     stdin
         .lock()
-        .take(mneme_desktop::model::audio::MAX_AUDIO_BYTES as u64 + 65_537)
+        .take(mneme_app::model::audio::MAX_AUDIO_BYTES as u64 + 65_537)
         .read_to_end(&mut input)
         .map_err(cli)?;
     let line = input
@@ -515,8 +511,6 @@ fn publish_worker(
     {
         return Err(cli("recognition input is not the retained dictation audio"));
     }
-    crate::print_json(
-        &mneme_desktop::model::dictation::publication::answer(&journal).map_err(cli)?,
-    )?;
+    crate::print_json(&mneme_app::model::dictation::publication::answer(&journal).map_err(cli)?)?;
     Ok(std::process::ExitCode::SUCCESS)
 }

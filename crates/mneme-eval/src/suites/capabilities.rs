@@ -211,19 +211,19 @@ fn run_git(repo: &std::path::Path, args: &[&str]) -> Result<String, String> {
     Ok(String::from_utf8_lossy(&output.stdout).trim().to_owned())
 }
 
-fn cluster_query_default() -> mneme_desktop::model::cluster::surface::ExplorerQuery {
-    mneme_desktop::model::cluster::surface::ExplorerQuery {
-        mode: mneme_desktop::model::cluster::surface::ExplorerMode::Clusters,
+fn cluster_query_default() -> mneme_app::model::cluster::surface::ExplorerQuery {
+    mneme_app::model::cluster::surface::ExplorerQuery {
+        mode: mneme_app::model::cluster::surface::ExplorerMode::Clusters,
         center: None,
-        depth: mneme_desktop::model::cluster::CLUSTER_DEFAULT_DEPTH,
-        max_nodes: mneme_desktop::model::cluster::CLUSTER_DEFAULT_NODES,
-        max_edges: mneme_desktop::model::cluster::CLUSTER_DEFAULT_EDGES,
+        depth: mneme_app::model::cluster::CLUSTER_DEFAULT_DEPTH,
+        max_nodes: mneme_app::model::cluster::CLUSTER_DEFAULT_NODES,
+        max_edges: mneme_app::model::cluster::CLUSTER_DEFAULT_EDGES,
         filter_text: String::new(),
         relation_type: None,
         cluster_filter: None,
-        grouping: mneme_desktop::model::cluster::ExplorerGrouping::Component,
-        epistemic: mneme_desktop::model::cluster::EpistemicFilter::AllActive,
-        leiden_resolution: mneme_desktop::model::leiden::types::CpmResolution::Balanced,
+        grouping: mneme_app::model::cluster::ExplorerGrouping::Component,
+        epistemic: mneme_app::model::cluster::EpistemicFilter::AllActive,
+        leiden_resolution: mneme_app::model::leiden::types::CpmResolution::Balanced,
         show_coverage_overlay: false,
     }
 }
@@ -2240,16 +2240,16 @@ fn commit_cluster_seed(
     Ok(())
 }
 
-fn capped_cluster_query() -> mneme_desktop::model::cluster::surface::ExplorerQuery {
-    mneme_desktop::model::cluster::surface::ExplorerQuery {
+fn capped_cluster_query() -> mneme_app::model::cluster::surface::ExplorerQuery {
+    mneme_app::model::cluster::surface::ExplorerQuery {
         max_nodes: CLUSTER_CAP_NODES,
         max_edges: CLUSTER_CAP_EDGES,
         ..cluster_query_default()
     }
 }
 
-fn full_cluster_query() -> mneme_desktop::model::cluster::surface::ExplorerQuery {
-    mneme_desktop::model::cluster::surface::ExplorerQuery {
+fn full_cluster_query() -> mneme_app::model::cluster::surface::ExplorerQuery {
+    mneme_app::model::cluster::surface::ExplorerQuery {
         max_nodes: CLUSTER_FULL_NODES,
         max_edges: CLUSTER_FULL_EDGES,
         ..cluster_query_default()
@@ -2265,7 +2265,7 @@ fn cluster_caps() -> Result<(usize, usize), String> {
 }
 
 fn require_graph_caps(
-    capped: &mneme_desktop::model::cluster::surface::ExplorerGraph,
+    capped: &mneme_app::model::cluster::surface::ExplorerGraph,
     caps: (usize, usize),
 ) -> Result<(), String> {
     let (cap_nodes, cap_edges) = caps;
@@ -2282,7 +2282,7 @@ fn require_graph_caps(
 }
 
 fn require_truncation_disclosure(
-    capped: &mneme_desktop::model::cluster::surface::ExplorerGraph,
+    capped: &mneme_app::model::cluster::surface::ExplorerGraph,
 ) -> Result<(), String> {
     if !capped.coverage.node_limit_reached && !capped.coverage.edge_limit_reached {
         return Err("expected cluster graph coverage to flag reached cap".to_owned());
@@ -2297,14 +2297,14 @@ fn require_truncation_disclosure(
 }
 
 fn require_capped_graph(
-    capped: &mneme_desktop::model::cluster::surface::ExplorerGraph,
+    capped: &mneme_app::model::cluster::surface::ExplorerGraph,
 ) -> Result<(), String> {
     require_graph_caps(capped, cluster_caps()?)?;
     require_truncation_disclosure(capped)
 }
 
 fn require_full_graph(
-    full: &mneme_desktop::model::cluster::surface::ExplorerGraph,
+    full: &mneme_app::model::cluster::surface::ExplorerGraph,
 ) -> Result<(), String> {
     if full.nodes.len() < CLUSTER_ENTITY_COUNT || full.edges.len() < CLUSTER_ENTITY_COUNT - 1 {
         return Err(format!(
@@ -2317,8 +2317,8 @@ fn require_full_graph(
 }
 
 fn require_node_inspection(
-    vault: &mneme_desktop::notes::Vault,
-    full: &mneme_desktop::model::cluster::surface::ExplorerGraph,
+    vault: &mneme_app::notes::Vault,
+    full: &mneme_app::model::cluster::surface::ExplorerGraph,
     ids: &[mneme_core::RecordId],
 ) -> Result<(), String> {
     let node_info = vault
@@ -2331,14 +2331,14 @@ fn require_node_inspection(
 }
 
 fn require_edge_inspection(
-    vault: &mneme_desktop::notes::Vault,
-    full: &mneme_desktop::model::cluster::surface::ExplorerGraph,
+    vault: &mneme_app::notes::Vault,
+    full: &mneme_app::model::cluster::surface::ExplorerGraph,
     proposed_edge: mneme_core::RecordId,
 ) -> Result<(), String> {
     let edge_info = vault
         .inspect_cluster_edge(full, proposed_edge)
         .map_err(|error| error.to_string())?;
-    if edge_info.edge.status != mneme_desktop::model::cluster::EdgeEpistemicStatus::Proposed {
+    if edge_info.edge.status != mneme_app::model::cluster::EdgeEpistemicStatus::Proposed {
         return Err(format!(
             "inspecting proposed edge must keep Proposed status, got {:?}",
             edge_info.edge.status

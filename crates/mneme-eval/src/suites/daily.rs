@@ -87,8 +87,8 @@ fn parse_date(text: &str) -> Result<mneme_notes::vault::calendar::Date, String> 
         .ok_or_else(|| format!("fixture date {text:?} is invalid"))
 }
 
-fn make_settings(folder: String, date_format: String) -> mneme_desktop::notes::daily::Settings {
-    mneme_desktop::notes::daily::Settings {
+fn make_settings(folder: String, date_format: String) -> mneme_app::notes::daily::Settings {
+    mneme_app::notes::daily::Settings {
         folder,
         date_format,
     }
@@ -103,7 +103,7 @@ struct JournalNote<'a> {
 }
 
 fn journal_path(
-    settings: &mneme_desktop::notes::daily::Settings,
+    settings: &mneme_app::notes::daily::Settings,
     date: mneme_notes::vault::calendar::Date,
     refusal: &str,
 ) -> Result<String, String> {
@@ -111,11 +111,11 @@ fn journal_path(
 }
 
 fn open_journal(
-    vault: &mneme_desktop::notes::Vault,
+    vault: &mneme_app::notes::Vault,
     note: JournalNote<'_>,
 ) -> Result<(mneme_core::RecordId, bool), String> {
     vault
-        .open_or_create_daily(mneme_desktop::notes::creation::SourceAtPath {
+        .open_or_create_daily(mneme_app::notes::creation::SourceAtPath {
             title: note.title,
             path: note.path,
             text: note.text,
@@ -124,7 +124,7 @@ fn open_journal(
 }
 
 fn open_journal_twice(
-    vault: &mneme_desktop::notes::Vault,
+    vault: &mneme_app::notes::Vault,
     note: JournalNote<'_>,
 ) -> Result<(), String> {
     let (first, is_created) = open_journal(vault, note)?;
@@ -214,7 +214,7 @@ fn filled_date_template(
 }
 
 fn require_dated_template_created(
-    vault: &mneme_desktop::notes::Vault,
+    vault: &mneme_app::notes::Vault,
     date: mneme_notes::vault::calendar::Date,
     path: &str,
     filled: &mneme_notes::vault::templates::Filled,
@@ -258,9 +258,9 @@ fn adjacent_case(case: &crate::cases::Case) -> Result<(), String> {
 }
 
 fn create_markdown_note(
-    vault: &mneme_desktop::notes::Vault,
+    vault: &mneme_app::notes::Vault,
     path: &str,
-    note: mneme_desktop::notes::creation::AuthoredNote<'_>,
+    note: mneme_app::notes::creation::AuthoredNote<'_>,
 ) -> Result<mneme_core::RecordId, String> {
     vault
         .create_note_at_path(path, note)
@@ -268,8 +268,8 @@ fn create_markdown_note(
 }
 
 fn seed_journal_notes(
-    vault: &mneme_desktop::notes::Vault,
-    settings: &mneme_desktop::notes::daily::Settings,
+    vault: &mneme_app::notes::Vault,
+    settings: &mneme_app::notes::daily::Settings,
     dates: &[String],
 ) -> Result<(), String> {
     for date_text in dates {
@@ -278,7 +278,7 @@ fn seed_journal_notes(
         create_markdown_note(
             vault,
             &path,
-            mneme_desktop::notes::creation::AuthoredNote {
+            mneme_app::notes::creation::AuthoredNote {
                 title: &date.iso(),
                 format: mneme_notes::Format::Markdown,
                 source: &date.iso(),
@@ -290,43 +290,43 @@ fn seed_journal_notes(
 
 fn adjacent_title<'a>(
     index: &'a mneme_notes::vault::NoteIndex,
-    settings: &mneme_desktop::notes::daily::Settings,
+    settings: &mneme_app::notes::daily::Settings,
     anchor: mneme_notes::vault::calendar::Date,
-    direction: mneme_desktop::notes::daily::Direction,
+    direction: mneme_app::notes::daily::Direction,
 ) -> Option<&'a str> {
-    mneme_desktop::notes::daily::adjacent(index, settings, anchor, direction)
+    mneme_app::notes::daily::adjacent(index, settings, anchor, direction)
         .and_then(|document| index.note(document))
         .map(|note| note.title.as_str())
 }
 
 fn previous_journal_title<'a>(
     index: &'a mneme_notes::vault::NoteIndex,
-    settings: &mneme_desktop::notes::daily::Settings,
+    settings: &mneme_app::notes::daily::Settings,
     anchor: mneme_notes::vault::calendar::Date,
 ) -> Option<&'a str> {
     adjacent_title(
         index,
         settings,
         anchor,
-        mneme_desktop::notes::daily::Direction::Previous,
+        mneme_app::notes::daily::Direction::Previous,
     )
 }
 
 fn next_journal_title<'a>(
     index: &'a mneme_notes::vault::NoteIndex,
-    settings: &mneme_desktop::notes::daily::Settings,
+    settings: &mneme_app::notes::daily::Settings,
     anchor: mneme_notes::vault::calendar::Date,
 ) -> Option<&'a str> {
     adjacent_title(
         index,
         settings,
         anchor,
-        mneme_desktop::notes::daily::Direction::Next,
+        mneme_app::notes::daily::Direction::Next,
     )
 }
 
 fn link_notes(
-    vault: &mneme_desktop::notes::Vault,
+    vault: &mneme_app::notes::Vault,
     expectation: &Link,
     date: mneme_notes::vault::calendar::Date,
     path: &str,
@@ -337,13 +337,13 @@ fn link_notes(
 }
 
 fn create_link_source(
-    vault: &mneme_desktop::notes::Vault,
+    vault: &mneme_app::notes::Vault,
     expectation: &Link,
 ) -> Result<mneme_core::RecordId, String> {
     create_markdown_note(
         vault,
         "source.md",
-        mneme_desktop::notes::creation::AuthoredNote {
+        mneme_app::notes::creation::AuthoredNote {
             title: "Source",
             format: mneme_notes::Format::Markdown,
             source: &expectation.source,
@@ -352,14 +352,14 @@ fn create_link_source(
 }
 
 fn create_link_target(
-    vault: &mneme_desktop::notes::Vault,
+    vault: &mneme_app::notes::Vault,
     date: mneme_notes::vault::calendar::Date,
     path: &str,
 ) -> Result<mneme_core::RecordId, String> {
     create_markdown_note(
         vault,
         path,
-        mneme_desktop::notes::creation::AuthoredNote {
+        mneme_app::notes::creation::AuthoredNote {
             title: &date.iso(),
             format: mneme_notes::Format::Markdown,
             source: &date.iso(),

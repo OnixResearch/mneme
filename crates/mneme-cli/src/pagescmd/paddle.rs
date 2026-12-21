@@ -20,9 +20,8 @@ struct Header {
 }
 
 pub(super) fn run(args: &Args) -> Result<std::process::ExitCode, crate::CliError> {
-    let settings =
-        mneme_desktop::notes::workers::handwriting::Settings::from_json(&args.settings_json)
-            .map_err(crate::CliError::Message)?;
+    let settings = mneme_app::notes::workers::handwriting::Settings::from_json(&args.settings_json)
+        .map_err(crate::CliError::Message)?;
     let mut input = std::io::BufReader::new(std::io::stdin().lock());
     let header = read_header(&mut input).map_err(crate::CliError::Message)?;
     let page = match header.selector {
@@ -57,7 +56,7 @@ pub(super) fn run(args: &Args) -> Result<std::process::ExitCode, crate::CliError
             "original type differs from its recognition header".to_owned(),
         ));
     }
-    let answer = mneme_desktop::notes::workers::handwriting::recognize_page(
+    let answer = mneme_app::notes::workers::handwriting::recognize_page(
         &settings,
         &media,
         page,

@@ -68,11 +68,11 @@ fn offline_site(case: &crate::cases::Case) -> Result<(), String> {
     let input: SiteInput = super::ui::decode(case)?;
     let (_temp, _root, vault) = opened(&input.notes)?;
     let index = vault.index().map_err(|error| error.to_string())?;
-    let selected = mneme_desktop::preview::export::select(
+    let selected = mneme_app::preview::export::select(
         &index,
-        &mneme_desktop::preview::export::Selection::Folder(input.folder),
+        &mneme_app::preview::export::Selection::Folder(input.folder),
     )?;
-    let files = mneme_desktop::preview::export::site(&index, &selected, &[])?;
+    let files = mneme_app::preview::export::site(&index, &selected, &[])?;
     let output = tempfile::tempdir().map_err(|error| error.to_string())?;
     write_site(output.path(), &files)?;
     let pages = html_pages(output.path(), &files)?;
@@ -101,11 +101,11 @@ fn tagged_site(case: &crate::cases::Case) -> Result<(), String> {
     let input: SiteInput = super::ui::decode(case)?;
     let (_temp, _root, vault) = opened(&input.notes)?;
     let index = vault.index().map_err(|error| error.to_string())?;
-    let selected = mneme_desktop::preview::export::select(
+    let selected = mneme_app::preview::export::select(
         &index,
-        &mneme_desktop::preview::export::Selection::Tag(input.tag),
+        &mneme_app::preview::export::Selection::Tag(input.tag),
     )?;
-    let files = mneme_desktop::preview::export::site(&index, &selected, &[])?;
+    let files = mneme_app::preview::export::site(&index, &selected, &[])?;
     let pages = files
         .iter()
         .filter(|file| file.path.ends_with(".html") && file.path != "index.html")
@@ -128,11 +128,11 @@ fn outside_link(case: &crate::cases::Case) -> Result<(), String> {
     let input: SiteInput = super::ui::decode(case)?;
     let (_temp, _root, vault) = opened(&input.notes)?;
     let index = vault.index().map_err(|error| error.to_string())?;
-    let selected = mneme_desktop::preview::export::select(
+    let selected = mneme_app::preview::export::select(
         &index,
-        &mneme_desktop::preview::export::Selection::Folder(input.folder),
+        &mneme_app::preview::export::Selection::Folder(input.folder),
     )?;
-    let files = mneme_desktop::preview::export::site(&index, &selected, &[])?;
+    let files = mneme_app::preview::export::site(&index, &selected, &[])?;
     let pages = files
         .iter()
         .filter(|file| file.path.ends_with(".html") && file.path != "index.html")
@@ -166,20 +166,20 @@ fn image_site(case: &crate::cases::Case) -> Result<(), String> {
     let pin = import_pinned_image(&mut workspace, &scope, &bytes)?;
     commit_image_note(&vault, &root, &input, pin)?;
     let index = vault.index().map_err(|error| error.to_string())?;
-    let documents = mneme_desktop::preview::export::select(
+    let documents = mneme_app::preview::export::select(
         &index,
-        &mneme_desktop::preview::export::Selection::Folder(String::new()),
+        &mneme_app::preview::export::Selection::Folder(String::new()),
     )?;
-    let pins = mneme_desktop::preview::export::image_pins(&index, &documents)?;
+    let pins = mneme_app::preview::export::image_pins(&index, &documents)?;
     if !pins.contains(&pin) {
         return Err("the committed note did not retain its pinned image".to_owned());
     }
     let loaded = mneme_doc::images::load(&mut workspace, &scope, pin, Some(index.key().revision))
         .map_err(|error| error.to_string())?;
-    let files = mneme_desktop::preview::export::site(
+    let files = mneme_app::preview::export::site(
         &index,
         &documents,
-        &[mneme_desktop::preview::export::ImageAsset {
+        &[mneme_app::preview::export::ImageAsset {
             pin: loaded.pin,
             media_type: loaded.media_type,
             bytes: loaded.bytes,
@@ -211,7 +211,7 @@ fn import_pinned_image(
 }
 
 fn commit_image_note(
-    vault: &mneme_desktop::notes::Vault,
+    vault: &mneme_app::notes::Vault,
     root: &std::path::Path,
     input: &ImageInput,
     pin: mneme_doc::SourcePin,
@@ -227,13 +227,13 @@ fn commit_image_note(
     }
     std::fs::write(&note_path, source).map_err(|error| error.to_string())?;
     vault
-        .sync_folder(&mneme_desktop::notes::folder::Scan::empty())
+        .sync_folder(&mneme_app::notes::folder::Scan::empty())
         .map(|_| ())
         .map_err(|error| error.to_string())
 }
 
 fn verify_exported_image(
-    files: &[mneme_desktop::preview::export::SiteFile],
+    files: &[mneme_app::preview::export::SiteFile],
     expected: &[u8],
 ) -> Result<(), String> {
     let image = files
@@ -274,7 +274,7 @@ fn pdf_export(case: &crate::cases::Case) -> Result<(), String> {
         .notes()
         .next()
         .ok_or_else(|| "the committed PDF note is missing".to_owned())?;
-    let pdf = mneme_desktop::preview::export::pdf(&index, note.document)?;
+    let pdf = mneme_app::preview::export::pdf(&index, note.document)?;
     validate_pdf(&pdf.bytes)?;
     let text = String::from_utf8_lossy(&pdf.bytes);
     if !text.contains(&input.has_text) || !text.contains("let x = 1;") || !text.contains("- one") {
@@ -301,11 +301,11 @@ fn forgotten_note(case: &crate::cases::Case) -> Result<(), String> {
         .delete_note(forgotten)
         .map_err(|error| error.to_string())?;
     let after = vault.index().map_err(|error| error.to_string())?;
-    let documents = mneme_desktop::preview::export::select(
+    let documents = mneme_app::preview::export::select(
         &after,
-        &mneme_desktop::preview::export::Selection::Folder(String::new()),
+        &mneme_app::preview::export::Selection::Folder(String::new()),
     )?;
-    let files = mneme_desktop::preview::export::site(&after, &documents, &[])?;
+    let files = mneme_app::preview::export::site(&after, &documents, &[])?;
     let site = files
         .iter()
         .map(|file| String::from_utf8_lossy(&file.bytes).into_owned())
@@ -323,7 +323,7 @@ fn opened(
     (
         tempfile::TempDir,
         std::path::PathBuf,
-        mneme_desktop::notes::Vault,
+        mneme_app::notes::Vault,
     ),
     String,
 > {
@@ -337,10 +337,10 @@ fn opened(
         }
         std::fs::write(path, &file.source).map_err(|error| error.to_string())?;
     }
-    let vault = mneme_desktop::notes::Vault::ensure_folder(&root, "ui-export", super::ui::scope()?)
+    let vault = mneme_app::notes::Vault::ensure_folder(&root, "ui-export", super::ui::scope()?)
         .map_err(|error| error.to_string())?;
     let report = vault
-        .sync_folder(&mneme_desktop::notes::folder::Scan::empty())
+        .sync_folder(&mneme_app::notes::folder::Scan::empty())
         .map_err(|error| error.to_string())?;
     if !report.failed.is_empty() {
         return Err(format!("folder sync failed: {:?}", report.failed));
@@ -350,7 +350,7 @@ fn opened(
 
 fn write_site(
     output: &std::path::Path,
-    files: &[mneme_desktop::preview::export::SiteFile],
+    files: &[mneme_app::preview::export::SiteFile],
 ) -> Result<(), String> {
     for file in files {
         let path = output.join(&file.path);
@@ -364,7 +364,7 @@ fn write_site(
 
 fn html_pages(
     output: &std::path::Path,
-    files: &[mneme_desktop::preview::export::SiteFile],
+    files: &[mneme_app::preview::export::SiteFile],
 ) -> Result<Vec<std::path::PathBuf>, String> {
     let mut pages = Vec::with_capacity(files.len());
     for file in files.iter().filter(|file| file.path.ends_with(".html")) {

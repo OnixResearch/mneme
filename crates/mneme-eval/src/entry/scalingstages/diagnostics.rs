@@ -175,7 +175,7 @@ impl Replay {
     }
 }
 
-fn replay_startup(vault: &mneme_desktop::notes::Vault) -> Result<Replay> {
+fn replay_startup(vault: &mneme_app::notes::Vault) -> Result<Replay> {
     let mut replay = Replay::default();
     let mut workspace = replay.stage("workspace_open", false, || {
         Ok(vault.open_workspace_handle()?)
@@ -187,7 +187,7 @@ fn replay_startup(vault: &mneme_desktop::notes::Vault) -> Result<Replay> {
 }
 
 fn replay_document(
-    vault: &mneme_desktop::notes::Vault,
+    vault: &mneme_app::notes::Vault,
     document: mneme_core::RecordId,
     publications: bool,
 ) -> Result<Replay> {
@@ -226,7 +226,7 @@ fn replay_document(
 }
 
 fn replay_history(
-    vault: &mneme_desktop::notes::Vault,
+    vault: &mneme_app::notes::Vault,
     document: mneme_core::RecordId,
 ) -> Result<Replay> {
     let mut replay = Replay::default();
@@ -273,12 +273,12 @@ fn replay_history(
 /// One extra save of `document` on a separately opened controller whose
 /// clock and fault injector only observe, split at the engine's boundaries.
 fn hooked_save(
-    vault: &mneme_desktop::notes::Vault,
+    vault: &mneme_app::notes::Vault,
     document: mneme_core::RecordId,
     sample: u64,
 ) -> Result<super::schema::StageDiagnostic> {
     let probe = Probe::default();
-    let mut controller = mneme_desktop::model::WorkspaceController::open_with_config(
+    let mut controller = mneme_app::model::WorkspaceController::open_with_config(
         vault.root(),
         vault.actor(),
         vault.scope().clone(),
@@ -292,7 +292,7 @@ fn hooked_save(
     controller.set_draft(edited.as_str())?;
     drop(probe.take());
     let start = super::timing::now();
-    let outcome = controller.apply(mneme_desktop::model::views::runtime::UiIntent::SaveDraft);
+    let outcome = controller.apply(mneme_app::model::views::runtime::UiIntent::SaveDraft);
     let end = super::timing::now();
     let outcome = outcome?.ok_or("the diagnostic save returned no outcome")?;
     if outcome.status != "committed" || outcome.publication != "published" {
@@ -322,7 +322,7 @@ fn hooked_save(
 
 /// The stage diagnostic of one operation's median call.
 pub(super) fn diagnose(
-    vault: &mneme_desktop::notes::Vault,
+    vault: &mneme_app::notes::Vault,
     by_path: &std::collections::BTreeMap<String, mneme_core::RecordId>,
     operation: &super::schema::OperationReport,
 ) -> Result<super::schema::StageDiagnostic> {

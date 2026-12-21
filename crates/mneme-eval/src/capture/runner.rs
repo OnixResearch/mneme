@@ -21,7 +21,7 @@ struct Captured {
 
 struct Space {
     directory: std::path::PathBuf,
-    vault: mneme_desktop::notes::Vault,
+    vault: mneme_app::notes::Vault,
     capture: mneme_core::SourcePin,
     document: mneme_core::RecordId,
     admitted_sha256: String,
@@ -31,7 +31,7 @@ impl Space {
     fn load(directory: std::path::PathBuf) -> Result<Self, String> {
         let captured: Captured = crate::capture::corpus::json(&directory.join("captured.json"))?;
         Ok(Self {
-            vault: mneme_desktop::notes::Vault::open(
+            vault: mneme_app::notes::Vault::open(
                 directory.join("workspace"),
                 crate::capture::product::ACTOR,
                 crate::capture::product::scope()?,
@@ -93,9 +93,9 @@ fn settle_error(
     attempt.detail = detail;
 }
 
-fn classify(error: mneme_desktop::model::UiError) -> (crate::capture::Disposition, String) {
+fn classify(error: mneme_app::model::UiError) -> (crate::capture::Disposition, String) {
     let disposition = match error {
-        mneme_desktop::model::UiError::Denied | mneme_desktop::model::UiError::State(_) => {
+        mneme_app::model::UiError::Denied | mneme_app::model::UiError::State(_) => {
             crate::capture::Disposition::Refused
         }
         _ => crate::capture::Disposition::Failed,
@@ -114,7 +114,7 @@ fn import(
         .map_err(|error| (crate::capture::Disposition::Failed, error.to_string()))?;
     let bytes = crate::capture::corpus::original(root, asset)
         .map_err(|reason| (crate::capture::Disposition::Failed, reason))?;
-    let vault = mneme_desktop::notes::Vault::ensure(
+    let vault = mneme_app::notes::Vault::ensure(
         directory.join("workspace"),
         crate::capture::product::ACTOR,
         crate::capture::product::scope()
@@ -151,7 +151,7 @@ fn import_steps(
     configuration: &std::path::Path,
     title: &str,
     bytes: Vec<u8>,
-    vault: &mneme_desktop::notes::Vault,
+    vault: &mneme_app::notes::Vault,
 ) -> Result<(mneme_core::RecordId, mneme_core::SourcePin, Vec<u8>), (super::Disposition, String)> {
     let (document, capture, expected) = match asset.modality {
         crate::capture::Modality::Audio => {
@@ -159,7 +159,7 @@ fn import_steps(
                 .import_audio(
                     &bytes,
                     title,
-                    &mneme_desktop::model::media::intake::AudioOrigin::File {
+                    &mneme_app::model::media::intake::AudioOrigin::File {
                         name: "input.wav".to_owned(),
                     },
                 )
@@ -169,7 +169,7 @@ fn import_steps(
         crate::capture::Modality::Page | crate::capture::Modality::Pdf => {
             let renderer = if asset.modality == crate::capture::Modality::Pdf {
                 Some(
-                    mneme_desktop::model::media::pages::Renderer::load(Some(configuration))
+                    mneme_app::model::media::pages::Renderer::load(Some(configuration))
                         .map_err(|reason| (crate::capture::Disposition::Unavailable, reason))?
                         .ok_or_else(|| {
                             (
@@ -200,18 +200,18 @@ fn import_steps(
 fn import_ink(
     title: &str,
     bytes: Vec<u8>,
-    vault: &mneme_desktop::notes::Vault,
+    vault: &mneme_app::notes::Vault,
 ) -> Result<(mneme_core::RecordId, mneme_core::SourcePin, Vec<u8>), (super::Disposition, String)> {
-    let drawing = mneme_desktop::model::media::ink::decode(&bytes)
+    let drawing = mneme_app::model::media::ink::decode(&bytes)
         .map_err(|reason| (crate::capture::Disposition::Refused, reason))?;
-    let expected = mneme_desktop::model::media::ink::encode(&drawing)
+    let expected = mneme_app::model::media::ink::encode(&drawing)
         .map_err(|reason| (crate::capture::Disposition::Refused, reason))?;
     let imported = vault.import_ink(&drawing, title).map_err(classify)?;
     Ok((imported.document, imported.capture, expected))
 }
 
 fn original(
-    vault: &mneme_desktop::notes::Vault,
+    vault: &mneme_app::notes::Vault,
     capture: mneme_core::SourcePin,
     modality: crate::capture::Modality,
 ) -> Result<Vec<u8>, String> {
@@ -271,7 +271,7 @@ fn audio_job(
     space: &Space,
     directory: &std::path::Path,
 ) -> Result<mneme_consolidation::recognition::Job, (crate::capture::Disposition, String)> {
-    let settings = mneme_desktop::notes::workers::recognizer::Settings::load(Some(directory))
+    let settings = mneme_app::notes::workers::recognizer::Settings::load(Some(directory))
         .map_err(|reason| (crate::capture::Disposition::Unavailable, reason))?
         .ok_or_else(|| {
             (
@@ -289,7 +289,7 @@ fn page_job(
     space: &Space,
     directory: &std::path::Path,
 ) -> Result<mneme_consolidation::recognition::Job, (crate::capture::Disposition, String)> {
-    let settings = mneme_desktop::notes::workers::handwriting::Settings::load(Some(directory))
+    let settings = mneme_app::notes::workers::handwriting::Settings::load(Some(directory))
         .map_err(|reason| (crate::capture::Disposition::Unavailable, reason))?
         .ok_or_else(|| {
             (
@@ -297,7 +297,7 @@ fn page_job(
                 "official PaddleOCR-VL recognizer is not configured".to_owned(),
             )
         })?;
-    mneme_desktop::notes::workers::handwriting::job(&space.vault, space.capture, &settings)
+    mneme_app::notes::workers::handwriting::job(&space.vault, space.capture, &settings)
         .map_err(|reason| (crate::capture::Disposition::Unavailable, reason))
 }
 
@@ -317,17 +317,17 @@ fn ink_job(
             "production ink OCR requires an explicit single-layer evaluation selection".to_owned(),
         ));
     };
-    let selection = mneme_desktop::model::media::ink::raster::Selection {
+    let selection = mneme_app::model::media::ink::raster::Selection {
         page: 0,
         layer: layer.id.clone(),
-        region: mneme_desktop::model::media::ink::raster::Rect {
+        region: mneme_app::model::media::ink::raster::Rect {
             x: 0.0,
             y: 0.0,
             width: page.frame.width,
             height: page.frame.height,
         },
     };
-    mneme_desktop::model::media::ink::recognition::job(
+    mneme_app::model::media::ink::recognition::job(
         &space.vault,
         space.capture,
         &selection,
@@ -374,7 +374,7 @@ fn infer(
     infer_steps(space, attempt, report)?;
     if asset.modality == crate::capture::Modality::Audio {
         let original = space.vault.audio_bytes(space.capture).map_err(classify)?;
-        let probe = mneme_desktop::model::audio::probe(&original)
+        let probe = mneme_app::model::audio::probe(&original)
             .map_err(|reason| (crate::capture::Disposition::Failed, reason))?;
         if probe.duration_ms > 0 {
             attempt.runtime.real_time_factor = attempt
@@ -1009,7 +1009,7 @@ fn record_corrected_pass(
     pass: &Reprocess<'_>,
 ) -> Result<(), String> {
     let session = space.directory.join("agent-session.json");
-    let restarted = mneme_desktop::notes::Vault::open(
+    let restarted = mneme_app::notes::Vault::open(
         space.vault.root(),
         crate::capture::product::ACTOR,
         crate::capture::product::scope()?,

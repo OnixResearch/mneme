@@ -49,9 +49,9 @@ pub fn window(
 fn restart_case(case: &crate::cases::Case) -> Result<(), String> {
     let expectation: RestartExpectation = super::ui::decode(case)?;
     let directory = tempfile::tempdir().map_err(|error| error.to_string())?;
-    let mut store = mneme_desktop::notes::prefs::Store::window(directory.path())?;
+    let mut store = mneme_app::notes::prefs::Store::window(directory.path())?;
     store.put(&expectation.section, &expectation.value)?;
-    let reopened = mneme_desktop::notes::prefs::Store::window(directory.path())?;
+    let reopened = mneme_app::notes::prefs::Store::window(directory.path())?;
     let found: Option<serde_json::Value> = reopened.section(&expectation.section);
     if found.as_ref() != Some(&expectation.value) {
         return Err(format!("the reopened settings hold {found:?}"));
@@ -71,7 +71,7 @@ fn damage_case(case: &crate::cases::Case) -> Result<(), String> {
         let directory = tempfile::tempdir().map_err(|error| error.to_string())?;
         let file = directory.path().join("window.json");
         std::fs::write(&file, contents).map_err(|error| error.to_string())?;
-        if mneme_desktop::notes::prefs::Store::window(directory.path()).is_ok() {
+        if mneme_app::notes::prefs::Store::window(directory.path()).is_ok() {
             return Err(format!("{contents:?} was read as settings"));
         }
         let kept = std::fs::read_to_string(&file).map_err(|error| error.to_string())?;

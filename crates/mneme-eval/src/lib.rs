@@ -322,7 +322,13 @@ fn execute_suite(
     identity: &SuiteIdentity<'_>,
 ) -> Result<summary::SuiteOutcome, HarnessError> {
     let Some(runner) = suites::runner_for(identity.id) else {
-        return absent_suite(identity, "no implemented runner for this required suite");
+        let detail =
+            if !cfg!(feature = "desktop-ui") && suites::DESKTOP_UI_SUITES.contains(&identity.id) {
+                "requires the `desktop-ui` feature (`mneme-desktop` + `iced`)"
+            } else {
+                "no implemented runner for this required suite"
+            };
+        return absent_suite(identity, detail);
     };
     let Some(entries) = entries else {
         return absent_suite(identity, "required suite has no registered fixture files");

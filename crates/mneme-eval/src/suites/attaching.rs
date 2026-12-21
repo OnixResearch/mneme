@@ -74,12 +74,11 @@ pub fn files(
 fn kind_case(case: &crate::cases::Case) -> Result<(), String> {
     let expectation: KindExpectation = super::ui::decode(case)?;
     for (name, expected) in &expectation.files {
-        let found =
-            match mneme_desktop::notes::intake::transfer::classify(std::path::Path::new(name)) {
-                mneme_desktop::notes::intake::transfer::Dropped::Image => "image",
-                mneme_desktop::notes::intake::transfer::Dropped::Note => "note",
-                mneme_desktop::notes::intake::transfer::Dropped::Other => "other",
-            };
+        let found = match mneme_app::notes::intake::transfer::classify(std::path::Path::new(name)) {
+            mneme_app::notes::intake::transfer::Dropped::Image => "image",
+            mneme_app::notes::intake::transfer::Dropped::Note => "note",
+            mneme_app::notes::intake::transfer::Dropped::Other => "other",
+        };
         if found != expected {
             return Err(format!("{name} was sorted as {found}"));
         }
@@ -92,7 +91,7 @@ fn pixel_case(case: &crate::cases::Case) -> Result<(), String> {
     let pixels = expectation.width * expectation.height;
     let rgba: Vec<u8> = expectation.pixel.repeat(pixels);
     let png =
-        mneme_desktop::notes::intake::transfer::png(expectation.width, expectation.height, &rgba)?;
+        mneme_app::notes::intake::transfer::png(expectation.width, expectation.height, &rgba)?;
     let decoded = mneme_doc::images::decode(&png).map_err(|error| error.to_string())?;
     let expected = (
         u32::try_from(expectation.width).map_err(|error| error.to_string())?,
@@ -105,7 +104,7 @@ fn pixel_case(case: &crate::cases::Case) -> Result<(), String> {
         ));
     }
     for (width, height) in &expectation.refused {
-        if mneme_desktop::notes::intake::transfer::png(*width, *height, &[]).is_ok() {
+        if mneme_app::notes::intake::transfer::png(*width, *height, &[]).is_ok() {
             return Err(format!("a {width}x{height} image was encoded"));
         }
     }

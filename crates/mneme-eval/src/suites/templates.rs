@@ -121,12 +121,12 @@ fn require_filled_template(
 }
 
 fn create_template_note(
-    vault: &mneme_desktop::notes::Vault,
+    vault: &mneme_app::notes::Vault,
     expectation: &Creation,
     source: &str,
 ) -> Result<mneme_core::RecordId, String> {
     vault
-        .create_note_from_source(mneme_desktop::notes::creation::AuthoredNote {
+        .create_note_from_source(mneme_app::notes::creation::AuthoredNote {
             title: &expectation.title,
             format: super::format_named(&expectation.format)?,
             source,
@@ -135,7 +135,7 @@ fn create_template_note(
 }
 
 fn require_created_template(
-    vault: &mneme_desktop::notes::Vault,
+    vault: &mneme_app::notes::Vault,
     expectation: &Creation,
     document: mneme_core::RecordId,
 ) -> Result<(), String> {
@@ -193,11 +193,11 @@ fn projection_case(case: &crate::cases::Case) -> Result<(), String> {
     Ok(())
 }
 
-fn create_fixture_note(vault: &mneme_desktop::notes::Vault, note: &Note) -> Result<(), String> {
+fn create_fixture_note(vault: &mneme_app::notes::Vault, note: &Note) -> Result<(), String> {
     vault
         .create_note_at_path(
             &note.path,
-            mneme_desktop::notes::creation::AuthoredNote {
+            mneme_app::notes::creation::AuthoredNote {
                 title: &note.title,
                 format: note_format(&note.path)?,
                 source: &note.source,

@@ -69,8 +69,8 @@ fn scope() -> Result<mneme_core::ScopeId> {
     )?)
 }
 
-pub(super) fn ensure_vault(folder: &std::path::Path) -> Result<mneme_desktop::notes::Vault> {
-    let vault = mneme_desktop::notes::Vault::ensure_folder(folder, ACTOR, scope()?)?;
+pub(super) fn ensure_vault(folder: &std::path::Path) -> Result<mneme_app::notes::Vault> {
+    let vault = mneme_app::notes::Vault::ensure_folder(folder, ACTOR, scope()?)?;
     if let Some(failure) = vault.recovery() {
         return Err(format!("startup recovery failed: {failure}").into());
     }
@@ -185,10 +185,7 @@ struct ExpectedSync {
     changed: u64,
 }
 
-fn require_clean(
-    report: &mneme_desktop::notes::folder::Report,
-    expected: ExpectedSync,
-) -> Result<()> {
+fn require_clean(report: &mneme_app::notes::folder::Report, expected: ExpectedSync) -> Result<()> {
     let ExpectedSync { added, changed } = expected;
     let has_counts =
         u64::try_from(report.added)? == added && u64::try_from(report.changed)? == changed;
@@ -207,7 +204,7 @@ fn require_clean(
 }
 
 /// What a folder sync reported against what the seed expected of it.
-fn sync_mismatch(report: &mneme_desktop::notes::folder::Report, expected: ExpectedSync) -> String {
+fn sync_mismatch(report: &mneme_app::notes::folder::Report, expected: ExpectedSync) -> String {
     let ExpectedSync { added, changed } = expected;
     format!(
         "folder sync expected {added} added and {changed} changed, got {} added, {} changed, {} \
@@ -259,7 +256,7 @@ fn write_notes(
 /// Give every history-set note its [`super::generator::HISTORY_REVISIONS`]
 /// edits, each round imported by one folder sync, starting from the import's
 /// `scan`.
-fn seed_history(options: &SeedOptions, mut scan: mneme_desktop::notes::folder::Scan) -> Result<()> {
+fn seed_history(options: &SeedOptions, mut scan: mneme_app::notes::folder::Scan) -> Result<()> {
     let every = super::generator::history_every(options.notes);
     let members = super::generator::history_notes(options.notes);
     debug_assert!(every >= 1, "the history set steps forward");
@@ -301,7 +298,7 @@ pub fn seed_vault(options: &SeedOptions) -> Result<SeedReceipt> {
     let ((), write_ns) = super::timing::timed(|| write_notes(options, 0..options.notes, 0))?;
     let (scan, import_ns) = super::timing::timed(|| {
         let vault = ensure_vault(&options.vault)?;
-        let report = vault.sync_folder(&mneme_desktop::notes::folder::Scan::empty())?;
+        let report = vault.sync_folder(&mneme_app::notes::folder::Scan::empty())?;
         let expected = ExpectedSync {
             added: options.notes,
             changed: 0,

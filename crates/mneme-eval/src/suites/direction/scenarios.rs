@@ -69,9 +69,9 @@ pub(super) fn history(input: &Input) -> Result<(), String> {
 fn planning_change_impact(
     input: &Input,
     space: &space::Fixture,
-    first: &mneme_desktop::model::direction::Receipt,
-    binding: mneme_desktop::model::direction::Mutation<mneme_notes::direction::Binding>,
-) -> Result<mneme_desktop::model::direction::Query, String> {
+    first: &mneme_app::model::direction::Receipt,
+    binding: mneme_app::model::direction::Mutation<mneme_notes::direction::Binding>,
+) -> Result<mneme_app::model::direction::Query, String> {
     let mut query = space.query(input);
     query.current_work = Some(binding.value.work.clone());
     query.requested_subject = binding.value.subject.clone();
@@ -157,8 +157,8 @@ pub(super) fn freshness(input: &Input) -> Result<(), String> {
 fn distinct_freshness_axes(
     space: &mut space::Fixture,
     source: mneme_notes::direction::Pin,
-    binding: mneme_desktop::model::direction::Mutation<mneme_notes::direction::Binding>,
-    query: &mut mneme_desktop::model::direction::Query,
+    binding: mneme_app::model::direction::Mutation<mneme_notes::direction::Binding>,
+    query: &mut mneme_app::model::direction::Query,
 ) -> Result<mneme_notes::direction::Pin, String> {
     let baseline = space.service.context(&*query).map_err(err)?;
     let baseline = baseline.impacts.first().ok_or("missing baseline impact")?;
@@ -332,9 +332,7 @@ fn seed_checkpoint(space: &mut space::Fixture, objective: &str) -> Result<(), St
     space.commit("checkpoint", vec![checkpoint], Vec::new())
 }
 
-fn require_unknown_attempt(
-    context: &mneme_desktop::model::direction::Manifest,
-) -> Result<(), String> {
+fn require_unknown_attempt(context: &mneme_app::model::direction::Manifest) -> Result<(), String> {
     let unknown = context
         .selected
         .items
@@ -354,7 +352,7 @@ fn require_unknown_attempt(
 }
 
 fn require_preserved_obligations(
-    context: &mneme_desktop::model::direction::Manifest,
+    context: &mneme_app::model::direction::Manifest,
 ) -> Result<(), String> {
     require(
         context.selected.items.iter().any(|item| {
@@ -369,7 +367,7 @@ fn require_preserved_obligations(
 }
 
 fn require_checkpoint_expansion(
-    context: &mneme_desktop::model::direction::Manifest,
+    context: &mneme_app::model::direction::Manifest,
 ) -> Result<(), String> {
     require(
         context.selected.items.iter().any(|item| {
@@ -398,8 +396,8 @@ fn require_read_only_inspection(
 }
 
 fn require_stable_identity(
-    context: &mneme_desktop::model::direction::Manifest,
-    repeated: &mneme_desktop::model::direction::Manifest,
+    context: &mneme_app::model::direction::Manifest,
+    repeated: &mneme_app::model::direction::Manifest,
 ) -> Result<(), String> {
     require(
         context.semantic_identity == repeated.semantic_identity,
@@ -407,9 +405,7 @@ fn require_stable_identity(
     )
 }
 
-fn require_unknown_budget(
-    context: &mneme_desktop::model::direction::Manifest,
-) -> Result<(), String> {
+fn require_unknown_budget(context: &mneme_app::model::direction::Manifest) -> Result<(), String> {
     require(
         context.serialized_bytes == serde_json::to_vec(context).map_err(err)?.len()
             && context.selected.budget.final_text_bytes
@@ -494,9 +490,9 @@ fn seed_exposure(input: &Input, space: &mut space::Fixture) -> Result<Claims, St
 
 fn require_high_exposure(
     space: &space::Fixture,
-    query: &mut mneme_desktop::model::direction::Query,
+    query: &mut mneme_app::model::direction::Query,
     claims: &Claims,
-) -> Result<mneme_desktop::model::direction::Manifest, String> {
+) -> Result<mneme_app::model::direction::Manifest, String> {
     query.exposure = vec![mneme_notes::direction::selection::Exposure {
         pin: claims.unsupported.clone(),
         selections: 1_000_000,
@@ -526,9 +522,9 @@ fn require_high_exposure(
 
 fn require_canonical_correction(
     space: &space::Fixture,
-    query: &mut mneme_desktop::model::direction::Query,
+    query: &mut mneme_app::model::direction::Query,
     claims: &Claims,
-) -> Result<mneme_desktop::model::direction::Manifest, String> {
+) -> Result<mneme_app::model::direction::Manifest, String> {
     query.exposure = vec![mneme_notes::direction::selection::Exposure {
         pin: claims.correction.clone(),
         selections: 1,
@@ -570,8 +566,8 @@ fn require_canonical_correction(
 
 fn require_reordered_exposure(
     space: &space::Fixture,
-    query: &mneme_desktop::model::direction::Query,
-    all: &mneme_desktop::model::direction::Manifest,
+    query: &mneme_app::model::direction::Query,
+    all: &mneme_app::model::direction::Manifest,
     claims: &Claims,
 ) -> Result<(), String> {
     let mut reordered = query.clone();
@@ -597,7 +593,7 @@ fn require_reordered_exposure(
 
 fn require_cached_withdrawal(
     space: &space::Fixture,
-    cached: &mneme_desktop::model::direction::Manifest,
+    cached: &mneme_app::model::direction::Manifest,
     claims: &Claims,
 ) -> Result<(), String> {
     let delivered = space.service.deliver_cached(cached).map_err(err)?;
@@ -614,11 +610,11 @@ fn require_cached_withdrawal(
 
 fn require_foreign_scope(
     space: &space::Fixture,
-    cached: &mneme_desktop::model::direction::Manifest,
+    cached: &mneme_app::model::direction::Manifest,
 ) -> Result<(), String> {
     let foreign_scope =
         mneme_core::ScopeId::new(mneme_core::ScopeClass::Project, "birch").map_err(err)?;
-    let foreign = mneme_desktop::model::direction::Service::new(
+    let foreign = mneme_app::model::direction::Service::new(
         space.temp.path(),
         "other-local-operator",
         foreign_scope,
@@ -714,7 +710,7 @@ fn independent_reference_profile(
 ) -> Result<
     (
         mneme_notes::direction::Pin,
-        mneme_desktop::model::direction::Manifest,
+        mneme_app::model::direction::Manifest,
     ),
     String,
 > {
@@ -727,7 +723,7 @@ fn independent_reference_profile(
         }],
     );
     let (base, generation) = space.service.metadata().map_err(err)?;
-    let edit = mneme_desktop::model::direction::Edit {
+    let edit = mneme_app::model::direction::Edit {
         id: id(0xe1).to_hex(),
         expected: None,
         base,
@@ -775,9 +771,9 @@ fn storage_question(
 }
 
 fn proposed_answer(
-    direction: &mneme_desktop::model::direction::Receipt,
+    direction: &mneme_app::model::direction::Receipt,
     question: &mneme_notes::direction::Question,
-    query: &mneme_desktop::model::direction::Query,
+    query: &mneme_app::model::direction::Query,
 ) -> mneme_notes::direction::Answer {
     mneme_notes::direction::Answer {
         version: 1,
@@ -791,14 +787,14 @@ fn proposed_answer(
 
 fn require_forged_label_ignored(
     space: &mut space::Fixture,
-    query: &mneme_desktop::model::direction::Query,
+    query: &mneme_app::model::direction::Query,
     answer: &mneme_notes::direction::Answer,
     question: &mneme_notes::direction::Question,
 ) -> Result<(), String> {
     let mut forged = mneme_core::fixtures::entity().payload;
     forged.insert(
         "entity-type",
-        mneme_core::Value::symbol(mneme_desktop::model::direction::ANSWER_TYPE),
+        mneme_core::Value::symbol(mneme_app::model::direction::ANSWER_TYPE),
     );
     forged.insert(
         "properties",
@@ -842,10 +838,10 @@ fn require_forged_label_ignored(
 
 fn record_preference(
     space: &mut space::Fixture,
-    query: &mneme_desktop::model::direction::Query,
+    query: &mneme_app::model::direction::Query,
     question: &mneme_notes::direction::Question,
     answer: mneme_notes::direction::Answer,
-) -> Result<mneme_desktop::model::direction::Mutation<mneme_notes::direction::Answer>, String> {
+) -> Result<mneme_app::model::direction::Mutation<mneme_notes::direction::Answer>, String> {
     let request = space.mutation(answer, "human-answer")?;
     let receipt = space.service.answer(&request).map_err(err)?;
     require(
@@ -879,9 +875,9 @@ fn record_preference(
 
 fn offer_new_option(
     space: &mut space::Fixture,
-    query: &mneme_desktop::model::direction::Query,
+    query: &mneme_app::model::direction::Query,
     profile: &mut mneme_notes::direction::Profile,
-) -> Result<mneme_desktop::model::direction::Receipt, String> {
+) -> Result<mneme_app::model::direction::Receipt, String> {
     profile.change_reason = "Clarification unrelated to the scoped question".to_owned();
     let _ = space.save(profile.clone(), "clarification")?;
     require(
@@ -906,9 +902,9 @@ fn offer_new_option(
 
 fn reject_conflicting_preference(
     space: &mut space::Fixture,
-    query: &mneme_desktop::model::direction::Query,
-    request: mneme_desktop::model::direction::Mutation<mneme_notes::direction::Answer>,
-    direction: mneme_desktop::model::direction::Receipt,
+    query: &mneme_app::model::direction::Query,
+    request: mneme_app::model::direction::Mutation<mneme_notes::direction::Answer>,
+    direction: mneme_app::model::direction::Receipt,
     profile: &mneme_notes::direction::Profile,
 ) -> Result<(), String> {
     let mut answer = request.value;
@@ -1012,7 +1008,7 @@ fn research_episode_context(
     (
         mneme_notes::direction::Pin,
         mneme_notes::direction::Pin,
-        mneme_desktop::model::direction::Manifest,
+        mneme_app::model::direction::Manifest,
         mneme_core::RecordEnvelope,
     ),
     String,

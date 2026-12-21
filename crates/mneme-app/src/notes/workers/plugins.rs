@@ -256,7 +256,7 @@ fn check_module(module: &[u8]) -> Result<(), String> {
     }
 }
 
-#[allow(unknown_lints, explicit_defaults)] // wasmi::Config has no other constructor
+// wasmi::Config has no other constructor.
 fn config() -> wasmi::Config {
     let mut config = wasmi::Config::default();
     config.consume_fuel(true);
