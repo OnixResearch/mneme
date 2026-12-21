@@ -7,6 +7,7 @@
 
 use sha2::Digest as _;
 
+mod octet_formats;
 mod vein;
 
 pub(super) use vein::{
@@ -149,19 +150,6 @@ impl VerdictLocation {
             byte_end_exclusive: span_u64(span, "byte_end"),
         }
     }
-
-    fn from_octet_finding(finding: &serde_json::Value) -> Self {
-        Self {
-            file: finding
-                .get("file")
-                .and_then(serde_json::Value::as_str)
-                .map(str::to_owned),
-            line: finding.get("line").and_then(serde_json::Value::as_u64),
-            column: finding.get("column").and_then(serde_json::Value::as_u64),
-            byte_start: None,
-            byte_end_exclusive: None,
-        }
-    }
 }
 
 fn span_string(span: Option<&serde_json::Value>, key: &str) -> Option<String> {
@@ -202,10 +190,7 @@ fn detect_report_format(value: &serde_json::Value) -> Option<InputFormat> {
     if has_vein_payload && value.get("files_indexed").is_some() {
         return Some(InputFormat::Vein);
     }
-    value
-        .get("findings")
-        .is_some()
-        .then_some(InputFormat::CargoOctet)
+    octet_formats::detect_octet_or_seams_format(value)
 }
 
 fn detect_receipt_format(value: &serde_json::Value) -> Option<InputFormat> {
@@ -243,10 +228,9 @@ fn detect_ndjson_format(text: &str) -> Option<InputFormat> {
     None
 }
 
-/// Parse `vein --json` clone output.
+/// Parse `vein --json` clone output or `cargo-octet seams --output-format json` (`octet-seams/v1`).
 pub(crate) fn parse_vein_report(text: &str) -> Result<VeinReport, String> {
-    serde_json::from_str::<VeinReport>(text)
-        .map_err(|error| format!("invalid vein clone JSON: {error}"))
+    octet_formats::parse_vein_or_seams_report(text)
 }
 
 /// Parse `cargo test --message-format=json` (NDJSON) or libtest JSON lines.
@@ -417,66 +401,9 @@ fn verdict_for_level(level: &str) -> &str {
     if level == "error" { "failed" } else { level }
 }
 
-/// Parse `cargo-octet` JSON (`baseline` / `check --output-format json`).
+/// Parse `cargo-octet` JSON (`baseline`, `check`, `guard`, or `seams` `--output-format json`).
 pub(crate) fn parse_cargo_octet(text: &str) -> Result<Vec<ParsedVerdict>, String> {
-    let value: serde_json::Value =
-        serde_json::from_str(text).map_err(|error| format!("invalid cargo-octet JSON: {error}"))?;
-    let findings = value
-        .get("findings")
-        .and_then(serde_json::Value::as_array)
-        .ok_or_else(|| "cargo-octet JSON missing `findings` array".to_owned())?;
-
-    let (mut verdicts, has_error) = parse_octet_findings(findings);
-    let overall_verdict = octet_overall_verdict(findings, has_error);
-    verdicts.insert(0, octet_summary_verdict(overall_verdict, findings.len()));
-    Ok(verdicts)
-}
-
-fn parse_octet_findings(findings: &[serde_json::Value]) -> (Vec<ParsedVerdict>, bool) {
-    let mut verdicts = Vec::with_capacity(findings.len().saturating_add(1));
-    let mut has_error = false;
-    for finding in findings {
-        verdicts.push(octet_finding_verdict(finding, &mut has_error));
-    }
-    (verdicts, has_error)
-}
-
-fn octet_overall_verdict(findings: &[serde_json::Value], has_error: bool) -> &'static str {
-    if findings.is_empty() {
-        "passed"
-    } else if has_error {
-        "failed"
-    } else {
-        "warning"
-    }
-}
-
-fn octet_finding_verdict(finding: &serde_json::Value, has_error: &mut bool) -> ParsedVerdict {
-    let lint = json_str_or(finding, ("lint", "unknown"));
-    let severity = json_str_or(finding, ("severity", "warning"));
-    let is_error = severity == "error" || severity == "deny";
-    if is_error {
-        *has_error = true;
-    }
-    let message = json_str_or(finding, ("message", ""));
-    let mut verdict = octet_verdict(severity, is_error, format!("{lint}: {message}"));
-    verdict.code = Some(lint.to_owned());
-    verdict.at(VerdictLocation::from_octet_finding(finding))
-}
-
-fn octet_verdict(severity: &str, is_error: bool, summary: String) -> ParsedVerdict {
-    let verdict = if is_error { "failed" } else { severity };
-    ParsedVerdict::new("cargo-octet", (verdict.to_owned(), summary))
-}
-
-fn octet_summary_verdict(overall_verdict: &str, finding_count: usize) -> ParsedVerdict {
-    ParsedVerdict::new(
-        "cargo-octet",
-        (
-            overall_verdict.to_owned(),
-            format!("cargo-octet: {finding_count} finding(s)"),
-        ),
-    )
+    octet_formats::parse_cargo_octet_json(text)
 }
 
 const MAX_PROOF_EXPORT_BYTES: usize = 8 * 1024 * 1024;
