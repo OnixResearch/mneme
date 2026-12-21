@@ -81,6 +81,11 @@ unexpected_cfgs = { level = "deny", check-cfg = ['cfg(dylint_lib, values("octet"
 panic = "deny"
 unwrap_used = "deny"
 expect_used = "deny"
+dbg_macro = "deny"
+todo = "deny"
+unimplemented = "deny"
+mem_forget = "deny"
+await_holding_lock = "deny"
 
 # Octet runner policy. Lint tuning lives in dylint.toml (consumer-owned).
 # Required gate: every workspace crate and target, with lint tuning in dylint.toml.

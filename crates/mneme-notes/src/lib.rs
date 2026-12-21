@@ -12,6 +12,7 @@
 //! A note is AsciiDoc or Markdown, chosen by its path ([`Format`]); link
 //! parsing and highlighting follow the note's format.
 #![forbid(unsafe_code)]
+#![deny(clippy::print_stdout, clippy::print_stderr)]
 #![cfg_attr(dylint_lib = "octet", feature(register_tool), register_tool(octet))]
 #![allow(unknown_lints, module_file_count)] // one module per pure notes capability keeps each core boundary visible
 #![cfg_attr(test, allow(clippy::unwrap_used, clippy::expect_used))] // tests fail loudly on fixture errors
