@@ -168,15 +168,26 @@ pub fn analyze_platonic(
     }
     let scope_filter = scope.map(parse_scope_id).transpose()?;
     let workspace = open_read_only(vault_root)?;
-    let snapshot = workspace
-        .snapshot()
-        .map_err(|err| format!("cannot snapshot workspace {}: {err}", vault_root.display()))?;
-
-    let scoped: Vec<&RecordEnvelope> = snapshot
-        .records
-        .iter()
-        .filter(|rec| scope_filter.as_ref().is_none_or(|s| rec.scope == *s))
-        .collect();
+    let status = workspace.status().map_err(|err| {
+        format!(
+            "cannot read workspace status {}: {err}",
+            vault_root.display()
+        )
+    })?;
+    let owned_records: Vec<RecordEnvelope> = if status.record_count
+        > super::platonic_indexed::INDEXED_PLATONIC_THRESHOLD
+    {
+        super::platonic_indexed::load_platonic_records(&workspace, scope_filter.as_ref())?
+    } else {
+        workspace
+            .snapshot()
+            .map_err(|err| format!("cannot snapshot workspace {}: {err}", vault_root.display()))?
+            .records
+            .into_iter()
+            .filter(|rec| scope_filter.as_ref().is_none_or(|s| rec.scope == *s))
+            .collect()
+    };
+    let scoped: Vec<&RecordEnvelope> = owned_records.iter().collect();
 
     let graph = CodeEpistemicGraph::build(&scoped);
     let effective_limit = limit.max(1);
@@ -195,8 +206,8 @@ pub fn analyze_platonic(
     Ok(PlatonicReport {
         vault_root: vault_root.display().to_string(),
         scope: scope_filter.map(|s| s.to_string()),
-        workspace_revision: snapshot.revision.to_hex(),
-        sequence: snapshot.sequence,
+        workspace_revision: status.revision.to_hex(),
+        sequence: status.sequence,
         earned_platonic_forms,
         proof_transfer_gaps,
         bug_contagion_sparks,
@@ -1199,6 +1210,12 @@ fn collect_peer_vault_items(
     ) else {
         return;
     };
+    let Ok(status) = workspace.status() else {
+        return;
+    };
+    if status.record_count > super::platonic_indexed::INDEXED_PLATONIC_THRESHOLD {
+        return;
+    }
     let Ok(snapshot) = workspace.snapshot() else {
         return;
     };
@@ -1208,7 +1225,6 @@ fn collect_peer_vault_items(
         .filter(|r| r.kind == RecordKind::SourceRevision)
         .map(|r| (r.record_id, r))
         .collect();
-
     let mut added = 0_usize;
     for rec in &snapshot.records {
         if added >= MAX_PEER_ITEMS_PER_VAULT
@@ -1238,21 +1254,7 @@ fn collect_peer_vault_items(
                 };
                 Some(("assertion", title, val.to_owned()))
             }
-            RecordKind::Checkpoint
-            | RecordKind::Comment
-            | RecordKind::Decision
-            | RecordKind::Derivation
-            | RecordKind::DocumentAnchor
-            | RecordKind::DocumentBinding
-            | RecordKind::Episode
-            | RecordKind::Evidence
-            | RecordKind::OracleVerdict
-            | RecordKind::Proposal
-            | RecordKind::RecognitionRun
-            | RecordKind::RecognitionSegment
-            | RecordKind::Relation
-            | RecordKind::RetentionDirective
-            | RecordKind::SourceRevision => None,
+            _ => None,
         };
         if let Some((kind, title, body)) = spec
             && let Some(item) = make_peer_item(vault_name, rec, kind, title, &body)

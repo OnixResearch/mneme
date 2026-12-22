@@ -345,5 +345,18 @@ fn materialize_accepted_spark_commits_durable_relation_idempotently()
     let second = materialize_accepted_spark(tmp.path(), &entry, "human")?;
     assert_eq!(second["committed"], false);
     assert_eq!(second["alreadyExists"], true);
+
+    let cairn_dir = tmp.path().join("cairn-changes");
+    let emitted = super::super::sparks_bridge::emit_cairn_change_proposal(&cairn_dir, &entry)?;
+    let emitted_path = std::path::Path::new(&emitted);
+    assert!(emitted_path.join("proposal.md").is_file());
+    assert!(emitted_path.join("tasks.md").is_file());
+    let proposal = std::fs::read_to_string(emitted_path.join("proposal.md"))?;
+    assert!(proposal.contains("spk_1122334455667788"));
+    assert!(proposal.contains("arXiv:2605.15156"));
+    assert_eq!(
+        super::super::sparks_bridge::arch_tokens("Coordinator::validate_retained_source"),
+        vec!["coordinator", "retained", "source", "validate"]
+    );
     Ok(())
 }

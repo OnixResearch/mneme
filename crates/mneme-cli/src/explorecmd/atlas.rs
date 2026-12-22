@@ -346,7 +346,9 @@ fn inspect_vault_read_only(entry: &AtlasVaultConfig) -> VaultSummary {
     for relation in &relations {
         scope_set.insert(relation.scope.to_string());
     }
-    if status.record_count > 0
+    if scope_set.is_empty()
+        && status.record_count > 0
+        && status.record_count <= 5_000
         && let Ok(snapshot) = workspace.snapshot()
     {
         for record in &snapshot.records {

@@ -16,8 +16,10 @@ pub mod counterfactual;
 pub mod frontier;
 pub mod peek;
 pub mod platonic;
+mod platonic_indexed;
 pub mod resonance;
 pub mod sparks;
+mod sparks_bridge;
 pub mod timelapse;
 pub mod trail;
 

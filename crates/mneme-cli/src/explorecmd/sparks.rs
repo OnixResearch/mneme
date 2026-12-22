@@ -148,6 +148,9 @@ pub struct SparksTriageArgs {
     /// Optional workspace root: when `decision == accept`, commits the accepted link into this vault.
     #[arg(long, value_name = "ROOT")]
     pub workspace: Option<PathBuf>,
+    /// Optional Cairn changes directory: when `decision == accept`, emits a draft `spark-<id>` Cairn change (`proposal.md` + `tasks.md`).
+    #[arg(long, value_name = "DIR")]
+    pub emit_cairn: Option<PathBuf>,
     /// Actor name recorded when committing an accepted link into `--workspace`.
     #[arg(long, default_value = "spark-triage")]
     pub actor: String,
@@ -676,6 +679,33 @@ fn collect_platonic_sparks(
             ),
         });
     }
+    for gap in report.proof_transfer_gaps {
+        out.push(NearBridgeSpark {
+            kind: "platonic_proof_transfer",
+            bridge_key: gap.link_kind.clone(),
+            score: if gap.cross_repo { 5.9 } else { 4.9 },
+            left: SparkEndpoint {
+                vault: vault_name.clone(),
+                scope: gap.covered_unit.repo,
+                record_id: gap.covered_unit.record_id,
+                label: format!("{} ({})", gap.covered_unit.symbol, gap.covered_unit.path),
+            },
+            right: SparkEndpoint {
+                vault: vault_name.clone(),
+                scope: gap.uncovered_unit.repo,
+                record_id: gap.uncovered_unit.record_id,
+                label: format!(
+                    "{} ({})",
+                    gap.uncovered_unit.symbol, gap.uncovered_unit.path
+                ),
+            },
+            reason: format!(
+                "transfer verification ({}) to structural sibling via {}",
+                gap.coverage_signals.join(", "),
+                gap.link_context
+            ),
+        });
+    }
     for res in report.theory_code_resonance {
         let key = if res.matched_terms.is_empty() {
             res.cluster_kind.clone()
@@ -928,6 +958,11 @@ fn run_sparks_scan(args: SparksScanArgs) -> Result<serde_json::Value, ExploreErr
         all_candidates.extend(collect_platonic_sparks(
             code_vault,
             args.atlas.as_deref(),
+            limit.saturating_mul(2),
+        ));
+        all_candidates.extend(super::sparks_bridge::collect_architecture_resonance_sparks(
+            &args.root,
+            code_vault,
             limit.saturating_mul(2),
         ));
         all_candidates.sort_by(|a, b| {
@@ -1228,11 +1263,21 @@ fn run_sparks_triage(args: SparksTriageArgs) -> Result<serde_json::Value, Explor
     } else {
         None
     };
+    let emitted_cairn = if args.decision == TriageDecision::Accept
+        && let Some(cairn_dir) = args.emit_cairn.as_deref()
+    {
+        Some(super::sparks_bridge::emit_cairn_change_proposal(
+            cairn_dir, &updated,
+        )?)
+    } else {
+        None
+    };
     save_state(&state_path, &state)?;
     Ok(serde_json::json!({
         "stateFile": state_path.display().to_string(),
         "triaged": updated,
         "materialized": materialized,
+        "emittedCairn": emitted_cairn,
     }))
 }
 
