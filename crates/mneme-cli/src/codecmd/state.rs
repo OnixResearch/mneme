@@ -144,7 +144,11 @@ pub(super) fn collect_existing_state_indexed(
     repo_entity_id: mneme_core::RecordId,
     repo_record: Option<RepoRecordMeta>,
 ) -> Result<ExistingRepoState, crate::CliError> {
+    let is_unindexed = repo_record.is_none();
     let mut state = empty_existing_state(repo_record);
+    if is_unindexed {
+        return Ok(state);
+    }
     let prefix = format!("{repo_name}/");
     let context = ExistingStateContext {
         workspace,
@@ -158,7 +162,7 @@ pub(super) fn collect_existing_state_indexed(
         }
         collect_indexed_entity(&context, &meta, &mut state)?;
     }
-    collect_existing_relations(workspace, scope, &mut state)?;
+    collect_existing_relations(workspace, scope, repo_entity_id, &mut state)?;
     Ok(state)
 }
 
@@ -267,12 +271,36 @@ fn collect_existing_symbol(state: &mut ExistingRepoState, rec: mneme_core::Recor
 fn collect_existing_relations(
     workspace: &mneme_store::Workspace,
     scope: &mneme_core::ScopeId,
+    repo_entity_id: mneme_core::RecordId,
     state: &mut ExistingRepoState,
 ) -> Result<(), crate::CliError> {
+    let repo_entity_ids = collect_repo_entity_ids(repo_entity_id, state);
     for meta in query_relations_paged(workspace, Some(scope), None)? {
+        let touches_repo = meta.from_id.is_some_and(|id| repo_entity_ids.contains(&id))
+            || meta.to_id.is_some_and(|id| repo_entity_ids.contains(&id));
+        if !touches_repo {
+            continue;
+        }
         if let Some(rec) = lookup_current_record(workspace, meta.record_id)? {
             state.relations_by_id.insert(rec.record_id, rec);
         }
     }
     Ok(())
+}
+
+fn collect_repo_entity_ids(
+    repo_entity_id: mneme_core::RecordId,
+    state: &ExistingRepoState,
+) -> std::collections::BTreeSet<mneme_core::RecordId> {
+    let mut ids = std::collections::BTreeSet::new();
+    ids.insert(repo_entity_id);
+    for env in state.files_by_path.values() {
+        ids.insert(env.record_id);
+    }
+    for envs in state.symbols_by_file.values() {
+        for env in envs {
+            ids.insert(env.record_id);
+        }
+    }
+    ids
 }
