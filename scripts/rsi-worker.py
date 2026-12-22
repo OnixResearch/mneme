@@ -96,15 +96,12 @@ HARD RULES (fail-closed):
 1. You are running inside an isolated ephemeral RSI worktree already authorized by the RSI harness. Do NOT pause to ask questions or wait on Kiln; edit the Rust files directly in this worktree.
 2. Edit ONLY Rust source files under `crates/` (`.rs` files). NEVER edit `scripts/`, `workflows/`, `openspec/`, `Cargo.toml`, or `scripts/loc-ceilings.json`.
 3. Preserve 100% semantic correctness: `mneme explore eig`, `mneme explore frontier`, `mneme explore sparks`, `mneme explore impact`, and `mneme explore atlas` MUST still return at least the same number of agenda items / sparks / symbols (zero result dropping, zero fake shortcuts).
-4. Achieve a REAL >= 15% wall-clock speedup on `{target_id}`:
-   - Specifically for `perf:explore-eig`: inspect `crates/mneme-cli/src/explorecmd/frontier.rs` (`open_peer_snapshot`, `load_peer_snapshots`, `compute_frontier`), `eig.rs`, and `platonic.rs`. Check why `mneme explore eig` takes ~14s across the 7-vault Atlas (e.g., reading document blobs sequentially across peer vaults, opening `onix-fleet-code` entities needlessly in `open_peer_snapshot`, or redundant queries/threading — note `std::thread::scope` can open/scan independent peer vaults in parallel with zero new crate dependencies!).
+4. Achieve a REAL >= 15% wall-clock speedup on `{target_id}` with ONE focused, surgical edit:
+   - Specifically for `perf:explore-eig`: inspect `crates/mneme-cli/src/explorecmd/frontier.rs` (`load_peer_snapshots`, `open_peer_snapshot`, `compute_frontier`), `crates/mneme-cli/src/explorecmd/eig.rs`, and `crates/mneme-cli/src/explorecmd/platonic.rs`.
+   - Use `std::thread::scope` to parallelize independent read-only peer vault scans in `load_peer_snapshots` AND/OR parallelize `compute_frontier` + `analyze_platonic` in `eig.rs` (collecting results in deterministic sorted order so output is 100% identical!) AND skip scanning `multi-repo-code-graph` entity dumps needlessly if they contribute zero prose/entity bridges.
 5. Respect all repo policies: 0 bug-class `#[allow(...)]` suppressions, production files <= 1,500 LoC (or within `scripts/loc-ceilings.json`), new functions <= 65 lines.
-6. Before finishing, verify in this worktree with:
-   export CARGO_TARGET_DIR="{REPO_ROOT}/target" CARGO_PROFILE_DEV_DEBUG=line-tables-only CARGO_INCREMENTAL=0
-   rustfmt --edition 2024 <modified files>
-   cargo clippy --locked --no-deps -p mneme-cli --bin mneme -- -D warnings
-   cargo test --locked -p mneme-cli --lib explorecmd
-7. Leave your changes uncommitted in the worktree (do NOT run `git commit` or `git push`). The harness will audit your diff, run all tests + `cargo-octet guard`, build release, race your binary head-to-head against the baseline binary, and promote ONLY if you strictly win.
+6. Be fast and surgical: do NOT run full `cargo clippy` or release builds yourself — run ONLY `CARGO_TARGET_DIR="{REPO_ROOT}/target" cargo check --locked -p mneme-cli --lib` once to verify compilation, then immediately finish! The RSI harness itself runs `rustfmt`, `clippy -D warnings`, all unit tests, `cargo-octet guard`, `check-repo-policy`, release build, and the locked head-to-head race.
+7. Leave your changes uncommitted in the worktree (do NOT run `git commit` or `git push`).
 """
 
 
@@ -190,7 +187,12 @@ def main() -> int:
             agent_stdin = None
 
         base_sha = run(["git", "rev-parse", "HEAD"], cwd=wt_dir).stdout.strip()
-        agent_res = run(agent_cmd, cwd=wt_dir, env=cargo_env, stdin_text=agent_stdin, timeout=600.0)
+        try:
+            agent_res = run(agent_cmd, cwd=wt_dir, env=cargo_env, stdin_text=agent_stdin, timeout=300.0)
+        except subprocess.TimeoutExpired:
+            record_outcome(target_id, kind, "no-go", "agent timed out after 300s", {})
+            print(json.dumps({"status": "FAIL", "stage": "agent_timeout", "timeoutSecs": 300}))
+            return 1
         if agent_res.returncode != 0:
             err = (agent_res.stderr or agent_res.stdout).strip()[-500:]
             record_outcome(target_id, kind, "no-go", f"agent exited {agent_res.returncode}: {err}", {})
