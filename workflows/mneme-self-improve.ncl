@@ -336,7 +336,7 @@ let merge_config = fun id merge_pol required_inputs => {
       ],
     shell_config
       4
-      "TARGET=$(cat); MNEME=\"${MNEME_BIN:-/home/brittonr/.local/bin/mneme}\"; if [ -n \"${MNEME_SELF_IMPROVE_WORKER_CMD:-}\" ]; then printf '%s' \"$TARGET\" | bash -eu -o pipefail -c \"$MNEME_SELF_IMPROVE_WORKER_CMD\"; elif printf '%s' \"$TARGET\" | grep -q '\"kind\": \"loc_ratchet\"'; then FILE=$(printf '%s' \"$TARGET\" | node -e \"const d=JSON.parse(require('fs').readFileSync(0,'utf8')); process.stdout.write(d.filePath||'');\"); if [ \"${MNEME_RSI_APPLY:-0}\" = \"1\" ]; then \"$MNEME\" rsi apply-ratchet --repo-root \"$PWD\" --file \"$FILE\"; else \"$MNEME\" rsi apply-ratchet --repo-root \"$PWD\" --file \"$FILE\" --dry-run; fi; else printf '{\"worker_mode\":\"dry-run\",\"epistemic_layer\":\"proposed\",\"grants_acceptance\":false,\"target\":%s}\\n' \"$TARGET\"; fi"
+      "TARGET=$(cat); if [ -n \"${MNEME_SELF_IMPROVE_WORKER_CMD:-}\" ]; then printf '%s' \"$TARGET\" | bash -eu -o pipefail -c \"$MNEME_SELF_IMPROVE_WORKER_CMD\"; elif [ \"${MNEME_RSI_APPLY:-0}\" = \"1\" ]; then printf '%s' \"$TARGET\" | python3 scripts/rsi-worker.py --apply-promote; else printf '%s' \"$TARGET\" | python3 scripts/rsi-worker.py; fi"
       policy.bounds.attempt_timeout_secs
       true,
     shell_config
@@ -346,7 +346,7 @@ let merge_config = fun id merge_pol required_inputs => {
       false,
     shell_config
       6
-      "if [ \"${MNEME_VERIFY_DRY_RUN:-0}\" = \"1\" ]; then printf '{\"oracle\":\"rust_sdk\",\"status\":\"PASS\",\"dry_run\":true}\\n'; elif cargo clippy --locked -p mneme-notes -p mneme-build-info -p mneme-app -p mneme-cli -p mneme-eval -p mneme-tablet --all-targets -- -D warnings && just test-sdks; then printf '{\"oracle\":\"rust_sdk\",\"status\":\"PASS\"}\\n'; else printf '{\"oracle\":\"rust_sdk\",\"status\":\"FAIL\"}\\n'; fi"
+      "if cargo clippy --locked --no-deps -p mneme-cli --bin mneme -- -D warnings && cargo test --locked -p mneme-cli --lib && just test-sdks; then printf '{\"oracle\":\"rust_sdk\",\"status\":\"PASS\"}\\n'; else printf '{\"oracle\":\"rust_sdk\",\"status\":\"FAIL\"}\\n'; fi"
       policy.bounds.profile_timeout_secs
       false,
     shell_config

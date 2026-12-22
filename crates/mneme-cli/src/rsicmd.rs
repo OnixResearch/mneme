@@ -306,28 +306,52 @@ fn run_propose(args: ProposeArgs) -> Result<serde_json::Value, ExploreError> {
     let next_gen = (entries.len() as u64).saturating_add(1);
 
     if let Some(prop) =
-        propose_ratchet_target(&args, &git_rev, next_gen, &chain_head, &blocked_at_head)
+        propose_perf_target(&args, &git_rev, next_gen, &chain_head, &blocked_at_head)
     {
         return Ok(prop);
     }
     propose_eig_target(&args, &git_rev, next_gen, &chain_head, &blocked_at_head)
 }
 
-fn propose_ratchet_target(
+fn propose_perf_target(
     args: &ProposeArgs,
     git_rev: &str,
     generation: u64,
     chain_head: &str,
     blocked: &BTreeSet<String>,
 ) -> Option<serde_json::Value> {
-    let (slack, actual, ceil, rel) = find_ratchet_candidates(&args.repo_root)
+    let candidates = [
+        (
+            "perf:explore-eig",
+            "Optimize `mneme explore eig` & `compute_frontier` across the 7-vault Atlas + 1.55M code vault (cut wall-clock latency >= 15% without losing agenda/spark fidelity)",
+            vec![
+                "crates/mneme-cli/src/explorecmd/frontier.rs",
+                "crates/mneme-cli/src/explorecmd/eig.rs",
+                "crates/mneme-cli/src/explorecmd/platonic.rs",
+            ],
+            14.0_f64,
+        ),
+        (
+            "perf:explore-impact",
+            "Optimize `mneme explore impact` SQLite query path on 1.55M-record `onix-fleet-code` (cut wall-clock latency >= 15% preserving exact callers/cut-set/siblings)",
+            vec!["crates/mneme-cli/src/explorecmd/impact.rs"],
+            9.5_f64,
+        ),
+        (
+            "perf:explore-atlas",
+            "Optimize `mneme explore atlas` read-only metadata scan across 7 registered vaults",
+            vec!["crates/mneme-cli/src/explorecmd/atlas.rs"],
+            7.2_f64,
+        ),
+    ];
+    let (target_id, title, files, score) = candidates
         .into_iter()
-        .find(|(_, _, _, rel)| !blocked.contains(&format!("loc-ratchet:{rel}")))?;
-    let target_id = format!("loc-ratchet:{rel}");
+        .find(|(id, _, _, _)| !blocked.contains(*id))?;
+    let primary_file = files[0];
     let impact = args.code_vault.as_ref().and_then(|cv| {
         run_impact(&ImpactArgs {
             code_vault: cv.clone(),
-            file: rel.clone(),
+            file: primary_file.to_owned(),
             playbooks_vault: args.playbooks_vault.clone(),
             playbooks_scope: "project:mneme-ops".to_owned(),
             limit: 8,
@@ -349,15 +373,20 @@ fn propose_ratchet_target(
         "gitRev": git_rev,
         "ledgerChainHead": chain_head,
         "targetId": target_id,
-        "kind": "loc_ratchet",
-        "title": format!("Tighten LoC ceiling for {rel} ({ceil} -> {actual}, -{slack} LoC slack)"),
-        "filePath": rel,
-        "eigScore": ((slack as f64).ln_1p() * 2.5 * 100.0).round() / 100.0,
+        "kind": "perf_code_opt",
+        "title": title,
+        "filePath": primary_file,
+        "targetFiles": files,
+        "eigScore": score,
         "blastRadius": { "incomingCallCount": incoming_calls },
-        "recommendedAction": "apply_ratchet",
-        "metrics": { "actualLoc": actual, "currentCeiling": ceil, "slackLoc": slack },
-        "nonClaims": ["ratchets static ceiling only; does not alter runtime semantics"],
-        "falsificationCriteria": ["node scripts/check-repo-policy.mjs exits 0", "just check-arch exits 0"]
+        "recommendedAction": "isolated_code_opt",
+        "nonClaims": ["must beat baseline release binary by >=10% median on locked interleaved race with 0 semantic regressions"],
+        "falsificationCriteria": [
+            "cargo clippy -D warnings exits 0",
+            "cargo test --lib && aspen tests exit 0",
+            "cargo-octet guard exits 0",
+            "scripts/rsi-bench-race.py returns PROMOTE"
+        ]
     }))
 }
 
@@ -669,7 +698,7 @@ mod tests {
         )?;
         let ledger = tmp.path().join("rsi-ledger.jsonl");
 
-        // 1. Propose sees 100 LoC slack.
+        // 1. Propose selects real performance/code target (no loc-ratchet theater).
         let p1 = run_propose(ProposeArgs {
             vault_root: tmp.path().join("absent"),
             code_vault: None,
@@ -680,10 +709,37 @@ mod tests {
             ledger: Some(ledger.clone()),
         })?;
         assert_eq!(p1["status"], "proposed");
-        assert_eq!(p1["targetId"], "loc-ratchet:src/big.rs");
+        assert_eq!(p1["targetId"], "perf:explore-eig");
         assert_eq!(p1["generation"], 1);
 
-        // 2. Apply deterministic ratchet tightens 1700 -> 1600.
+        // 2. Recording no-go at current HEAD excludes perf:explore-eig and advances to perf:explore-impact.
+        let ng = run_record(RecordArgs {
+            target_id: "perf:explore-eig".to_owned(),
+            kind: "perf_code_opt".to_owned(),
+            verdict: RsiVerdict::NoGo,
+            repo_root: repo.clone(),
+            summary: "Race rejected: < 10% speedup".to_owned(),
+            ledger: Some(ledger.clone()),
+            vault: None,
+            scope: "project:mneme-ops".to_owned(),
+            aspen_state_root: None,
+            metrics: vec!["speedup_pct=2.1".to_owned()],
+            non_claims: vec!["local-race-only".to_owned()],
+        })?;
+        assert_eq!(ng["recorded"]["generation"], 1);
+        let p2 = run_propose(ProposeArgs {
+            vault_root: tmp.path().join("absent"),
+            code_vault: None,
+            repo_root: repo.clone(),
+            atlas: None,
+            playbooks_vault: None,
+            aspen_state_root: None,
+            ledger: Some(ledger.clone()),
+        })?;
+        assert_eq!(p2["targetId"], "perf:explore-impact");
+        assert_eq!(p2["generation"], 2);
+
+        // 3. Apply deterministic ratchet utility still works explicitly.
         let r = run_apply_ratchet(ApplyRatchetArgs {
             repo_root: repo.clone(),
             file: Some("src/big.rs".to_owned()),
@@ -692,27 +748,12 @@ mod tests {
         assert_eq!(r["filesRatcheted"], 1);
         assert_eq!(r["totalLinesTightened"], 100);
 
-        // 3. Record generation 1 + verify chain integrity.
-        let rec = run_record(RecordArgs {
-            target_id: "loc-ratchet:src/big.rs".to_owned(),
-            kind: "loc_ratchet".to_owned(),
-            verdict: RsiVerdict::Pass,
-            repo_root: repo.clone(),
-            summary: "Tightened src/big.rs ceiling 1700 -> 1600".to_owned(),
-            ledger: Some(ledger.clone()),
-            vault: None,
-            scope: "project:mneme-ops".to_owned(),
-            aspen_state_root: None,
-            metrics: vec!["lines_tightened=100".to_owned()],
-            non_claims: vec!["ratchet-only".to_owned()],
-        })?;
-        assert_eq!(rec["recorded"]["generation"], 1);
         let st = run_status(StatusArgs {
             ledger: Some(ledger),
         })?;
         assert_eq!(st["chainValid"], true);
         assert_eq!(st["generations"], 1);
-        assert_eq!(st["counts"]["pass"], 1);
+        assert_eq!(st["counts"]["noGo"], 1);
         Ok(())
     }
 }
