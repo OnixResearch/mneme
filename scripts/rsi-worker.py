@@ -206,68 +206,85 @@ def main() -> int:
             agent_stdin = None
 
         base_sha = run(["git", "rev-parse", "HEAD"], cwd=wt_dir).stdout.strip()
-        try:
-            agent_res = run(agent_cmd, cwd=wt_dir, env=cargo_env, stdin_text=agent_stdin, timeout=600.0)
-        except subprocess.TimeoutExpired as exc:
-            log_tail = ((exc.stdout or "") if isinstance(exc.stdout, str) else "")[-500:]
-            record_outcome(target_id, kind, "no-go", f"agent timed out after 600s: {log_tail[:120]}", {})
-            print(json.dumps({"status": "FAIL", "stage": "agent_timeout", "timeoutSecs": 600, "tail": log_tail}))
-            return 1
-        if agent_res.returncode != 0:
-            err = (agent_res.stderr or agent_res.stdout).strip()[-500:]
-            record_outcome(target_id, kind, "no-go", f"agent exited {agent_res.returncode}: {err}", {})
-            print(json.dumps({"status": "FAIL", "stage": "agent", "rc": agent_res.returncode, "tail": err}))
-            return 1
-
-        # If the agent made commits inside the worktree, soft-reset back to base_sha so all changes sit cleanly in the working tree.
-        head_after = run(["git", "rev-parse", "HEAD"], cwd=wt_dir).stdout.strip()
-        if head_after != base_sha:
-            run(["git", "reset", "--soft", base_sha], cwd=wt_dir)
-
-        # 1. Strict diff hygiene: must modify >= 1 crates/*.rs file, zero edits outside crates/.
-        diff_names = run(["git", "diff", "--name-only"], cwd=wt_dir).stdout.splitlines()
-        staged_names = run(["git", "diff", "--cached", "--name-only"], cwd=wt_dir).stdout.splitlines()
-        untracked = run(["git", "ls-files", "--others", "--exclude-standard"], cwd=wt_dir).stdout.splitlines()
-        touched = sorted(
-            {
-                p.strip()
-                for p in (*diff_names, *staged_names, *untracked)
-                if p.strip() and p.strip() != "vendor" and not p.strip().startswith("vendor/")
-            }
-        )
-        if not touched:
-            agent_tail = (agent_res.stdout or agent_res.stderr).strip()[-600:]
-            record_outcome(target_id, kind, "no-go", f"agent produced empty diff: {agent_tail[:180]}", {})
-            print(json.dumps({"status": "FAIL", "stage": "diff_hygiene", "error": "empty diff", "agentTail": agent_tail}))
-            return 1
-        illegal = [p for p in touched if not (p.startswith("crates/") and p.endswith(".rs"))]
-        if illegal:
-            record_outcome(target_id, kind, "no-go", f"illegal edits outside crates/*.rs: {illegal}", {})
-            print(json.dumps({"status": "FAIL", "stage": "diff_hygiene", "illegal": illegal}))
-            return 1
-
-        # 2. REAL verification gates (ZERO DRY_RUN!).
-        fmt_res = run(["rustfmt", "--edition", "2024", *touched], cwd=wt_dir, env=cargo_env)
-        if fmt_res.returncode != 0:
-            record_outcome(target_id, kind, "no-go", f"rustfmt failed: {fmt_res.stderr[:200]}", {})
-            print(json.dumps({"status": "FAIL", "stage": "rustfmt", "stderr": fmt_res.stderr[:300]}))
-            return 1
-
-        gates = [
-            ("clippy", ["cargo", "clippy", "--locked", "--no-deps", "-p", "mneme-cli", "--bin", "mneme", "--", "-D", "warnings"]),
-            ("unit_tests_lib", ["cargo", "test", "--locked", "-p", "mneme-cli", "--lib"]),
-            ("unit_tests_aspen", ["cargo", "test", "--locked", "-p", "mneme-cli", "--bin", "mneme", "exchangecmd::aspen"]),
-            ("octet_guard", [OCTET_BIN, "guard", *touched]),
-            ("repo_policy", ["node", "scripts/check-repo-policy.mjs"]),
-            ("arch_check", [BASE_MNEME, "check", "docs/architecture.mneme", "--strict", "--json"]),
-        ]
-        for stage, cmd in gates:
-            gres = run(cmd, cwd=wt_dir, env=cargo_env, timeout=300.0)
-            if gres.returncode != 0:
-                tail = (gres.stderr or gres.stdout).strip()[-400:]
-                record_outcome(target_id, kind, "no-go", f"gate {stage} failed: {tail}", {})
-                print(json.dumps({"status": "FAIL", "stage": stage, "tail": tail}))
+        repair_feedback = ""
+        touched: list[str] = []
+        for attempt in range(1, 3):
+            turn_prompt = (
+                prompt
+                if attempt == 1
+                else f"Your previous edit in this worktree failed verification gate:\n\n{repair_feedback}\n\nFix ONLY that error in the existing modified Rust files and stop immediately."
+            )
+            turn_cmd = agent_cmd if agent_cmd_override else [*agent_cmd[:-1], turn_prompt]
+            turn_stdin = turn_prompt if agent_cmd_override else None
+            try:
+                agent_res = run(turn_cmd, cwd=wt_dir, env=cargo_env, stdin_text=turn_stdin, timeout=300.0)
+            except subprocess.TimeoutExpired as exc:
+                log_tail = ((exc.stdout or "") if isinstance(exc.stdout, str) else "")[-500:]
+                record_outcome(target_id, kind, "no-go", f"agent timed out after 300s: {log_tail[:120]}", {})
+                print(json.dumps({"status": "FAIL", "stage": "agent_timeout", "timeoutSecs": 300, "tail": log_tail}))
                 return 1
+            if agent_res.returncode != 0:
+                err = (agent_res.stderr or agent_res.stdout).strip()[-500:]
+                record_outcome(target_id, kind, "no-go", f"agent exited {agent_res.returncode}: {err}", {})
+                print(json.dumps({"status": "FAIL", "stage": "agent", "rc": agent_res.returncode, "tail": err}))
+                return 1
+
+            head_after = run(["git", "rev-parse", "HEAD"], cwd=wt_dir).stdout.strip()
+            if head_after != base_sha:
+                run(["git", "reset", "--soft", base_sha], cwd=wt_dir)
+
+            diff_names = run(["git", "diff", "--name-only"], cwd=wt_dir).stdout.splitlines()
+            staged_names = run(["git", "diff", "--cached", "--name-only"], cwd=wt_dir).stdout.splitlines()
+            untracked = run(["git", "ls-files", "--others", "--exclude-standard"], cwd=wt_dir).stdout.splitlines()
+            touched = sorted(
+                {
+                    p.strip()
+                    for p in (*diff_names, *staged_names, *untracked)
+                    if p.strip() and p.strip() != "vendor" and not p.strip().startswith("vendor/")
+                }
+            )
+            if not touched:
+                agent_tail = (agent_res.stdout or agent_res.stderr).strip()[-600:]
+                record_outcome(target_id, kind, "no-go", f"agent produced empty diff: {agent_tail[:180]}", {})
+                print(json.dumps({"status": "FAIL", "stage": "diff_hygiene", "error": "empty diff", "agentTail": agent_tail}))
+                return 1
+            illegal = [p for p in touched if not (p.startswith("crates/") and p.endswith(".rs"))]
+            if illegal:
+                record_outcome(target_id, kind, "no-go", f"illegal edits outside crates/*.rs: {illegal}", {})
+                print(json.dumps({"status": "FAIL", "stage": "diff_hygiene", "illegal": illegal}))
+                return 1
+
+            fmt_res = run(["rustfmt", "--edition", "2024", *touched], cwd=wt_dir, env=cargo_env)
+            if fmt_res.returncode != 0:
+                repair_feedback = f"rustfmt failed:\n{fmt_res.stderr[-600:]}"
+                if attempt == 2:
+                    record_outcome(target_id, kind, "no-go", f"rustfmt failed: {fmt_res.stderr[:200]}", {})
+                    print(json.dumps({"status": "FAIL", "stage": "rustfmt", "stderr": fmt_res.stderr[:300]}))
+                    return 1
+                continue
+
+            gates = [
+                ("clippy", ["cargo", "clippy", "--locked", "--no-deps", "-p", "mneme-cli", "--bin", "mneme", "--", "-D", "warnings"]),
+                ("unit_tests_lib", ["cargo", "test", "--locked", "-p", "mneme-cli", "--lib"]),
+                ("unit_tests_aspen", ["cargo", "test", "--locked", "-p", "mneme-cli", "--bin", "mneme", "exchangecmd::aspen"]),
+                ("octet_guard", [OCTET_BIN, "guard", *touched]),
+                ("repo_policy", ["node", "scripts/check-repo-policy.mjs"]),
+                ("arch_check", [BASE_MNEME, "check", "docs/architecture.mneme", "--strict", "--json"]),
+            ]
+            gate_failed = False
+            for stage, cmd in gates:
+                gres = run(cmd, cwd=wt_dir, env=cargo_env, timeout=300.0)
+                if gres.returncode != 0:
+                    tail = (gres.stderr or gres.stdout).strip()[-600:]
+                    repair_feedback = f"gate `{stage}` failed:\n{tail}"
+                    gate_failed = True
+                    if attempt == 2:
+                        record_outcome(target_id, kind, "no-go", f"gate {stage} failed: {tail[:300]}", {})
+                        print(json.dumps({"status": "FAIL", "stage": stage, "tail": tail}))
+                        return 1
+                    break
+            if not gate_failed:
+                break
 
         # 3. Build candidate release binary (reuses warm release deps cache in REPO_ROOT/target; baseline lives in LIBEXEC_DIR).
         rel_env = cargo_env.copy()
