@@ -95,6 +95,9 @@ pub struct SparksScanArgs {
     /// Maximum sparks emitted per `(kind, bridge_key)` to enforce inbox diversity (default 2).
     #[arg(long, default_value_t = DEFAULT_MAX_PER_KEY)]
     pub max_per_key: u32,
+    /// Maximum sparks emitted per spark `kind` before backfilling (`0` = auto `max(2, limit / 2)`).
+    #[arg(long, default_value_t = 0)]
+    pub max_per_kind: u32,
     /// Optional code-graph vault (e.g. `.runtime/dogfood-vault`) to merge Platonic bug-contagion and theory<->code sparks.
     #[arg(long, value_name = "PATH")]
     pub code_vault: Option<PathBuf>,
@@ -704,48 +707,101 @@ fn collect_platonic_sparks(
     out
 }
 
-fn filter_delta_sparks(
-    candidates: &[NearBridgeSpark],
-    current_revision: &str,
-    state: &SparksStateFile,
+struct DeltaFilterOptions {
     now_secs: u64,
     include_seen: bool,
     limit: usize,
     max_per_key: usize,
+    max_per_kind: usize,
+}
+
+fn normalize_title_key(raw: &str) -> String {
+    let mut out = String::with_capacity(raw.len());
+    let mut prev_space = true;
+    for ch in raw.chars() {
+        if matches!(ch, '\'' | '\u{2018}' | '\u{2019}' | '`' | '"') {
+            continue;
+        }
+        if ch.is_alphanumeric() {
+            for lc in ch.to_lowercase() {
+                out.push(lc);
+            }
+            prev_space = false;
+        } else if !prev_space {
+            out.push(' ');
+            prev_space = true;
+        }
+    }
+    out.trim().to_owned()
+}
+
+fn to_surfaced(spark: &NearBridgeSpark, spark_id: String, is_new: bool) -> SurfacedSpark {
+    SurfacedSpark {
+        spark_id,
+        is_new,
+        kind: spark.kind.to_owned(),
+        bridge_key: spark.bridge_key.clone(),
+        score: spark.score,
+        left: spark.left.clone(),
+        right: spark.right.clone(),
+        reason: spark.reason.clone(),
+    }
+}
+
+fn filter_delta_sparks(
+    candidates: &[NearBridgeSpark],
+    current_revision: &str,
+    state: &SparksStateFile,
+    opts: DeltaFilterOptions,
 ) -> (Vec<SurfacedSpark>, usize) {
     let mut surfaced = Vec::new();
+    let mut deferred_overflow = Vec::new();
     let mut suppressed = 0usize;
     let mut key_counts = BTreeMap::<(&str, &str), usize>::new();
+    let mut kind_counts = BTreeMap::<&str, usize>::new();
+    let mut seen_title_pairs = BTreeSet::<(String, String)>::new();
+
     for spark in candidates {
         let spark_id = deterministic_spark_id(spark);
         let existing = state.entries.get(&spark_id);
         if let Some(entry) = existing
-            && should_suppress(entry, current_revision, now_secs, include_seen)
+            && should_suppress(entry, current_revision, opts.now_secs, opts.include_seen)
         {
             suppressed = suppressed.saturating_add(1);
             continue;
         }
-        let count_entry = key_counts
-            .entry((spark.kind, spark.bridge_key.as_str()))
-            .or_insert(0);
-        if *count_entry >= max_per_key {
+        let title_pair = (
+            normalize_title_key(&spark.left.label),
+            normalize_title_key(&spark.right.label),
+        );
+        if !title_pair.0.is_empty()
+            && !title_pair.1.is_empty()
+            && !seen_title_pairs.insert(title_pair)
+        {
             continue;
         }
-        *count_entry = count_entry.saturating_add(1);
+        let key_slot = key_counts
+            .entry((spark.kind, spark.bridge_key.as_str()))
+            .or_insert(0);
+        if *key_slot >= opts.max_per_key {
+            continue;
+        }
+        *key_slot = key_slot.saturating_add(1);
         let is_new = existing.is_none_or(|entry| entry.status != "seen");
-        surfaced.push(SurfacedSpark {
-            spark_id,
-            is_new,
-            kind: spark.kind.to_owned(),
-            bridge_key: spark.bridge_key.clone(),
-            score: spark.score,
-            left: spark.left.clone(),
-            right: spark.right.clone(),
-            reason: spark.reason.clone(),
-        });
-        if surfaced.len() >= limit {
+        let item = to_surfaced(spark, spark_id, is_new);
+        let kind_slot = kind_counts.entry(spark.kind).or_insert(0);
+        if *kind_slot < opts.max_per_kind && surfaced.len() < opts.limit {
+            *kind_slot = kind_slot.saturating_add(1);
+            surfaced.push(item);
+        } else {
+            deferred_overflow.push(item);
+        }
+    }
+    for item in deferred_overflow {
+        if surfaced.len() >= opts.limit {
             break;
         }
+        surfaced.push(item);
     }
     (surfaced, suppressed)
 }
@@ -830,19 +886,43 @@ fn entry_from_surfaced(
     }
 }
 
+fn record_seen_sparks(
+    state_path: &Path,
+    state: &mut SparksStateFile,
+    revision: &str,
+    sparks: &[SurfacedSpark],
+    now_secs: u64,
+) -> Result<(), ExploreError> {
+    state.last_vault_revision = Some(revision.to_owned());
+    for spark in sparks {
+        if state.entries.len() >= MAX_STATE_ENTRIES && !state.entries.contains_key(&spark.spark_id)
+        {
+            break;
+        }
+        state
+            .entries
+            .entry(spark.spark_id.clone())
+            .or_insert_with(|| entry_from_surfaced(spark, revision, now_secs));
+    }
+    save_state(state_path, state)
+}
+
 fn run_sparks_scan(args: SparksScanArgs) -> Result<serde_json::Value, ExploreError> {
     let limit = args.limit.clamp(1, MAX_SPARK_SCAN_LIMIT) as usize;
     let max_per_key = args.max_per_key.clamp(1, MAX_PER_KEY_CEILING) as usize;
-    let frontier_limit = args.limit.saturating_mul(6).clamp(32, 192);
-    let frontier_args = FrontierArgs {
+    let max_per_kind = if args.max_per_kind == 0 {
+        (limit / 2).max(2)
+    } else {
+        args.max_per_kind.clamp(1, MAX_SPARK_SCAN_LIMIT) as usize
+    };
+    let frontier = compute_frontier(&FrontierArgs {
         root: args.root.clone(),
         scope: args.scope.clone(),
         atlas: args.atlas.clone(),
         vaults: args.vaults.clone(),
-        limit: frontier_limit,
+        limit: args.limit.saturating_mul(6).clamp(32, 192),
         at: args.at.clone(),
-    };
-    let frontier = compute_frontier(&frontier_args)?;
+    })?;
     let mut all_candidates = frontier.near_bridge_sparks.clone();
     if let Some(code_vault) = args.code_vault.as_deref() {
         all_candidates.extend(collect_platonic_sparks(
@@ -860,34 +940,28 @@ fn run_sparks_scan(args: SparksScanArgs) -> Result<serde_json::Value, ExploreErr
     let state_path = args.state_file.unwrap_or_else(default_state_path);
     let mut state = load_state(&state_path)?;
     let now_secs = now_epoch_secs();
-
     let (sparks, suppressed_count) = filter_delta_sparks(
         &all_candidates,
         &frontier.revision,
         &state,
-        now_secs,
-        args.include_seen,
-        limit,
-        max_per_key,
+        DeltaFilterOptions {
+            now_secs,
+            include_seen: args.include_seen,
+            limit,
+            max_per_key,
+            max_per_kind,
+        },
     );
     let new_count = sparks.iter().filter(|s| s.is_new).count();
-
     if args.record_seen {
-        state.last_vault_revision = Some(frontier.revision.clone());
-        for spark in &sparks {
-            if state.entries.len() >= MAX_STATE_ENTRIES
-                && !state.entries.contains_key(&spark.spark_id)
-            {
-                break;
-            }
-            state
-                .entries
-                .entry(spark.spark_id.clone())
-                .or_insert_with(|| entry_from_surfaced(spark, &frontier.revision, now_secs));
-        }
-        save_state(&state_path, &state)?;
+        record_seen_sparks(
+            &state_path,
+            &mut state,
+            &frontier.revision,
+            &sparks,
+            now_secs,
+        )?;
     }
-
     let report = SparksScanReport {
         vault: frontier.vault,
         revision: frontier.revision,
@@ -997,6 +1071,41 @@ fn build_accepted_spark_relation(
     }
 }
 
+fn resolve_target_ref(
+    workspace: &mneme_store::Workspace,
+    scope: &mneme_core::ScopeId,
+    entry: &SparkTriageEntry,
+    drafts: &mut Vec<mneme_store::RecordDraft>,
+) -> Result<mneme_core::Reference, ExploreError> {
+    if entry.left_vault != entry.right_vault {
+        let locator = format!(
+            "mneme-vault:{}:{}",
+            entry.right_scope, entry.right_record_id
+        );
+        let stub_id =
+            mneme_core::RecordId::from_bytes(sha256_bytes_16(&format!("spark-stub:{locator}")));
+        if workspace
+            .current_record(stub_id)
+            .map_err(store_error)?
+            .is_none()
+        {
+            let label = format!("[{}] {}", entry.right_vault, entry.right_label);
+            drafts.push(build_stub_entity_draft(stub_id, scope, &locator, &label));
+        }
+        return Ok(mneme_core::Reference::local(
+            stub_id,
+            mneme_core::RecordKind::Entity,
+        ));
+    }
+    let right_id = mneme_core::RecordId::from_hex(&entry.right_record_id)
+        .map_err(|err| ExploreError::Message(format!("invalid right record id: {err}")))?;
+    let to_kind = workspace
+        .current_record(right_id)
+        .map_err(store_error)?
+        .map_or(mneme_core::RecordKind::Entity, |rec| rec.kind);
+    Ok(mneme_core::Reference::local(right_id, to_kind))
+}
+
 fn materialize_accepted_spark(
     root: &Path,
     entry: &SparkTriageEntry,
@@ -1018,35 +1127,8 @@ fn materialize_accepted_spark(
         .current_record(from_id)
         .map_err(store_error)?
         .map_or(mneme_core::RecordKind::Entity, |rec| rec.kind);
-
     let mut drafts = Vec::new();
-    let cross_vault = entry.left_vault != entry.right_vault;
-    let to_ref = if cross_vault {
-        let locator = format!(
-            "mneme-vault:{}:{}",
-            entry.right_scope, entry.right_record_id
-        );
-        let stub_id =
-            mneme_core::RecordId::from_bytes(sha256_bytes_16(&format!("spark-stub:{locator}")));
-        if workspace
-            .current_record(stub_id)
-            .map_err(store_error)?
-            .is_none()
-        {
-            let label = format!("[{}] {}", entry.right_vault, entry.right_label);
-            drafts.push(build_stub_entity_draft(stub_id, &scope, &locator, &label));
-        }
-        mneme_core::Reference::local(stub_id, mneme_core::RecordKind::Entity)
-    } else {
-        let right_id = mneme_core::RecordId::from_hex(&entry.right_record_id)
-            .map_err(|err| ExploreError::Message(format!("invalid right record id: {err}")))?;
-        let to_kind = workspace
-            .current_record(right_id)
-            .map_err(store_error)?
-            .map_or(mneme_core::RecordKind::Entity, |rec| rec.kind);
-        mneme_core::Reference::local(right_id, to_kind)
-    };
-
+    let to_ref = resolve_target_ref(&workspace, &scope, entry, &mut drafts)?;
     let rel_draft = build_accepted_spark_relation(
         entry,
         &scope,
@@ -1055,11 +1137,11 @@ fn materialize_accepted_spark(
         actor,
     );
     let rel_id = rel_draft.record_id;
-    let already_exists = workspace
+    if workspace
         .current_record(rel_id)
         .map_err(store_error)?
-        .is_some();
-    if already_exists {
+        .is_some()
+    {
         return Ok(serde_json::json!({
             "committed": false,
             "alreadyExists": true,
@@ -1068,13 +1150,12 @@ fn materialize_accepted_spark(
         }));
     }
     drafts.push(rel_draft);
-    let idempotency = format!("spark-accept:{}", entry.spark_id);
     let commit = workspace
         .commit(mneme_store::CommitCommand {
             base: base_rev,
             actor: actor.to_owned(),
             scope,
-            idempotency_key: idempotency,
+            idempotency_key: format!("spark-accept:{}", entry.spark_id),
             records: drafts,
             source_blobs: Vec::new(),
             publications: Vec::new(),
@@ -1186,298 +1267,5 @@ fn run_sparks_status(args: SparksStatusArgs) -> Result<serde_json::Value, Explor
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-
-    fn sample_spark(kind: &'static str, key: &str, left: &str, right: &str) -> NearBridgeSpark {
-        NearBridgeSpark {
-            kind,
-            bridge_key: key.to_owned(),
-            score: 5.5,
-            left: SparkEndpoint {
-                vault: "primary".to_owned(),
-                scope: "project:a".to_owned(),
-                record_id: left.to_owned(),
-                label: format!("Left {left}"),
-            },
-            right: SparkEndpoint {
-                vault: "peer".to_owned(),
-                scope: "project:b".to_owned(),
-                record_id: right.to_owned(),
-                label: format!("Right {right}"),
-            },
-            reason: "test bridge".to_owned(),
-        }
-    }
-
-    #[test]
-    fn diversity_cap_prevents_single_bridge_key_monopoly() {
-        let candidates = vec![
-            sample_spark("cross_vault_identifier", "arXiv:1111", "a1", "b1"),
-            sample_spark("cross_vault_identifier", "arXiv:1111", "a2", "b2"),
-            sample_spark("cross_vault_identifier", "arXiv:1111", "a3", "b3"),
-            sample_spark("cross_vault_identifier", "arXiv:2222", "a4", "b4"),
-            sample_spark("platonic_theory_code", "semiring", "c1", "d1"),
-        ];
-        let state = SparksStateFile::default();
-        let (surfaced, _) = filter_delta_sparks(&candidates, "rev-1", &state, 1000, false, 8, 2);
-        let key1_count = surfaced
-            .iter()
-            .filter(|s| s.bridge_key == "arXiv:1111")
-            .count();
-        assert_eq!(key1_count, 2);
-        assert_eq!(surfaced.len(), 4);
-    }
-
-    #[test]
-    fn spark_id_is_symmetric_and_deterministic() {
-        let s1 = sample_spark("cross_vault_term", "datalog", "aaa", "bbb");
-        let mut s2 = s1.clone();
-        std::mem::swap(&mut s2.left, &mut s2.right);
-        assert_eq!(deterministic_spark_id(&s1), deterministic_spark_id(&s2));
-        assert!(deterministic_spark_id(&s1).starts_with("spk_"));
-    }
-
-    #[test]
-    fn dismiss_suppresses_at_same_revision_and_reinstates_on_new_revision() {
-        let spark = sample_spark("swanson_abc_bridge", "mediator-x", "111", "222");
-        let entry = SparkTriageEntry {
-            spark_id: deterministic_spark_id(&spark),
-            status: "dismissed".to_owned(),
-            vault_revision: "rev-1".to_owned(),
-            bridge_key: spark.bridge_key,
-            kind: spark.kind.to_owned(),
-            left_label: spark.left.label,
-            right_label: spark.right.label,
-            left_vault: "primary".to_owned(),
-            left_scope: "project:a".to_owned(),
-            left_record_id: "111".to_owned(),
-            right_vault: "peer".to_owned(),
-            right_scope: "project:b".to_owned(),
-            right_record_id: "222".to_owned(),
-            updated_epoch_secs: 1000,
-            defer_until_epoch_secs: None,
-            note: None,
-        };
-        assert!(should_suppress(&entry, "rev-1", 1010, false));
-        assert!(!should_suppress(&entry, "rev-2", 1010, false));
-    }
-
-    #[test]
-    fn defer_respects_cooldown_window_and_inbox_renders_triage_commands() {
-        let spark = sample_spark("tension_bridge", "semiring+datalog", "111", "222");
-        let id = deterministic_spark_id(&spark);
-        let entry = SparkTriageEntry {
-            spark_id: id.clone(),
-            status: "deferred".to_owned(),
-            vault_revision: "rev-1".to_owned(),
-            bridge_key: spark.bridge_key.clone(),
-            kind: spark.kind.to_owned(),
-            left_label: spark.left.label.clone(),
-            right_label: spark.right.label.clone(),
-            left_vault: "primary".to_owned(),
-            left_scope: "project:a".to_owned(),
-            left_record_id: "111".to_owned(),
-            right_vault: "peer".to_owned(),
-            right_scope: "project:b".to_owned(),
-            right_record_id: "222".to_owned(),
-            updated_epoch_secs: 1000,
-            defer_until_epoch_secs: Some(2000),
-            note: None,
-        };
-        assert!(should_suppress(&entry, "rev-1", 1500, false));
-        assert!(!should_suppress(&entry, "rev-1", 2500, false));
-
-        let report = SparksScanReport {
-            vault: "/tmp/v".to_owned(),
-            revision: "rev-1".to_owned(),
-            state_file: "/tmp/s.json".to_owned(),
-            inbox_adoc: None,
-            total_candidates: 1,
-            suppressed_count: 0,
-            new_count: 1,
-            sparks: vec![SurfacedSpark {
-                spark_id: id.clone(),
-                is_new: true,
-                kind: spark.kind.to_owned(),
-                bridge_key: spark.bridge_key,
-                score: spark.score,
-                left: spark.left,
-                right: spark.right,
-                reason: spark.reason,
-            }],
-            tension_hotspot_count: 1,
-            unbound_gold_count: 2,
-        };
-        let adoc = render_inbox_adoc(&report);
-        assert!(adoc.contains(&format!(
-            "mneme explore sparks triage accept {id} --workspace /tmp/v"
-        )));
-        assert!(adoc.contains("tension_bridge"));
-    }
-
-    #[test]
-    fn tension_bridge_filters_generic_boilerplate_and_admits_rare_terms()
-    -> Result<(), Box<dyn std::error::Error>> {
-        let scope = parse_scope_id("user:bookmarks")?;
-        let make_doc = |id: u8, title: &str, terms: &[&str]| PeerDocLite {
-            record_id: mneme_core::RecordId::from_bytes([id; 16]),
-            scope: scope.clone(),
-            title: title.to_owned(),
-            terms: terms.iter().map(|t| ((*t).to_owned(), 1u32)).collect(),
-            external_ids: BTreeSet::new(),
-        };
-        let mut docs: Vec<PeerDocLite> = (1..=12)
-            .map(|i| make_doc(i, "Generic Agent Note", &["agent", "final", "spark"]))
-            .collect();
-        docs.push(make_doc(
-            99,
-            "Provenance Semiring Contraction",
-            &["hansson", "semiring", "contraction"],
-        ));
-        let peers = vec![PeerSnapshot {
-            name: "x-bookmarks".to_owned(),
-            entities: Vec::new(),
-            docs,
-        }];
-        let hotspots = vec![
-            TensionHotspot {
-                record_id: "01".repeat(16),
-                scope: "project:rsi".to_owned(),
-                subject: "s1".to_owned(),
-                subject_label: Some("Wave S3 Agent Spark".to_owned()),
-                predicate: "final-verdict".to_owned(),
-                lifecycle: "accepted".to_owned(),
-                argumentation_status: "in".to_owned(),
-                independent_supports: 1,
-                shared_ancestry: false,
-                defeater_count: 0,
-                conflict_group_size: 1,
-                score: 1.5,
-                kinds: vec!["low_corroboration"],
-                reasons: vec!["low corroboration".to_owned()],
-            },
-            TensionHotspot {
-                record_id: "02".repeat(16),
-                scope: "project:rsi".to_owned(),
-                subject: "s2".to_owned(),
-                subject_label: Some("Hansson Semiring Contraction".to_owned()),
-                predicate: "soundness".to_owned(),
-                lifecycle: "accepted".to_owned(),
-                argumentation_status: "contested".to_owned(),
-                independent_supports: 1,
-                shared_ancestry: false,
-                defeater_count: 1,
-                conflict_group_size: 2,
-                score: 2.0,
-                kinds: vec!["disputed"],
-                reasons: vec!["open defeater".to_owned()],
-            },
-        ];
-        let mut out = BTreeMap::new();
-        collect_tension_bridge_sparks("primary", &hotspots, &peers, &mut out);
-        assert_eq!(out.len(), 1, "boilerplate tension should be filtered out");
-        let spark = out.values().next().ok_or("missing rare tension bridge")?;
-        assert_eq!(spark.right.label, "Provenance Semiring Contraction");
-        Ok(())
-    }
-
-    #[test]
-    fn swanson_abc_discovers_unlinked_two_hop_bridge() -> Result<(), Box<dyn std::error::Error>> {
-        let scope_a = parse_scope_id("project:alpha")?;
-        let scope_b = parse_scope_id("project:beta")?;
-        let id_a = mneme_core::RecordId::from_bytes([1u8; 16]);
-        let id_m = mneme_core::RecordId::from_bytes([2u8; 16]);
-        let id_c = mneme_core::RecordId::from_bytes([3u8; 16]);
-        let rev = mneme_core::RevisionId::from_bytes([9u8; 16]);
-        let ent =
-            |record_id, scope: &mneme_core::ScopeId, label: &str| mneme_store::EntityMetadata {
-                record_id,
-                revision_id: rev,
-                scope: scope.clone(),
-                entity_type: "concept".to_owned(),
-                label: label.to_owned(),
-                external_id: None,
-            };
-        let entities = vec![
-            ent(id_a, &scope_a, "Alpha Theorem"),
-            ent(id_m, &scope_a, "Shared Mediator"),
-            ent(id_c, &scope_b, "Beta Kernel"),
-        ];
-        let rel = |rid: u8, from_id, to_id| mneme_store::RelationMetadata {
-            record_id: mneme_core::RecordId::from_bytes([rid; 16]),
-            revision_id: rev,
-            scope: scope_a.clone(),
-            relation_type: "relates".to_owned(),
-            from_id: Some(from_id),
-            to_id: Some(to_id),
-        };
-        let relations = vec![rel(10, id_a, id_m), rel(11, id_m, id_c)];
-        let mut linked = BTreeSet::new();
-        linked.insert((id_a, id_m));
-        linked.insert((id_m, id_a));
-        linked.insert((id_m, id_c));
-        linked.insert((id_c, id_m));
-
-        let mut out = BTreeMap::new();
-        collect_swanson_abc_sparks("primary", None, &entities, &relations, &linked, &mut out);
-        assert_eq!(out.len(), 1);
-        let spark = out.values().next().ok_or("missing swanson spark")?;
-        assert_eq!(spark.kind, "swanson_abc_bridge");
-        assert_eq!(spark.bridge_key, "Shared Mediator");
-        Ok(())
-    }
-
-    #[test]
-    fn materialize_accepted_spark_commits_durable_relation_idempotently()
-    -> Result<(), Box<dyn std::error::Error>> {
-        let tmp = tempfile::tempdir()?;
-        let scope = parse_scope_id("project:demo")?;
-        let left_id = mneme_core::RecordId::from_bytes([7u8; 16]);
-        let mut ws =
-            mneme_store::Workspace::create(tmp.path(), mneme_store::WorkspaceConfig::default())?;
-        let base = ws.current_revision()?;
-        ws.commit(mneme_store::CommitCommand {
-            base,
-            actor: "test".to_owned(),
-            scope: scope.clone(),
-            idempotency_key: "seed-left".to_owned(),
-            records: vec![build_stub_entity_draft(
-                left_id,
-                &scope,
-                "local:doc1",
-                "Local Doc",
-            )],
-            source_blobs: Vec::new(),
-            publications: Vec::new(),
-            import_candidates: Vec::new(),
-            retention: None,
-        })?;
-        drop(ws);
-
-        let entry = SparkTriageEntry {
-            spark_id: "spk_1122334455667788".to_owned(),
-            status: "accepted".to_owned(),
-            vault_revision: base.to_hex(),
-            bridge_key: "arXiv:2605.15156".to_owned(),
-            kind: "cross_vault_identifier".to_owned(),
-            left_label: "Local Doc".to_owned(),
-            right_label: "MeMo Paper".to_owned(),
-            left_vault: "primary".to_owned(),
-            left_scope: "project:demo".to_owned(),
-            left_record_id: left_id.to_hex(),
-            right_vault: "x-bookmarks".to_owned(),
-            right_scope: "user:bookmarks".to_owned(),
-            right_record_id: "0a".repeat(16),
-            updated_epoch_secs: 1000,
-            defer_until_epoch_secs: None,
-            note: None,
-        };
-        let first = materialize_accepted_spark(tmp.path(), &entry, "human")?;
-        assert_eq!(first["committed"], true);
-        let second = materialize_accepted_spark(tmp.path(), &entry, "human")?;
-        assert_eq!(second["committed"], false);
-        assert_eq!(second["alreadyExists"], true);
-        Ok(())
-    }
-}
+#[path = "sparks_tests.rs"]
+mod tests;
