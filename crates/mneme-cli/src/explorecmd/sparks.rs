@@ -707,10 +707,13 @@ fn collect_platonic_sparks(
         });
     }
     for res in report.theory_code_resonance {
-        let key = if res.matched_terms.is_empty() {
+        let mut ranked_terms = res.matched_terms.clone();
+        ranked_terms.sort_by(|a, b| b.len().cmp(&a.len()).then_with(|| a.cmp(b)));
+        ranked_terms.truncate(3);
+        let key = if ranked_terms.is_empty() {
             res.cluster_kind.clone()
         } else {
-            res.matched_terms.join("+")
+            ranked_terms.join("+")
         };
         out.push(NearBridgeSpark {
             kind: "platonic_theory_code",

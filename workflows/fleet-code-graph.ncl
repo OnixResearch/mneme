@@ -208,7 +208,7 @@ let condition_config = fun id branches => {
       false,
     shell_config
       4
-      "MNEME=\"${MNEME_BIN:-/home/brittonr/.local/bin/mneme}\"; VAULT=\"${MNEME_CODE_VAULT:-$HOME/.local/share/mneme-fleet-code}\"; ATLAS=\"${MNEME_ATLAS:-$HOME/.config/mneme/vaults.json}\"; OUT=$(\"$MNEME\" explore platonic \"$VAULT\" --atlas \"$ATLAS\" --limit 16 --json); if printf '%s' \"$OUT\" | grep -q '\"earnedPlatonicForms\": \\[\\]'; then printf '{\"status\":\"clean\",\"platonic\":%s}\\n' \"$OUT\"; else printf '{\"status\":\"has_findings\",\"platonic\":%s}\\n' \"$OUT\"; fi"
+      "MNEME=\"${MNEME_BIN:-/home/brittonr/.local/bin/mneme}\"; VAULT=\"${MNEME_CODE_VAULT:-$HOME/.local/share/mneme-fleet-code}\"; ATLAS=\"${MNEME_ATLAS:-$HOME/.config/mneme/vaults.json}\"; OUT=$(\"$MNEME\" explore platonic \"$VAULT\" --atlas \"$ATLAS\" --limit 16 --json); if printf '%s' \"$OUT\" | grep -q '\"earned_platonic_forms\": \\[\\]'; then printf '{\"status\":\"clean\",\"platonic\":%s}\\n' \"$OUT\"; else printf '{\"status\":\"has_findings\",\"platonic\":%s}\\n' \"$OUT\"; fi"
       120
       false,
     condition_config
@@ -219,7 +219,7 @@ let condition_config = fun id branches => {
       ],
     shell_config
       6
-      "REPORT=$(cat); STATE_DIR=\"$HOME/.local/state/mneme\"; mkdir -p \"$STATE_DIR\"; printf '%s\\n' \"$REPORT\" > \"$STATE_DIR/fleet-platonic-latest.json\"; printf '{\"status\":\"platonic_digest_written\",\"path\":\"%s/fleet-platonic-latest.json\"}\\n' \"$STATE_DIR\""
+      "REPORT=$(cat); STATE_DIR=\"$HOME/.local/state/mneme\"; ASPEN=\"${ASPEN_BIN:-/home/brittonr/.local/bin/aspen}\"; ASPEN_STATE=\"${ASPEN_RISING_TIDE_ROOT:-$HOME/.local/state/aspen-rising-tide}\"; mkdir -p \"$STATE_DIR\" \"$ASPEN_STATE\"; OUT_FILE=\"$STATE_DIR/fleet-platonic-latest.json\"; printf '%s\\n' \"$REPORT\" > \"$OUT_FILE\"; if [ -x \"$ASPEN\" ]; then REV=$(git -C \"${ONIX_GIT_ROOT:-$HOME/git/OnixResearch}/mneme\" rev-parse HEAD 2>/dev/null || echo unknown); GEN=$(b3sum --no-names \"$OUT_FILE\" 2>/dev/null || sha256sum \"$OUT_FILE\" | cut -d' ' -f1); \"$ASPEN\" rising-tide emit --state-root \"$ASPEN_STATE\" --repo OnixResearch/mneme --git-rev \"$REV\" --host \"$(hostname)\" --arch \"$(uname -m)\" --generation-blake3 \"$GEN\" --provenance mneme-platonic-fleet-code --status pass --non-claim 'advisory-platonic-seams-only' --json >/dev/null 2>&1 || true; fi; printf '{\"status\":\"platonic_digest_written\",\"path\":\"%s\",\"aspen_state\":\"%s\"}\\n' \"$OUT_FILE\" \"$ASPEN_STATE\""
       30
       true,
     shell_config

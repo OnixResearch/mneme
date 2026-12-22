@@ -1210,10 +1210,10 @@ fn collect_peer_vault_items(
     ) else {
         return;
     };
-    let Ok(status) = workspace.status() else {
-        return;
-    };
-    if status.record_count > super::platonic_indexed::INDEXED_PLATONIC_THRESHOLD {
+    if workspace
+        .status()
+        .is_ok_and(|s| s.record_count > super::platonic_indexed::INDEXED_PLATONIC_THRESHOLD)
+    {
         return;
     }
     let Ok(snapshot) = workspace.snapshot() else {
@@ -1237,13 +1237,29 @@ fn collect_peer_vault_items(
                 let title = payload_str(rec, "title").unwrap_or("").to_owned();
                 let body = extract_ref_target(rec, "source-revision")
                     .and_then(|sid| sources.get(&sid).copied())
-                    .and_then(|s| read_retained_snippet(vault_path, s))
+                    .and_then(|s| {
+                        super::platonic_indexed::read_retained_snippet(
+                            vault_path,
+                            s,
+                            MAX_PEER_DOC_BYTES,
+                        )
+                    })
                     .unwrap_or_default();
-                Some(("document", title, body))
+                let is_catalog =
+                    body.contains(":tags: repo-card") || body.contains(":tags: fleet-catalog");
+                (!is_catalog).then_some(("document", title, body))
             }
-            RecordKind::Entity => payload_str(rec, "label")
-                .filter(|l| !l.is_empty())
-                .map(|label| ("entity", label.to_owned(), entity_summary_text(rec))),
+            RecordKind::Entity => {
+                payload_str(rec, "label")
+                    .filter(|l| !l.is_empty())
+                    .map(|label| {
+                        (
+                            "entity",
+                            label.to_owned(),
+                            super::platonic_indexed::entity_summary_text(rec),
+                        )
+                    })
+            }
             RecordKind::Assertion => {
                 let pred = payload_sym(rec, "predicate").unwrap_or("");
                 let val = payload_str(rec, "value").unwrap_or("");
@@ -1263,35 +1279,6 @@ fn collect_peer_vault_items(
             added = added.saturating_add(1);
         }
     }
-}
-
-fn read_retained_snippet(vault_path: &Path, src: &RecordEnvelope) -> Option<String> {
-    let val = src.payload.get("content")?;
-    let mneme_core::SourceContent::Retained(ret) =
-        mneme_core::SourceContent::from_value(val, &mneme_core::Path::root()).ok()?
-    else {
-        return None;
-    };
-    let bytes = mneme_store::payload::read(vault_path, ret.digest()).ok()?;
-    Some(String::from_utf8_lossy(&bytes[..bytes.len().min(MAX_PEER_DOC_BYTES)]).into_owned())
-}
-
-fn entity_summary_text(rec: &RecordEnvelope) -> String {
-    let Some(props) = rec.payload.get("properties").and_then(Value::as_dictionary) else {
-        return String::new();
-    };
-    props
-        .iter()
-        .filter_map(|(k, v)| {
-            matches!(
-                k.as_symbol().map(Symbol::as_str),
-                Some("summary" | "description" | "notes" | "topic" | "abstract")
-            )
-            .then(|| v.as_string())
-            .flatten()
-        })
-        .collect::<Vec<_>>()
-        .join(" ")
 }
 
 fn make_peer_item(

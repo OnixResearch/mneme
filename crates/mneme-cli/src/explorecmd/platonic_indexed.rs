@@ -113,6 +113,43 @@ fn collect_platonic_relation_ids(
     Ok(())
 }
 
+pub(super) fn read_retained_snippet(
+    vault_path: &std::path::Path,
+    src: &RecordEnvelope,
+    max_bytes: usize,
+) -> Option<String> {
+    let val = src.payload.get("content")?;
+    let mneme_core::SourceContent::Retained(ret) =
+        mneme_core::SourceContent::from_value(val, &mneme_core::Path::root()).ok()?
+    else {
+        return None;
+    };
+    let bytes = mneme_store::payload::read(vault_path, ret.digest()).ok()?;
+    Some(String::from_utf8_lossy(&bytes[..bytes.len().min(max_bytes)]).into_owned())
+}
+
+pub(super) fn entity_summary_text(rec: &RecordEnvelope) -> String {
+    let Some(props) = rec
+        .payload
+        .get("properties")
+        .and_then(mneme_core::Value::as_dictionary)
+    else {
+        return String::new();
+    };
+    props
+        .iter()
+        .filter_map(|(k, v)| {
+            matches!(
+                k.as_symbol().map(mneme_core::Symbol::as_str),
+                Some("summary" | "description" | "notes" | "topic" | "abstract")
+            )
+            .then(|| v.as_string())
+            .flatten()
+        })
+        .collect::<Vec<_>>()
+        .join(" ")
+}
+
 fn fetch_scoped_records(
     workspace: &Workspace,
     scope: Option<&ScopeId>,
