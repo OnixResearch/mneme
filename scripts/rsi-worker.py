@@ -100,8 +100,8 @@ HARD RULES (fail-closed):
    - Specifically for `perf:explore-eig`: inspect `crates/mneme-cli/src/explorecmd/frontier.rs` (`load_peer_snapshots`, `open_peer_snapshot`, `compute_frontier`), `crates/mneme-cli/src/explorecmd/eig.rs`, and `crates/mneme-cli/src/explorecmd/platonic.rs`.
    - Use `std::thread::scope` to parallelize independent read-only peer vault scans in `load_peer_snapshots` AND/OR parallelize `compute_frontier` + `analyze_platonic` in `eig.rs` (collecting results in deterministic sorted order so output is 100% identical!) AND skip scanning `multi-repo-code-graph` entity dumps needlessly if they contribute zero prose/entity bridges.
 5. Respect all repo policies: 0 bug-class `#[allow(...)]` suppressions, production files <= 1,500 LoC (or within `scripts/loc-ceilings.json`), new functions <= 65 lines.
-6. Be fast and surgical: do NOT run full `cargo clippy` or release builds yourself — run ONLY `CARGO_TARGET_DIR="{REPO_ROOT}/target" cargo check --locked -p mneme-cli --lib` once to verify compilation, then immediately finish! The RSI harness itself runs `rustfmt`, `clippy -D warnings`, all unit tests, `cargo-octet guard`, `check-repo-policy`, release build, and the locked head-to-head race.
-7. Leave your changes uncommitted in the worktree (do NOT run `git commit` or `git push`).
+6. Be fast and surgical: you have read/edit/write/grep/find tools only (no bash). Read `crates/mneme-cli/src/explorecmd/frontier.rs` and `eig.rs`, apply ONE clean, compiling, well-typed Rust optimization, and finish immediately! The RSI harness itself runs `rustfmt`, `cargo clippy -D warnings`, all unit tests, `cargo-octet guard`, `check-repo-policy`, release build, and the locked head-to-head race.
+7. Do NOT modify any file outside `crates/*.rs`.
 """
 
 
@@ -193,7 +193,7 @@ def main() -> int:
                 "/home/brittonr/.nix-profile/bin/omp",
                 "--no-session",
                 "--no-tools",
-                "--tools=read,edit,write,bash,grep,find",
+                "--tools=read,edit,write,grep,find",
                 "--no-lsp",
                 "--no-pty",
                 "-p",
@@ -203,11 +203,11 @@ def main() -> int:
 
         base_sha = run(["git", "rev-parse", "HEAD"], cwd=wt_dir).stdout.strip()
         try:
-            agent_res = run(agent_cmd, cwd=wt_dir, env=cargo_env, stdin_text=agent_stdin, timeout=360.0)
+            agent_res = run(agent_cmd, cwd=wt_dir, env=cargo_env, stdin_text=agent_stdin, timeout=480.0)
         except subprocess.TimeoutExpired as exc:
             log_tail = ((exc.stdout or "") if isinstance(exc.stdout, str) else "")[-500:]
-            record_outcome(target_id, kind, "no-go", f"agent timed out after 360s: {log_tail[:120]}", {})
-            print(json.dumps({"status": "FAIL", "stage": "agent_timeout", "timeoutSecs": 360, "tail": log_tail}))
+            record_outcome(target_id, kind, "no-go", f"agent timed out after 480s: {log_tail[:120]}", {})
+            print(json.dumps({"status": "FAIL", "stage": "agent_timeout", "timeoutSecs": 480, "tail": log_tail}))
             return 1
         if agent_res.returncode != 0:
             err = (agent_res.stderr or agent_res.stdout).strip()[-500:]
