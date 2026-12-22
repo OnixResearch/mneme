@@ -180,22 +180,17 @@ def main() -> int:
         agent_cmd_override = os.environ.get("MNEME_RSI_AGENT_CMD", "").strip()
         if agent_cmd_override:
             agent_cmd = shlex.split(agent_cmd_override)
+            agent_stdin: str | None = prompt
         else:
             agent_cmd = [
-                "/run/current-system/sw/bin/codex",
-                "exec",
-                "-C",
-                str(wt_dir),
-                "-c",
-                'model_reasoning_effort="high"',
-                "-c",
-                "features.code_mode=false",
-                "--dangerously-bypass-approvals-and-sandbox",
-                "-",
+                "/home/brittonr/.nix-profile/bin/omp",
+                "-p",
+                prompt,
             ]
+            agent_stdin = None
 
         base_sha = run(["git", "rev-parse", "HEAD"], cwd=wt_dir).stdout.strip()
-        agent_res = run(agent_cmd, cwd=wt_dir, env=cargo_env, stdin_text=prompt, timeout=600.0)
+        agent_res = run(agent_cmd, cwd=wt_dir, env=cargo_env, stdin_text=agent_stdin, timeout=600.0)
         if agent_res.returncode != 0:
             err = (agent_res.stderr or agent_res.stdout).strip()[-500:]
             record_outcome(target_id, kind, "no-go", f"agent exited {agent_res.returncode}: {err}", {})
