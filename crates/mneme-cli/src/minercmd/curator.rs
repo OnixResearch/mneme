@@ -1047,9 +1047,23 @@ fn push_cross_vault_spark(
     if spark.kind == "tension_bridge" {
         return Ok(false);
     }
-    let Ok(from_id) = mneme_core::RecordId::from_hex(&spark.left.record_id) else {
+    let Ok(raw_from_id) = mneme_core::RecordId::from_hex(&spark.left.record_id) else {
         return Ok(false);
     };
+    let from_id = ctx
+        .documents
+        .inputs
+        .iter()
+        .find(|doc| doc.document_id == raw_from_id || doc.entity_id == raw_from_id)
+        .map_or(raw_from_id, |doc| doc.entity_id);
+    if ctx
+        .workspace
+        .current_record(from_id)
+        .map_err(store_error)?
+        .is_none()
+    {
+        return Ok(false);
+    }
     let truncated_right: String = spark.right.label.chars().take(140).collect();
     let bridge_locator = format!(
         "mneme-vault:{}:{}",
