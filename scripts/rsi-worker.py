@@ -100,7 +100,7 @@ HARD RULES (fail-closed):
 4. Achieve a REAL >= 15% wall-clock speedup on `{target_id}` with ONE focused, surgical edit (aim for <= 8 tool calls total!):
    - For `perf:explore-eig`: read ONLY `crates/mneme-cli/src/explorecmd/frontier.rs` around `load_peer_snapshots` / `open_peer_snapshot` and `crates/mneme-cli/src/explorecmd/eig.rs` around `run_eig`.
    - Parallelize `load_peer_snapshots` across peer vaults using `std::thread::scope` (sorting the resulting `Vec<PeerSnapshot>` by `name` for 100% determinism!), AND parallelize `compute_frontier` + `analyze_platonic` in `eig.rs` using `std::thread::scope`, AND skip opening peer vaults whose `role == Some("multi-repo-code-graph")` in `open_peer_snapshot` (code-vault entities are already analyzed by `analyze_platonic` + `explore impact`).
-5. Respect all repo policies: 0 bug-class `#[allow(...)]` suppressions, production files <= 1,500 LoC (or within `scripts/loc-ceilings.json`), new functions <= 65 lines.
+5. Respect all repo policies: 0 bug-class `#[allow(...)]` suppressions, NEVER use `.unwrap()` or `.expect()` (`clippy::unwrap_used` and `clippy::expect_used` are denied — handle `thread::scope` `join()` with `.ok().flatten()` or `.map_err(...)`), production files <= 1,500 LoC (or within `scripts/loc-ceilings.json`), new functions <= 65 lines.
 6. Be fast and surgical: you have read/edit/write/grep/find tools only (no bash). Read only the 2 target functions, apply the clean compiling Rust optimization, and finish immediately! The RSI harness itself runs `rustfmt`, `cargo clippy -D warnings`, all unit tests, `cargo-octet guard`, `check-repo-policy`, release build, and the locked head-to-head race.
 7. Do NOT modify any file outside `crates/*.rs`.
 """
