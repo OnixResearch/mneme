@@ -13,6 +13,7 @@
 pub mod atlas;
 pub mod atlas_note;
 pub mod counterfactual;
+pub mod eig;
 pub mod frontier;
 pub mod impact;
 pub mod peek;
@@ -80,6 +81,8 @@ pub enum Command {
     Resonance(resonance::ResonanceArgs),
     /// Compute the Epistemic Leverage Frontier (tension hotspots, near-bridge sparks, unbound gold).
     Frontier(frontier::FrontierArgs),
+    /// Compute the Expected Information Gain (EIG) Epistemic Frontier agenda across vaults, code graphs, and Aspen provenance.
+    Eig(eig::EigArgs),
     /// Simulate retracting an assertion or evidence via non-mutating Hansson kernel contraction.
     Counterfactual(counterfactual::CounterfactualArgs),
     /// Explain why a Datalog ground atom was not derived (missing witnesses and undefeated defeaters).
@@ -134,6 +137,7 @@ pub fn run(command: Command) -> Result<serde_json::Value, ExploreError> {
         Command::Atlas(args) => atlas::run_atlas(args),
         Command::Resonance(args) => resonance::run_resonance(args),
         Command::Frontier(args) => frontier::run_frontier(args),
+        Command::Eig(args) => eig::run_eig(args),
         Command::Counterfactual(args) => {
             counterfactual::compute_counterfactual(&args).map_err(ExploreError::Message)
         }
