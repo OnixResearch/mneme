@@ -1044,9 +1044,13 @@ fn push_cross_vault_spark(
     spark: &mneme_cli::explorecmd::frontier::NearBridgeSpark,
     batch: &mut CuratorBatch,
 ) -> Result<bool, crate::CliError> {
+    if spark.kind == "tension_bridge" {
+        return Ok(false);
+    }
     let Ok(from_id) = mneme_core::RecordId::from_hex(&spark.left.record_id) else {
         return Ok(false);
     };
+    let truncated_right: String = spark.right.label.chars().take(140).collect();
     let bridge_locator = format!(
         "mneme-vault:{}:{}",
         spark.right.scope, spark.right.record_id
@@ -1076,7 +1080,7 @@ fn push_cross_vault_spark(
             )),
             external_id: bridge_locator.clone(),
             entity_type: "external_document".to_owned(),
-            label: format!("[{}] {}", spark.right.vault, spark.right.label),
+            label: format!("[{}] {truncated_right}", spark.right.vault),
         });
     let mut properties = std::collections::BTreeMap::new();
     properties.insert(

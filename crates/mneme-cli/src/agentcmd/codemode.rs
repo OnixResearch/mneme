@@ -48,7 +48,7 @@ pub(super) enum DiscoveryMode {
 /// High-level functional category for progressive tool discovery.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
 #[cfg_attr(dylint_lib = "octet", octet::sealed_enum)]
-enum ToolCategory {
+pub(super) enum ToolCategory {
     Core,
     Memory,
     Context,
@@ -118,7 +118,7 @@ impl ToolCategory {
 /// Side-effect classification exposed by `mneme_search_tools`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 #[cfg_attr(dylint_lib = "octet", octet::sealed_enum)]
-enum ToolMode {
+pub(super) enum ToolMode {
     ReadOnly,
     Proposal,
     Mutation,
@@ -144,10 +144,10 @@ impl ToolMode {
 }
 
 #[derive(Clone, Copy)]
-struct ToolMeta {
-    category: ToolCategory,
-    mode: ToolMode,
-    summary: &'static str,
+pub(super) struct ToolMeta {
+    pub(super) category: ToolCategory,
+    pub(super) mode: ToolMode,
+    pub(super) summary: &'static str,
 }
 
 /// Resolve the active MCP discovery mode from CLI flags and `MNEME_MCP_CODE_MODE`.
@@ -1218,7 +1218,7 @@ fn known_tool_meta(name: &str) -> Option<ToolMeta> {
             mode: ToolMode::ReadOnly,
             summary: "Audit Conservation of Epistemic Warrant against grounding premises and live regime drift.",
         },
-        _ => return None,
+        _ => return super::typed::exploremcp::tool_meta(name),
     };
     Some(meta)
 }

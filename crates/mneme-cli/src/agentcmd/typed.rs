@@ -6,12 +6,16 @@
 use serde::Deserializer;
 use serde::de::{MapAccess, SeqAccess, Visitor};
 
+#[path = "exploremcp.rs"]
+pub(super) mod exploremcp;
+
 const CONTRACT_VERSION: u64 = 1;
 
 /// Whether `name` is one of this module's operation-specific tools.
 pub(super) fn is_tool(name: &str) -> bool {
     name == super::context::TOOL_NAME
         || super::reasoning::is_tool(name)
+        || exploremcp::is_tool(name)
         || matches!(
             name,
             "mneme_recall"
@@ -36,6 +40,9 @@ pub(super) fn call(
     }
     if super::reasoning::is_tool(input.name) {
         return super::reasoning::call(server, input);
+    }
+    if exploremcp::is_tool(input.name) {
+        return exploremcp::call(server, input);
     }
     // Only the regular typed tools reach the service from here.
     debug_assert_ne!(input.name, super::context::TOOL_NAME);
@@ -1018,6 +1025,7 @@ pub(super) fn tools() -> Vec<serde_json::Value> {
         super::context::tool(),
     ];
     tools.extend(super::reasoning::tools());
+    tools.extend(exploremcp::tools());
     tools
 }
 
