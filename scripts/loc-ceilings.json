@@ -40,7 +40,7 @@
     "crates/mneme-eval/src/suites/reasoning.rs": 2151,
     "crates/mneme-eval/src/suites/recall.rs": 1976,
     "crates/mneme-eval/src/suites/storage.rs": 1648,
-    "crates/mneme-eval/src/suites/ui.rs": 3280,
+    "crates/mneme-eval/src/suites/ui.rs": 3133,
     "crates/mneme-eval/src/suites/workspace.rs": 1502,
     "crates/mneme-notes/src/fence.rs": 2042
   }
