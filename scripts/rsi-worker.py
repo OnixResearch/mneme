@@ -199,7 +199,7 @@ def main() -> int:
                 "--no-pty",
                 "--no-judge",
                 "--no-spotlight",
-                "--model=anthropic/claude-sonnet-5-5",
+                "--model=openai-codex/gpt-6-luna:medium",
                 "-p",
                 prompt,
             ]
