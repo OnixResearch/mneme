@@ -48,6 +48,7 @@ def run(
         cwd=str(cwd),
         env=env,
         input=stdin_text,
+        stdin=subprocess.DEVNULL if stdin_text is None else None,
         capture_output=True,
         text=True,
         timeout=timeout,
@@ -196,6 +197,7 @@ def main() -> int:
                 "--tools=read,edit,write,grep,find",
                 "--no-lsp",
                 "--no-pty",
+                "--model=anthropic/claude-sonnet-5-5",
                 "-p",
                 prompt,
             ]
