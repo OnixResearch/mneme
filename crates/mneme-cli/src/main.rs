@@ -214,6 +214,11 @@ enum Command {
         #[command(subcommand)]
         command: mneme_cli::explorecmd::Command,
     },
+    /// Fail-closed, hash-chained Recursive Self-Improvement (`propose`, `apply-ratchet`, `record`, `status`).
+    Rsi {
+        #[command(subcommand)]
+        command: mneme_cli::rsicmd::Command,
+    },
 }
 
 #[derive(Subcommand)]
@@ -1236,6 +1241,16 @@ fn run(cli: Cli) -> Result<std::process::ExitCode, CliError> {
         Command::Explain(args) => memorycmd::run_explain(args),
         Command::Explore { command } => {
             let value = mneme_cli::explorecmd::run(command).map_err(|error| match error {
+                mneme_cli::explorecmd::ExploreError::Diagnostics(diagnostics) => {
+                    CliError::Diagnostics(diagnostics)
+                }
+                mneme_cli::explorecmd::ExploreError::Message(message) => CliError::Message(message),
+            })?;
+            print_json(&value)?;
+            Ok(std::process::ExitCode::SUCCESS)
+        }
+        Command::Rsi { command } => {
+            let value = mneme_cli::rsicmd::run(command).map_err(|error| match error {
                 mneme_cli::explorecmd::ExploreError::Diagnostics(diagnostics) => {
                     CliError::Diagnostics(diagnostics)
                 }

@@ -325,7 +325,7 @@ let merge_config = fun id merge_pol required_inputs => {
       false,
     shell_config
       2
-      "node scripts/propose-self-improve.mjs"
+      "MNEME=\"${MNEME_BIN:-/home/brittonr/.local/bin/mneme}\"; mkdir -p .runtime; OUT=$(\"$MNEME\" rsi propose \"${MNEME_PRIMARY_VAULT:-$HOME/.local/share/mneme}\" --code-vault \"${MNEME_CODE_VAULT:-$HOME/.local/share/mneme-fleet-code}\" --repo-root \"$PWD\" --atlas \"${MNEME_ATLAS:-$HOME/.config/mneme/vaults.json}\" --playbooks-vault \"$PWD/.runtime/dogfood-vault\" --aspen-state-root \"${ASPEN_RISING_TIDE_ROOT:-$HOME/.local/state/aspen-rising-tide}\"); printf '%s\\n' \"$OUT\" > .runtime/rsi-current-proposal.json; printf '%s\\n' \"$OUT\""
       policy.bounds.slice_readiness_timeout_secs
       false,
     condition_config
@@ -336,7 +336,7 @@ let merge_config = fun id merge_pol required_inputs => {
       ],
     shell_config
       4
-      "TARGET=$(cat); if [ -n \"${MNEME_SELF_IMPROVE_WORKER_CMD:-}\" ]; then printf '%s' \"$TARGET\" | bash -eu -o pipefail -c \"$MNEME_SELF_IMPROVE_WORKER_CMD\"; else printf '{\"worker_mode\":\"dry-run\",\"epistemic_layer\":\"proposed\",\"grants_acceptance\":false,\"target\":%s}\\n' \"$TARGET\"; fi"
+      "TARGET=$(cat); MNEME=\"${MNEME_BIN:-/home/brittonr/.local/bin/mneme}\"; if [ -n \"${MNEME_SELF_IMPROVE_WORKER_CMD:-}\" ]; then printf '%s' \"$TARGET\" | bash -eu -o pipefail -c \"$MNEME_SELF_IMPROVE_WORKER_CMD\"; elif printf '%s' \"$TARGET\" | grep -q '\"kind\": \"loc_ratchet\"'; then FILE=$(printf '%s' \"$TARGET\" | node -e \"const d=JSON.parse(require('fs').readFileSync(0,'utf8')); process.stdout.write(d.filePath||'');\"); if [ \"${MNEME_RSI_APPLY:-0}\" = \"1\" ]; then \"$MNEME\" rsi apply-ratchet --repo-root \"$PWD\" --file \"$FILE\"; else \"$MNEME\" rsi apply-ratchet --repo-root \"$PWD\" --file \"$FILE\" --dry-run; fi; else printf '{\"worker_mode\":\"dry-run\",\"epistemic_layer\":\"proposed\",\"grants_acceptance\":false,\"target\":%s}\\n' \"$TARGET\"; fi"
       policy.bounds.attempt_timeout_secs
       true,
     shell_config
@@ -371,12 +371,12 @@ let merge_config = fun id merge_pol required_inputs => {
       ],
     shell_config
       11
-      "VERDICT=$(cat); printf '{\"decision\":\"ratify_and_ratchet\",\"accepted\":false,\"authority\":\"requires-independent-review-or-merge-train\",\"verdict\":\"%s\"}\\n' \"$VERDICT\""
+      "MNEME=\"${MNEME_BIN:-/home/brittonr/.local/bin/mneme}\"; PROP=.runtime/rsi-current-proposal.json; TID=$(node -e \"const fs=require('fs'); const d=fs.existsSync(process.argv[1])?JSON.parse(fs.readFileSync(process.argv[1],'utf8')):{}; process.stdout.write(d.targetId||'rsi-unknown');\" \"$PROP\"); KIND=$(node -e \"const fs=require('fs'); const d=fs.existsSync(process.argv[1])?JSON.parse(fs.readFileSync(process.argv[1],'utf8')):{}; process.stdout.write(d.kind||'loc_ratchet');\" \"$PROP\"); TITLE=$(node -e \"const fs=require('fs'); const d=fs.existsSync(process.argv[1])?JSON.parse(fs.readFileSync(process.argv[1],'utf8')):{}; process.stdout.write(d.title||'Verified RSI generation');\" \"$PROP\"); \"$MNEME\" rsi record --target-id \"$TID\" --kind \"$KIND\" --verdict pass --repo-root \"$PWD\" --vault \"$PWD/.runtime/dogfood-vault\" --aspen-state-root \"${ASPEN_RISING_TIDE_ROOT:-$HOME/.local/state/aspen-rising-tide}\" --summary \"$TITLE\""
       policy.bounds.verdict_timeout_secs
       true,
     shell_config
       12
-      "VERDICT=$(cat); printf '{\"decision\":\"record_no_go_blocker\",\"accepted\":false,\"verdict\":\"%s\",\"action\":\"record defeated/no_go receipt pinned to HEAD rev for ASPIC+ reinstatement\"}\\n' \"$VERDICT\""
+      "MNEME=\"${MNEME_BIN:-/home/brittonr/.local/bin/mneme}\"; PROP=.runtime/rsi-current-proposal.json; TID=$(node -e \"const fs=require('fs'); const d=fs.existsSync(process.argv[1])?JSON.parse(fs.readFileSync(process.argv[1],'utf8')):{}; process.stdout.write(d.targetId||'rsi-unknown');\" \"$PROP\"); KIND=$(node -e \"const fs=require('fs'); const d=fs.existsSync(process.argv[1])?JSON.parse(fs.readFileSync(process.argv[1],'utf8')):{}; process.stdout.write(d.kind||'loc_ratchet');\" \"$PROP\"); \"$MNEME\" rsi record --target-id \"$TID\" --kind \"$KIND\" --verdict no_go --repo-root \"$PWD\" --summary \"Oracle gate failed; recorded fail-closed no_go blocker at HEAD\""
       policy.bounds.verdict_timeout_secs
       true,
     shell_config

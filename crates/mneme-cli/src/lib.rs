@@ -19,5 +19,6 @@ pub mod ontology;
 pub mod playbooks;
 pub mod provenance;
 pub mod recallopts;
+pub mod rsicmd;
 pub mod scopepolicy;
 pub mod watches;
