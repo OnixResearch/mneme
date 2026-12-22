@@ -445,23 +445,35 @@ fn compute_tension_hotspots(
 fn load_peer_snapshots(args: &FrontierArgs) -> Result<Vec<PeerSnapshot>, ExploreError> {
     let loaded = load_atlas_config(args.atlas.as_deref(), &args.vaults)?;
     let self_root = normalized_path(&args.root);
-    let mut snapshots = Vec::new();
     let mut seen_paths = std::collections::BTreeSet::new();
     seen_paths.insert(self_root);
 
-    for entry in &loaded.vaults {
-        let canonical = normalized_path(&entry.path);
-        if !seen_paths.insert(canonical) {
-            continue;
-        }
-        if let Some(peer) = open_peer_snapshot(entry) {
-            snapshots.push(peer);
-        }
-    }
+    let entries: Vec<_> = loaded
+        .vaults
+        .iter()
+        .filter(|entry| {
+            let canonical = normalized_path(&entry.path);
+            seen_paths.insert(canonical)
+        })
+        .collect();
+    let mut snapshots = std::thread::scope(|scope| {
+        let handles: Vec<_> = entries
+            .into_iter()
+            .map(|entry| scope.spawn(move || open_peer_snapshot(entry)))
+            .collect();
+        handles
+            .into_iter()
+            .filter_map(|handle| handle.join().ok().flatten())
+            .collect::<Vec<_>>()
+    });
+    snapshots.sort_by(|left, right| left.name.cmp(&right.name));
     Ok(snapshots)
 }
 
 fn open_peer_snapshot(entry: &AtlasVaultConfig) -> Option<PeerSnapshot> {
+    if entry.role.as_deref() == Some("multi-repo-code-graph") {
+        return None;
+    }
     let workspace = open_read_only(&entry.path).ok()?;
     let entities = query_entities_bounded(&workspace, None, MAX_ENTITIES_PER_VAULT).ok()?;
     let raw_docs = query_documents_bounded(&workspace, None, MAX_DOCUMENTS_PER_VAULT).ok()?;

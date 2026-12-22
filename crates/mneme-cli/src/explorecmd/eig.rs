@@ -115,11 +115,25 @@ pub fn compute_eig(args: &EigArgs) -> Result<EigReport, ExploreError> {
         .as_deref()
         .map(scan_aspen_provenance)
         .unwrap_or_default();
-    let mut items = collect_frontier_items(args, &prov)?;
-    if let Some(cv) = args.code_vault.as_deref() {
-        let atlas = args.atlas.as_deref();
-        items.extend(collect_platonic_items(cv, atlas, args.limit, &prov)?);
-    }
+    let (mut items, platonic_items) = std::thread::scope(|scope| {
+        let frontier = scope.spawn(|| collect_frontier_items(args, &prov));
+        let platonic = args.code_vault.as_deref().map(|cv| {
+            scope.spawn(|| collect_platonic_items(cv, args.atlas.as_deref(), args.limit, &prov))
+        });
+        let frontier = frontier
+            .join()
+            .map_err(|_| ExploreError::Message("frontier worker panicked".to_owned()))??;
+        let platonic = platonic
+            .map(|handle| {
+                handle
+                    .join()
+                    .map_err(|_| ExploreError::Message("platonic worker panicked".to_owned()))?
+            })
+            .transpose()?
+            .unwrap_or_default();
+        Ok::<_, ExploreError>((frontier, platonic))
+    })?;
+    items.extend(platonic_items);
     let total_candidates = items.len();
     items.sort_by(|a, b| {
         b.eig_score
