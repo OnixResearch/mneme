@@ -2021,3 +2021,90 @@ impl OtherService {
     );
     Ok(())
 }
+
+#[test]
+fn code_index_handles_duplicate_digest_across_languages() -> Result<(), Box<dyn std::error::Error>>
+{
+    let tmp = tempfile::tempdir()?;
+    let vault = tmp.path().join("vault");
+    let repo = tmp.path().join("repo");
+    std::fs::create_dir_all(&repo)?;
+    init_git_repo(&repo)?;
+
+    let vault_str = vault.to_str().ok_or("utf8 vault path")?;
+    let repo_str = repo.to_str().ok_or("utf8 repo path")?;
+
+    let init = run_mneme(&["workspace", "init", vault_str])?;
+    assert!(
+        init.status.success(),
+        "mneme init failed: {}",
+        String::from_utf8_lossy(&init.stderr)
+    );
+
+    // Two distinct languages sharing identical bytes (empty digest) in one commit.
+    write_file(&repo.join("src/empty.rs"), "")?;
+    write_file(&repo.join("scripts/empty.py"), "")?;
+    write_file(&repo.join("src/lib.rs"), "pub fn ping() -> u32 { 1 }\n")?;
+    run_git(&repo, &["add", "."])?;
+    run_git(&repo, &["commit", "-m", "initial duplicate-digest commit"])?;
+
+    let idx1 = run_mneme(&[
+        "code",
+        "index",
+        vault_str,
+        repo_str,
+        "--scope",
+        "project:dup",
+        "--repo",
+        "dup-repo",
+    ])?;
+    assert!(
+        idx1.status.success(),
+        "initial code index with duplicate-digest multi-language files failed: {}",
+        String::from_utf8_lossy(&idx1.stderr)
+    );
+
+    // Incremental commit adding a third language with the same bound digest.
+    write_file(&repo.join("web/empty.ts"), "")?;
+    run_git(&repo, &["add", "."])?;
+    run_git(
+        &repo,
+        &["commit", "-m", "incremental duplicate-digest file"],
+    )?;
+
+    let idx2 = run_mneme(&[
+        "code",
+        "index",
+        vault_str,
+        repo_str,
+        "--scope",
+        "project:dup",
+        "--repo",
+        "dup-repo",
+    ])?;
+    assert!(
+        idx2.status.success(),
+        "incremental code index reusing bound digest across languages failed: {}",
+        String::from_utf8_lossy(&idx2.stderr)
+    );
+
+    let ws = open_ws(&vault)?;
+    let snap = ws.snapshot()?;
+    let file_paths: std::collections::BTreeSet<&str> = entity_facts(&snap.records)?
+        .into_iter()
+        .filter(|e| e.etype == "file")
+        .filter_map(|e| prop_str(e.record, "path"))
+        .collect();
+    for expected in [
+        "src/empty.rs",
+        "scripts/empty.py",
+        "web/empty.ts",
+        "src/lib.rs",
+    ] {
+        assert!(
+            file_paths.contains(expected),
+            "expected indexed file {expected}; got {file_paths:?}"
+        );
+    }
+    Ok(())
+}

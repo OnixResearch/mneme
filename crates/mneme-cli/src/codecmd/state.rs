@@ -1,7 +1,7 @@
 //! Workspace metadata queries and existing indexed-repository state.
 
 use super::oracle;
-use super::payloads::{prop_string, retained_digest_of};
+use super::payloads::{prop_string, retained_source_of};
 
 pub(super) type RepoRecordMeta = (mneme_core::RecordId, mneme_core::RevisionId, Option<String>);
 
@@ -12,7 +12,8 @@ pub(super) struct ExistingRepoState {
     pub(super) symbols_by_file: std::collections::BTreeMap<String, Vec<mneme_core::RecordEnvelope>>,
     pub(super) relations_by_id:
         std::collections::BTreeMap<mneme_core::RecordId, mneme_core::RecordEnvelope>,
-    pub(super) bound_digests: std::collections::BTreeSet<mneme_core::ContentDigest>,
+    pub(super) bound_digests:
+        std::collections::BTreeMap<mneme_core::ContentDigest, mneme_core::Symbol>,
 }
 
 /// Borrowed inputs shared by the per-record collection steps.
@@ -168,7 +169,7 @@ fn empty_existing_state(repo_record: Option<RepoRecordMeta>) -> ExistingRepoStat
         sources_by_path: std::collections::BTreeMap::new(),
         symbols_by_file: std::collections::BTreeMap::new(),
         relations_by_id: std::collections::BTreeMap::new(),
-        bound_digests: std::collections::BTreeSet::new(),
+        bound_digests: std::collections::BTreeMap::new(),
     }
 }
 
@@ -242,8 +243,8 @@ fn collect_existing_file_source(
     if src_rec.scope != *context.scope || src_rec.kind != mneme_core::RecordKind::SourceRevision {
         return Ok(());
     }
-    if let Some(digest) = retained_digest_of(&src_rec) {
-        state.bound_digests.insert(digest);
+    if let Some((digest, media)) = retained_source_of(&src_rec) {
+        state.bound_digests.entry(digest).or_insert(media);
     }
     let rel = context.relative_source_path(&src_rec, path).to_owned();
     state.sources_by_path.insert(rel, src_rec);

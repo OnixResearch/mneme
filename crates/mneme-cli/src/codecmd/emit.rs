@@ -175,7 +175,7 @@ fn emit_source_revision(
     if let Some(unchanged) = unchanged_source(existing_src, digest)? {
         return Ok(unchanged);
     }
-    let staged = new_source_revision(plan, path, parsed, bytes, digest)?;
+    let staged = new_source_revision(plan, path, parsed, bytes, digest, &acc.staged_digests)?;
     let (src_id, src_rev) = (staged.record_id, staged.revision_id);
     stage_source_revision(staged, existing_src, bytes, plan.scope, acc);
     Ok((mneme_core::SourcePin::new(src_id, src_rev), src_rev, digest))
@@ -211,9 +211,13 @@ fn new_source_revision(
     parsed: &treesitter::ParsedFile,
     bytes: &[u8],
     digest: mneme_core::ContentDigest,
+    staged_digests: &std::collections::BTreeMap<mneme_core::ContentDigest, mneme_core::Symbol>,
 ) -> Result<StagedSource, crate::CliError> {
     let (record_id, revision_id) = source_record_ids(plan, path, digest);
-    let media_sym = mneme_core::Symbol::from(parsed.language.media_type());
+    let media_sym = staged_digests
+        .get(&digest)
+        .cloned()
+        .unwrap_or_else(|| mneme_core::Symbol::from(parsed.language.media_type()));
     let retained = retained_source(path, bytes.len(), digest, &media_sym)?;
     let payload = source_payload(plan, path, file_record_id(plan, path), retained);
     Ok(StagedSource {
@@ -305,7 +309,8 @@ fn stage_source_blob(
     media: mneme_core::Symbol,
     acc: &mut IndexAccum,
 ) {
-    if acc.staged_digests.insert(digest) {
+    if let std::collections::btree_map::Entry::Vacant(slot) = acc.staged_digests.entry(digest) {
+        slot.insert(media.clone());
         acc.source_blobs
             .push(mneme_store::SourceBlobDraft::inline(bytes.to_vec(), media));
     }

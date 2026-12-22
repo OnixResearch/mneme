@@ -501,7 +501,8 @@ fn indexed_parsed_symbol(
 pub(super) struct IndexAccum {
     pub(super) drafts: Vec<mneme_store::RecordDraft>,
     pub(super) source_blobs: Vec<mneme_store::SourceBlobDraft>,
-    pub(super) staged_digests: std::collections::BTreeSet<mneme_core::ContentDigest>,
+    pub(super) staged_digests:
+        std::collections::BTreeMap<mneme_core::ContentDigest, mneme_core::Symbol>,
     pub(super) desired_relations:
         std::collections::BTreeMap<mneme_core::RecordId, mneme_core::Payload>,
     pub(super) replaced_file_origins: std::collections::BTreeSet<String>,
@@ -519,7 +520,7 @@ struct IndexCapacity {
 
 impl IndexAccum {
     fn new(
-        staged_digests: std::collections::BTreeSet<mneme_core::ContentDigest>,
+        staged_digests: std::collections::BTreeMap<mneme_core::ContentDigest, mneme_core::Symbol>,
         capacity: IndexCapacity,
     ) -> Self {
         Self {

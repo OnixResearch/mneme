@@ -395,16 +395,24 @@ pub(super) fn prop_string<'a>(env: &'a mneme_core::RecordEnvelope, key: &str) ->
         .and_then(mneme_core::Value::as_string)
 }
 
-pub(super) fn retained_digest_of(
+pub(super) fn retained_source_of(
     env: &mneme_core::RecordEnvelope,
-) -> Option<mneme_core::ContentDigest> {
+) -> Option<(mneme_core::ContentDigest, mneme_core::Symbol)> {
     let content = env.payload.get("content").and_then(|val| {
         mneme_core::SourceContent::from_value(val, &mneme_core::Path::root()).ok()
     })?;
     match content {
-        mneme_core::SourceContent::Retained(retained) => Some(retained.digest()),
+        mneme_core::SourceContent::Retained(retained) => {
+            Some((retained.digest(), retained.media_type().clone()))
+        }
         mneme_core::SourceContent::Unavailable { .. } => None,
     }
+}
+
+pub(super) fn retained_digest_of(
+    env: &mneme_core::RecordEnvelope,
+) -> Option<mneme_core::ContentDigest> {
+    retained_source_of(env).map(|(digest, _)| digest)
 }
 
 pub(super) fn extract_ref_target(
