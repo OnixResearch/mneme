@@ -228,7 +228,13 @@ def main() -> int:
         diff_names = run(["git", "diff", "--name-only"], cwd=wt_dir).stdout.splitlines()
         staged_names = run(["git", "diff", "--cached", "--name-only"], cwd=wt_dir).stdout.splitlines()
         untracked = run(["git", "ls-files", "--others", "--exclude-standard"], cwd=wt_dir).stdout.splitlines()
-        touched = sorted({p.strip() for p in (*diff_names, *staged_names, *untracked) if p.strip()})
+        touched = sorted(
+            {
+                p.strip()
+                for p in (*diff_names, *staged_names, *untracked)
+                if p.strip() and p.strip() != "vendor" and not p.strip().startswith("vendor/")
+            }
+        )
         if not touched:
             agent_tail = (agent_res.stdout or agent_res.stderr).strip()[-600:]
             record_outcome(target_id, kind, "no-go", f"agent produced empty diff: {agent_tail[:180]}", {})
