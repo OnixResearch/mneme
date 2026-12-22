@@ -162,15 +162,15 @@ def main() -> int:
         print(json.dumps({"status": "FAIL", "stage": "worktree_add", "error": add_res.stderr.strip()}))
         return 1
 
-    # Link populated vendor submodules from canonical checkout so cargo resolves workspace path deps in worktrees.
+    # Link populated vendor tree (including nested submodules like vendor/rats/iced) from canonical checkout.
     vendor_src = REPO_ROOT / "vendor"
+    vendor_dst = wt_dir / "vendor"
     if vendor_src.is_dir():
-        for sub in vendor_src.iterdir():
-            if sub.is_dir():
-                dst = wt_dir / "vendor" / sub.name
-                if dst.is_dir() and not any(dst.iterdir()):
-                    dst.rmdir()
-                    dst.symlink_to(sub)
+        if vendor_dst.is_symlink():
+            vendor_dst.unlink()
+        elif vendor_dst.is_dir():
+            shutil.rmtree(vendor_dst)
+        vendor_dst.symlink_to(vendor_src)
 
     # Share main repo's Cargo target dir as seed? Keep isolated target inside wt_dir or shared CARGO_TARGET_DIR
     # so concurrent builds don't contend, using repo-local target/ in wt_dir (or copy deps cache via hardlink).
