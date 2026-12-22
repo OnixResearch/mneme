@@ -188,6 +188,8 @@ def main() -> int:
                 str(wt_dir),
                 "-c",
                 'model_reasoning_effort="high"',
+                "-c",
+                "features.code_mode=false",
                 "--dangerously-bypass-approvals-and-sandbox",
                 "-",
             ]
