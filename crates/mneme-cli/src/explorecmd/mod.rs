@@ -14,6 +14,7 @@ pub mod atlas;
 pub mod atlas_note;
 pub mod counterfactual;
 pub mod frontier;
+pub mod impact;
 pub mod peek;
 pub mod platonic;
 mod platonic_indexed;
@@ -85,6 +86,8 @@ pub enum Command {
     WhyNot(counterfactual::WhyNotArgs),
     /// Compute an epistemic belief weather map across a revision range.
     Timelapse(timelapse::TimelapseArgs),
+    /// Compute counterfactual pre-edit impact: symbols, callers, cut-set files, Platonic siblings, and ATMS playbook witnesses.
+    Impact(impact::ImpactArgs),
     /// Resolve a revision-pinned `mneme-passage:...` citation with HEAD drift and unified diff.
     Peek(peek::PeekArgs),
     /// Generate and optionally live-preview a portable AsciiDoc standing-query atlas note.
@@ -140,6 +143,7 @@ pub fn run(command: Command) -> Result<serde_json::Value, ExploreError> {
         Command::Timelapse(args) => {
             timelapse::compute_timelapse(&args).map_err(ExploreError::Message)
         }
+        Command::Impact(args) => impact::run_impact(&args),
         Command::Peek(args) => peek::run_peek(&args).map_err(ExploreError::Message),
         Command::AtlasNote(args) => {
             atlas_note::run_atlas_note(&args).map_err(ExploreError::Message)
