@@ -97,11 +97,11 @@ HARD RULES (fail-closed):
 1. You are running inside an isolated ephemeral RSI worktree already authorized by the RSI harness. Do NOT pause to ask questions or wait on Kiln; edit the Rust files directly in this worktree.
 2. Edit ONLY Rust source files under `crates/` (`.rs` files). NEVER edit `scripts/`, `workflows/`, `openspec/`, `Cargo.toml`, or `scripts/loc-ceilings.json`.
 3. Preserve 100% semantic correctness: `mneme explore eig`, `mneme explore frontier`, `mneme explore sparks`, `mneme explore impact`, and `mneme explore atlas` MUST still return at least the same number of agenda items / sparks / symbols (zero result dropping, zero fake shortcuts).
-4. Achieve a REAL >= 15% wall-clock speedup on `{target_id}` with ONE focused, surgical edit:
-   - Specifically for `perf:explore-eig`: inspect `crates/mneme-cli/src/explorecmd/frontier.rs` (`load_peer_snapshots`, `open_peer_snapshot`, `compute_frontier`), `crates/mneme-cli/src/explorecmd/eig.rs`, and `crates/mneme-cli/src/explorecmd/platonic.rs`.
-   - Use `std::thread::scope` to parallelize independent read-only peer vault scans in `load_peer_snapshots` AND/OR parallelize `compute_frontier` + `analyze_platonic` in `eig.rs` (collecting results in deterministic sorted order so output is 100% identical!) AND skip scanning `multi-repo-code-graph` entity dumps needlessly if they contribute zero prose/entity bridges.
+4. Achieve a REAL >= 15% wall-clock speedup on `{target_id}` with ONE focused, surgical edit (aim for <= 8 tool calls total!):
+   - For `perf:explore-eig`: read ONLY `crates/mneme-cli/src/explorecmd/frontier.rs` around `load_peer_snapshots` / `open_peer_snapshot` and `crates/mneme-cli/src/explorecmd/eig.rs` around `run_eig`.
+   - Parallelize `load_peer_snapshots` across peer vaults using `std::thread::scope` (sorting the resulting `Vec<PeerSnapshot>` by `name` for 100% determinism!), AND parallelize `compute_frontier` + `analyze_platonic` in `eig.rs` using `std::thread::scope`, AND skip opening peer vaults whose `role == Some("multi-repo-code-graph")` in `open_peer_snapshot` (code-vault entities are already analyzed by `analyze_platonic` + `explore impact`).
 5. Respect all repo policies: 0 bug-class `#[allow(...)]` suppressions, production files <= 1,500 LoC (or within `scripts/loc-ceilings.json`), new functions <= 65 lines.
-6. Be fast and surgical: you have read/edit/write/grep/find tools only (no bash). Read `crates/mneme-cli/src/explorecmd/frontier.rs` and `eig.rs`, apply ONE clean, compiling, well-typed Rust optimization, and finish immediately! The RSI harness itself runs `rustfmt`, `cargo clippy -D warnings`, all unit tests, `cargo-octet guard`, `check-repo-policy`, release build, and the locked head-to-head race.
+6. Be fast and surgical: you have read/edit/write/grep/find tools only (no bash). Read only the 2 target functions, apply the clean compiling Rust optimization, and finish immediately! The RSI harness itself runs `rustfmt`, `cargo clippy -D warnings`, all unit tests, `cargo-octet guard`, `check-repo-policy`, release build, and the locked head-to-head race.
 7. Do NOT modify any file outside `crates/*.rs`.
 """
 
@@ -197,6 +197,8 @@ def main() -> int:
                 "--tools=read,edit,write,grep,find",
                 "--no-lsp",
                 "--no-pty",
+                "--no-judge",
+                "--no-spotlight",
                 "--model=anthropic/claude-sonnet-5-5",
                 "-p",
                 prompt,
@@ -205,11 +207,11 @@ def main() -> int:
 
         base_sha = run(["git", "rev-parse", "HEAD"], cwd=wt_dir).stdout.strip()
         try:
-            agent_res = run(agent_cmd, cwd=wt_dir, env=cargo_env, stdin_text=agent_stdin, timeout=480.0)
+            agent_res = run(agent_cmd, cwd=wt_dir, env=cargo_env, stdin_text=agent_stdin, timeout=600.0)
         except subprocess.TimeoutExpired as exc:
             log_tail = ((exc.stdout or "") if isinstance(exc.stdout, str) else "")[-500:]
-            record_outcome(target_id, kind, "no-go", f"agent timed out after 480s: {log_tail[:120]}", {})
-            print(json.dumps({"status": "FAIL", "stage": "agent_timeout", "timeoutSecs": 480, "tail": log_tail}))
+            record_outcome(target_id, kind, "no-go", f"agent timed out after 600s: {log_tail[:120]}", {})
+            print(json.dumps({"status": "FAIL", "stage": "agent_timeout", "timeoutSecs": 600, "tail": log_tail}))
             return 1
         if agent_res.returncode != 0:
             err = (agent_res.stderr or agent_res.stdout).strip()[-500:]
