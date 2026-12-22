@@ -93,16 +93,18 @@ Suggested source files to inspect & optimize: {', '.join(files)}
 {fail_ctx}
 
 HARD RULES (fail-closed):
-1. Edit ONLY Rust source files under `crates/` (`.rs` files). NEVER edit `scripts/`, `workflows/`, `openspec/`, `Cargo.toml`, or `scripts/loc-ceilings.json`.
-2. Preserve 100% semantic correctness: `mneme explore eig`, `mneme explore frontier`, `mneme explore sparks`, `mneme explore impact`, and `mneme explore atlas` MUST still return the exact same number of agenda items / sparks / symbols (zero result dropping, zero fake shortcuts).
-3. Achieve a REAL >= 15% wall-clock speedup on `{target_id}` (for `perf:explore-eig`, inspect why `compute_frontier` takes ~13s across the 7-vault Atlas — e.g. reading every document body in peer vaults sequentially or scanning redundant code-graph vault entities in `open_peer_snapshot`, or redundant I/O — and optimize cleanly with zero unsafe code and full determinism!).
-4. Respect all repo policies: 0 bug-class `#[allow(...)]` suppressions, production files <= 1,500 LoC (or within `scripts/loc-ceilings.json`), new functions <= 65 lines.
-5. Before finishing, verify in this worktree with:
-   export CARGO_TARGET_DIR="$PWD/target" CARGO_PROFILE_DEV_DEBUG=line-tables-only CARGO_INCREMENTAL=0
+1. You are running inside an isolated ephemeral RSI worktree already authorized by the RSI harness. Do NOT pause to ask questions or wait on Kiln; edit the Rust files directly in this worktree.
+2. Edit ONLY Rust source files under `crates/` (`.rs` files). NEVER edit `scripts/`, `workflows/`, `openspec/`, `Cargo.toml`, or `scripts/loc-ceilings.json`.
+3. Preserve 100% semantic correctness: `mneme explore eig`, `mneme explore frontier`, `mneme explore sparks`, `mneme explore impact`, and `mneme explore atlas` MUST still return at least the same number of agenda items / sparks / symbols (zero result dropping, zero fake shortcuts).
+4. Achieve a REAL >= 15% wall-clock speedup on `{target_id}`:
+   - Specifically for `perf:explore-eig`: inspect `crates/mneme-cli/src/explorecmd/frontier.rs` (`open_peer_snapshot`, `load_peer_snapshots`, `compute_frontier`), `eig.rs`, and `platonic.rs`. Check why `mneme explore eig` takes ~14s across the 7-vault Atlas (e.g., reading document blobs sequentially across peer vaults, opening `onix-fleet-code` entities needlessly in `open_peer_snapshot`, or redundant queries/threading — note `std::thread::scope` can open/scan independent peer vaults in parallel with zero new crate dependencies!).
+5. Respect all repo policies: 0 bug-class `#[allow(...)]` suppressions, production files <= 1,500 LoC (or within `scripts/loc-ceilings.json`), new functions <= 65 lines.
+6. Before finishing, verify in this worktree with:
+   export CARGO_TARGET_DIR="{REPO_ROOT}/target" CARGO_PROFILE_DEV_DEBUG=line-tables-only CARGO_INCREMENTAL=0
    rustfmt --edition 2024 <modified files>
    cargo clippy --locked --no-deps -p mneme-cli --bin mneme -- -D warnings
    cargo test --locked -p mneme-cli --lib explorecmd
-6. Leave your changes uncommitted in the worktree (the harness will audit the diff, build release, race head-to-head against the baseline binary, and promote ONLY if you strictly win).
+7. Leave your changes uncommitted in the worktree (do NOT run `git commit` or `git push`). The harness will audit your diff, run all tests + `cargo-octet guard`, build release, race your binary head-to-head against the baseline binary, and promote ONLY if you strictly win.
 """
 
 
@@ -184,24 +186,34 @@ def main() -> int:
                 "exec",
                 "-C",
                 str(wt_dir),
+                "-c",
+                'model_reasoning_effort="high"',
                 "--dangerously-bypass-approvals-and-sandbox",
                 "-",
             ]
 
+        base_sha = run(["git", "rev-parse", "HEAD"], cwd=wt_dir).stdout.strip()
         agent_res = run(agent_cmd, cwd=wt_dir, env=cargo_env, stdin_text=prompt, timeout=600.0)
         if agent_res.returncode != 0:
-            err = (agent_res.stderr or agent_res.stdout).strip()[-400:]
+            err = (agent_res.stderr or agent_res.stdout).strip()[-500:]
             record_outcome(target_id, kind, "no-go", f"agent exited {agent_res.returncode}: {err}", {})
             print(json.dumps({"status": "FAIL", "stage": "agent", "rc": agent_res.returncode, "tail": err}))
             return 1
 
+        # If the agent made commits inside the worktree, soft-reset back to base_sha so all changes sit cleanly in the working tree.
+        head_after = run(["git", "rev-parse", "HEAD"], cwd=wt_dir).stdout.strip()
+        if head_after != base_sha:
+            run(["git", "reset", "--soft", base_sha], cwd=wt_dir)
+
         # 1. Strict diff hygiene: must modify >= 1 crates/*.rs file, zero edits outside crates/.
         diff_names = run(["git", "diff", "--name-only"], cwd=wt_dir).stdout.splitlines()
+        staged_names = run(["git", "diff", "--cached", "--name-only"], cwd=wt_dir).stdout.splitlines()
         untracked = run(["git", "ls-files", "--others", "--exclude-standard"], cwd=wt_dir).stdout.splitlines()
-        touched = sorted({p.strip() for p in (*diff_names, *untracked) if p.strip()})
+        touched = sorted({p.strip() for p in (*diff_names, *staged_names, *untracked) if p.strip()})
         if not touched:
-            record_outcome(target_id, kind, "no-go", "agent produced empty diff", {})
-            print(json.dumps({"status": "FAIL", "stage": "diff_hygiene", "error": "empty diff"}))
+            agent_tail = (agent_res.stdout or agent_res.stderr).strip()[-600:]
+            record_outcome(target_id, kind, "no-go", f"agent produced empty diff: {agent_tail[:180]}", {})
+            print(json.dumps({"status": "FAIL", "stage": "diff_hygiene", "error": "empty diff", "agentTail": agent_tail}))
             return 1
         illegal = [p for p in touched if not (p.startswith("crates/") and p.endswith(".rs"))]
         if illegal:
@@ -232,10 +244,9 @@ def main() -> int:
                 print(json.dumps({"status": "FAIL", "stage": stage, "tail": tail}))
                 return 1
 
-        # 3. Build candidate release binary inside isolated worktree.
-        cand_target = wt_dir / "target-release"
+        # 3. Build candidate release binary (reuses warm release deps cache in REPO_ROOT/target; baseline lives in LIBEXEC_DIR).
         rel_env = cargo_env.copy()
-        rel_env["CARGO_TARGET_DIR"] = str(REPO_ROOT / "target-rsi-cand")
+        rel_env["CARGO_TARGET_DIR"] = str(REPO_ROOT / "target")
         build_res = run(
             ["cargo", "build", "--locked", "--release", "-p", "mneme-cli", "--bin", "mneme", "--bin", "mnemed"],
             cwd=wt_dir,
@@ -248,8 +259,8 @@ def main() -> int:
             print(json.dumps({"status": "FAIL", "stage": "release_build", "tail": tail}))
             return 1
 
-        cand_mneme = REPO_ROOT / "target-rsi-cand" / "release" / "mneme"
-        cand_mnemed = REPO_ROOT / "target-rsi-cand" / "release" / "mnemed"
+        cand_mneme = REPO_ROOT / "target" / "release" / "mneme"
+        cand_mnemed = REPO_ROOT / "target" / "release" / "mnemed"
 
         # 4. Locked head-to-head interleaved race against installed baseline binary!
         race_res = run(
