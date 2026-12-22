@@ -181,6 +181,11 @@ def main() -> int:
         else:
             agent_cmd = [
                 "/home/brittonr/.nix-profile/bin/omp",
+                "--no-session",
+                "--no-tools",
+                "--tools=read,edit,write,bash,grep,find",
+                "--no-lsp",
+                "--no-pty",
                 "-p",
                 prompt,
             ]
@@ -188,10 +193,11 @@ def main() -> int:
 
         base_sha = run(["git", "rev-parse", "HEAD"], cwd=wt_dir).stdout.strip()
         try:
-            agent_res = run(agent_cmd, cwd=wt_dir, env=cargo_env, stdin_text=agent_stdin, timeout=300.0)
-        except subprocess.TimeoutExpired:
-            record_outcome(target_id, kind, "no-go", "agent timed out after 300s", {})
-            print(json.dumps({"status": "FAIL", "stage": "agent_timeout", "timeoutSecs": 300}))
+            agent_res = run(agent_cmd, cwd=wt_dir, env=cargo_env, stdin_text=agent_stdin, timeout=360.0)
+        except subprocess.TimeoutExpired as exc:
+            log_tail = ((exc.stdout or "") if isinstance(exc.stdout, str) else "")[-500:]
+            record_outcome(target_id, kind, "no-go", f"agent timed out after 360s: {log_tail[:120]}", {})
+            print(json.dumps({"status": "FAIL", "stage": "agent_timeout", "timeoutSecs": 360, "tail": log_tail}))
             return 1
         if agent_res.returncode != 0:
             err = (agent_res.stderr or agent_res.stdout).strip()[-500:]
