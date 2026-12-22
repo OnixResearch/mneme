@@ -17,15 +17,15 @@
 //! committed record against the currently trusted keys ([`state`]), persisted
 //! durably by [`store`]. Once a scope barrier is recorded, a bundle whose head
 //! is neither the barrier head nor proven to descend from it, or whose
-//! manifest no currently trusted key verifies, is refused on push and
-//! withheld on pull, as are the chunks it names, so a stale or divergent peer
-//! cannot resurrect forgotten records.
+//! manifest no currently trusted key verifies, is refused on push and withheld
+//! on pull, as are its chunks, so a stale peer cannot resurrect forgotten records.
 
 mod access;
 mod child;
 mod frame;
 mod lineage;
 mod manifest;
+pub(crate) mod provenance;
 pub(crate) mod rpc;
 mod state;
 mod store;

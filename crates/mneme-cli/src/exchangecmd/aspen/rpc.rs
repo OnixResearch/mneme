@@ -22,6 +22,13 @@ const DEFAULT_RECALL_BYTES: u32 = 16 * 1024;
 const MAX_RECALL_BYTES: u32 = 256 * 1024;
 const MAX_QUOTE_BYTES: usize = 4_096;
 const RECALL_TIME_MS: u128 = 2_000;
+/// Record-count threshold above which `recall-lexical` uses bounded SQLite
+/// metadata recall instead of loading a full workspace snapshot.
+const INDEXED_RECALL_RECORD_THRESHOLD: usize = 50_000;
+/// Maximum metadata rows scanned per table in indexed lexical recall.
+const MAX_INDEXED_SCAN_ROWS: usize = 65_536;
+/// Maximum unique query tokens considered in indexed lexical recall.
+const MAX_QUERY_TOKENS: usize = 32;
 const MAX_RULES_BYTES: usize = 1024 * 1024;
 const MAX_RELATION_BYTES: usize = 128;
 const DEFAULT_QUERY_ROWS: u32 = 100;
@@ -42,7 +49,7 @@ const CURATOR_ACTOR: &str = "aspen-curator";
 /// Fields every query request carries.
 const COMMON_FIELDS: [&str; 4] = ["schema", "op", "authorityRefs", "scope"];
 /// The optional fields each operation reads.
-const OPERATION_FIELDS: [(&str, &[&str]); 5] = [
+const OPERATION_FIELDS: [(&str, &[&str]); 6] = [
     (
         "recall-lexical",
         &["query", "limit", "maxBytes", "revision"],
@@ -65,6 +72,10 @@ const OPERATION_FIELDS: [(&str, &[&str]); 5] = [
         &["eligibilityGeneration", "headDigest", "lineage", "ancestry"],
     ),
     ("get-barrier", &[]),
+    (
+        "provenance-check",
+        &["existingTier", "candidateTier", "nonClaims"],
+    ),
 ];
 
 /// One query RPC request.
@@ -105,6 +116,15 @@ pub(crate) struct QueryRequest {
     /// The proof that a published barrier descends from the recorded one.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub(crate) ancestry: Option<super::lineage::Ancestry>,
+    /// Optional existing Rising-Tide provenance tier for `provenance-check`.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(crate) existing_tier: Option<String>,
+    /// Candidate Rising-Tide provenance tier for `provenance-check`.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(crate) candidate_tier: Option<String>,
+    /// Explicit non-claims required by `provenance-check`.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(crate) non_claims: Option<Vec<String>>,
 }
 
 impl QueryRequest {
@@ -181,6 +201,7 @@ fn dispatch(
         "dispatch-curator" => dispatch_curator(relay, &scope, request),
         "put-barrier" => put_barrier(relay, &scope, request),
         "get-barrier" => get_barrier(relay, &scope),
+        "provenance-check" => check_provenance(&scope, request),
         other => Err(format!("unknown query operation {other:?}")),
     }
 }
@@ -200,9 +221,14 @@ fn admit_request(
         .iter()
         .find(|(operation, _)| *operation == request.op)
         .ok_or_else(|| format!("unknown query operation {:?}", request.op))?;
+    let auth_op = if request.op == "provenance-check" {
+        "recall-lexical"
+    } else {
+        request.op.as_str()
+    };
     let access = relay
         .policy
-        .authorize(peer_uid, &request.authority_refs, &request.op)?;
+        .authorize(peer_uid, &request.authority_refs, auth_op)?;
     let scope = requested_scope(request)?;
     access.require(&scope.to_string())?;
     only_fields(&request.op, keys, fields)?;
@@ -274,10 +300,34 @@ fn recall(
         mut workspace,
         recall_request,
         query,
+        budget,
+        requested_revision,
+        status,
     } = prepare_recall(root, scope, request)?;
-    let response = mneme_recall::Service::new(&mut workspace)
-        .recall(recall_request)
-        .map_err(|error| format!("recall: {error}"))?;
+    if status.record_count > INDEXED_RECALL_RECORD_THRESHOLD {
+        return indexed_lexical_recall(
+            &workspace,
+            scope,
+            query,
+            requested_revision,
+            &status,
+            budget,
+        );
+    }
+    let response = match mneme_recall::Service::new(&mut workspace).recall(recall_request) {
+        Ok(response) => response,
+        Err(error) if is_history_bound_error(&error.to_string()) => {
+            return indexed_lexical_recall(
+                &workspace,
+                scope,
+                query,
+                requested_revision,
+                &status,
+                budget,
+            );
+        }
+        Err(error) => return Err(format!("recall: {error}")),
+    };
     let (hits, dropped) = verified_hits(&workspace, scope, &response.candidates)?;
     Ok(recall_report(scope, query, &response, hits, dropped))
 }
@@ -288,6 +338,9 @@ struct RecallPlan<'a> {
     workspace: mneme_store::Workspace,
     recall_request: mneme_recall::Request,
     query: &'a str,
+    budget: RecallBudget,
+    requested_revision: mneme_core::WorkspaceRevisionId,
+    status: mneme_store::WorkspaceStatus,
 }
 
 /// The workspace, request, and trimmed query of one recall read.
@@ -304,11 +357,18 @@ fn prepare_recall<'a>(
     }
     let budget = recall_bounds(request)?;
     let workspace = open_workspace(root)?;
-    let recall_request = recall_call(&workspace, scope, request, query, budget)?;
+    let status = workspace
+        .status()
+        .map_err(|error| format!("workspace status: {error}"))?;
+    let requested_revision = request_revision(&workspace, request)?;
+    let recall_request = recall_call(scope, requested_revision, query, budget)?;
     Ok(RecallPlan {
         workspace,
         recall_request,
         query,
+        budget,
+        requested_revision,
+        status,
     })
 }
 
@@ -319,15 +379,13 @@ struct RecallBudget {
     max_context_bytes: usize,
 }
 
-/// The recall request for `query` at the request's revision or the current one.
+/// The recall request for `query` at `revision`.
 fn recall_call(
-    workspace: &mneme_store::Workspace,
     scope: &mneme_core::ScopeId,
-    request: &QueryRequest,
+    revision: mneme_core::WorkspaceRevisionId,
     query: &str,
     budget: RecallBudget,
 ) -> Result<mneme_recall::Request, String> {
-    let revision = request_revision(workspace, request)?;
     let at = crate::now_timestamp().map_err(|error| error.to_string())?;
     let mut recall_request =
         mneme_recall::Request::lexical(RELAY_ACTOR, scope.clone(), revision, at, query);
@@ -336,6 +394,272 @@ fn recall_call(
     recall_request.max_quote_bytes = budget.max_context_bytes.min(MAX_QUOTE_BYTES);
     recall_request.max_time_ms = RECALL_TIME_MS;
     Ok(recall_request)
+}
+
+fn is_history_bound_error(detail: &str) -> bool {
+    detail.contains("retained workspace history exceeds")
+        || detail.contains("admitted revision bound")
+}
+
+/// One scored candidate collected during bounded SQLite metadata recall.
+struct IndexedHit {
+    id: String,
+    content_kind: &'static str,
+    field_path: &'static str,
+    text: String,
+    score: u64,
+    entity: Option<String>,
+    source: Option<String>,
+}
+
+/// Bounded read-only SQLite metadata lexical recall over `query_entities` and
+/// `query_documents` in `scope`, avoiding `Workspace::snapshot()`.
+fn indexed_lexical_recall(
+    workspace: &mneme_store::Workspace,
+    scope: &mneme_core::ScopeId,
+    query: &str,
+    requested_revision: mneme_core::WorkspaceRevisionId,
+    status: &mneme_store::WorkspaceStatus,
+    budget: RecallBudget,
+) -> Result<serde_json::Value, String> {
+    let phrase_lower = query.to_lowercase();
+    let tokens = extract_query_tokens(&phrase_lower);
+    let mut matches = Vec::new();
+    let entity_capped =
+        scan_indexed_entities(workspace, scope, &phrase_lower, &tokens, &mut matches)?;
+    let doc_capped =
+        scan_indexed_documents(workspace, scope, &phrase_lower, &tokens, &mut matches)?;
+    let (hits, budget_truncated) = finalize_indexed_hits(matches, budget);
+    let exhaustive = !entity_capped && !doc_capped;
+    let truncated = budget_truncated || !exhaustive;
+    Ok(serde_json::json!({
+        "scope": scope.to_string(),
+        "query": query,
+        "status": if truncated { "partial" } else { "complete" },
+        "requestedRevision": requested_revision.to_hex(),
+        "servedRevision": status.revision.to_hex(),
+        "currentRevision": status.revision.to_hex(),
+        "eligibilityGeneration": status.eligibility_generation,
+        "stale": requested_revision != status.revision,
+        "exhaustive": exhaustive,
+        "truncated": truncated,
+        "hits": hits,
+        "outOfScopeDropped": 0,
+        "indexedFallback": true,
+    }))
+}
+
+fn extract_query_tokens(query_lower: &str) -> Vec<String> {
+    let mut tokens = Vec::new();
+    for raw in query_lower.split(|ch: char| !ch.is_alphanumeric()) {
+        if raw.is_empty() {
+            continue;
+        }
+        if !tokens.iter().any(|existing| existing == raw) {
+            tokens.push(raw.to_owned());
+            if tokens.len() >= MAX_QUERY_TOKENS {
+                break;
+            }
+        }
+    }
+    if tokens.is_empty() && !query_lower.is_empty() {
+        tokens.push(query_lower.to_owned());
+    }
+    tokens
+}
+
+fn score_indexed_text(haystack: &str, phrase_lower: &str, tokens: &[String]) -> u64 {
+    if tokens.is_empty() {
+        return 0;
+    }
+    let lower = haystack.to_lowercase();
+    let matched = tokens
+        .iter()
+        .filter(|token| lower.contains(token.as_str()))
+        .count();
+    if matched == 0 {
+        return 0;
+    }
+    let phrase_bonus: u64 = if lower.contains(phrase_lower) {
+        1_000
+    } else {
+        0
+    };
+    let total = u64::try_from(tokens.len()).unwrap_or(1).max(1);
+    let matched_u64 = u64::try_from(matched).unwrap_or(u64::MAX);
+    phrase_bonus.saturating_add(matched_u64.saturating_mul(1_000) / total)
+}
+
+fn scan_indexed_entities(
+    workspace: &mneme_store::Workspace,
+    scope: &mneme_core::ScopeId,
+    phrase_lower: &str,
+    tokens: &[String],
+    out: &mut Vec<IndexedHit>,
+) -> Result<bool, String> {
+    let mut scanned = 0_usize;
+    let mut query = mneme_store::EntityQuery {
+        scope: Some(scope.clone()),
+        entity_type: None,
+        external_id: None,
+        after: None,
+        limit: Some(mneme_store::MAX_METADATA_PAGE_SIZE),
+    };
+    loop {
+        let page = workspace
+            .query_entities(&query)
+            .map_err(|error| format!("indexed entity recall: {error}"))?;
+        for entity in page.items {
+            if scanned >= MAX_INDEXED_SCAN_ROWS {
+                return Ok(true);
+            }
+            scanned = scanned.saturating_add(1);
+            let searchable = match entity.external_id.as_deref() {
+                Some(ext) => format!("{} {} {}", entity.label, ext, entity.entity_type),
+                None => format!("{} {}", entity.label, entity.entity_type),
+            };
+            let score = score_indexed_text(&searchable, phrase_lower, tokens);
+            if score > 0 {
+                let hex = entity.record_id.to_hex();
+                let text = match entity.external_id.as_deref() {
+                    Some(ext) => format!("{} ({ext})", entity.label),
+                    None => entity.label,
+                };
+                out.push(IndexedHit {
+                    id: format!("entity:{hex}"),
+                    content_kind: "entity",
+                    field_path: "label",
+                    text,
+                    score,
+                    entity: Some(hex),
+                    source: None,
+                });
+            }
+        }
+        if !page.has_more {
+            return Ok(false);
+        }
+        if scanned >= MAX_INDEXED_SCAN_ROWS {
+            return Ok(true);
+        }
+        query.after = page.next_after;
+    }
+}
+
+fn scan_indexed_documents(
+    workspace: &mneme_store::Workspace,
+    scope: &mneme_core::ScopeId,
+    phrase_lower: &str,
+    tokens: &[String],
+    out: &mut Vec<IndexedHit>,
+) -> Result<bool, String> {
+    let mut scanned = 0_usize;
+    let mut query = mneme_store::DocumentQuery {
+        scope: Some(scope.clone()),
+        path: None,
+        after: None,
+        limit: Some(mneme_store::MAX_METADATA_PAGE_SIZE),
+    };
+    loop {
+        let page = workspace
+            .query_documents(&query)
+            .map_err(|error| format!("indexed document recall: {error}"))?;
+        for doc in page.items {
+            if scanned >= MAX_INDEXED_SCAN_ROWS {
+                return Ok(true);
+            }
+            scanned = scanned.saturating_add(1);
+            let searchable = match doc.path.as_deref() {
+                Some(path) => format!("{} {path}", doc.title),
+                None => doc.title.clone(),
+            };
+            let score = score_indexed_text(&searchable, phrase_lower, tokens);
+            if score > 0 {
+                let hex = doc.record_id.to_hex();
+                let text = match doc.path.as_deref() {
+                    Some(path) if !doc.title.is_empty() => format!("{} ({path})", doc.title),
+                    Some(path) => path.to_owned(),
+                    None => doc.title,
+                };
+                out.push(IndexedHit {
+                    id: format!("document:{hex}"),
+                    content_kind: "document",
+                    field_path: "title",
+                    text,
+                    score,
+                    entity: None,
+                    source: doc.source_revision_id.map(mneme_core::RecordId::to_hex),
+                });
+            }
+        }
+        if !page.has_more {
+            return Ok(false);
+        }
+        if scanned >= MAX_INDEXED_SCAN_ROWS {
+            return Ok(true);
+        }
+        query.after = page.next_after;
+    }
+}
+
+fn truncate_utf8(text: &str, max_bytes: usize) -> (String, bool) {
+    if text.len() <= max_bytes {
+        return (text.to_owned(), false);
+    }
+    let mut end = 0_usize;
+    for (idx, ch) in text.char_indices() {
+        let next = idx.saturating_add(ch.len_utf8());
+        if next > max_bytes {
+            break;
+        }
+        end = next;
+    }
+    (text.get(..end).unwrap_or_default().to_owned(), true)
+}
+
+fn finalize_indexed_hits(
+    mut matches: Vec<IndexedHit>,
+    budget: RecallBudget,
+) -> (Vec<serde_json::Value>, bool) {
+    matches.sort_by(|left, right| {
+        right
+            .score
+            .cmp(&left.score)
+            .then_with(|| left.id.cmp(&right.id))
+    });
+    let max_quote = budget.max_context_bytes.min(MAX_QUOTE_BYTES);
+    let mut remaining_bytes = budget.max_context_bytes;
+    let mut hits = Vec::with_capacity(matches.len().min(budget.max_items));
+    let mut truncated = false;
+    for candidate in matches {
+        if hits.len() >= budget.max_items || remaining_bytes == 0 {
+            truncated = true;
+            break;
+        }
+        let allowed = max_quote.min(remaining_bytes);
+        let (text, text_truncated) = truncate_utf8(&candidate.text, allowed);
+        if text.is_empty() && !candidate.text.is_empty() {
+            truncated = true;
+            break;
+        }
+        remaining_bytes = remaining_bytes.saturating_sub(text.len());
+        if text_truncated {
+            truncated = true;
+        }
+        hits.push(serde_json::json!({
+            "id": candidate.id,
+            "contentKind": candidate.content_kind,
+            "fieldPath": candidate.field_path,
+            "text": text,
+            "textTruncated": text_truncated,
+            "score": candidate.score,
+            "entity": candidate.entity,
+            "source": candidate.source,
+            "assertion": serde_json::Value::Null,
+            "episode": serde_json::Value::Null,
+        }));
+    }
+    (hits, truncated)
 }
 
 /// The validated recall bounds, as item and byte counts.
@@ -904,6 +1228,26 @@ fn get_barrier(
     }))
 }
 
+fn check_provenance(
+    scope: &mneme_core::ScopeId,
+    request: &QueryRequest,
+) -> Result<serde_json::Value, String> {
+    let candidate = request
+        .candidate_tier
+        .as_deref()
+        .ok_or_else(|| "missing candidateTier".to_owned())?;
+    let non_claims = request.non_claims.as_deref().unwrap_or(&[]);
+    let verdict = super::provenance::provenance_check_json(
+        request.existing_tier.as_deref(),
+        candidate,
+        non_claims,
+    )?;
+    Ok(serde_json::json!({
+        "scope": scope.to_string(),
+        "provenance": verdict,
+    }))
+}
+
 /// Send one query RPC request and return its admitted result as a report.
 pub(crate) fn call(
     socket: &std::path::Path,
@@ -954,6 +1298,134 @@ mod tests {
         );
         assert!(pinned_curation(&report("project:other", &base), &lab, &base).is_err());
         assert!(pinned_curation(&report("project:lab", &after), &lab, &base).is_err());
+        Ok(())
+    }
+
+    fn test_entity_draft(
+        seed: u8,
+        scope: &mneme_core::ScopeId,
+        label: &str,
+    ) -> mneme_store::RecordDraft {
+        let mut payload = std::collections::BTreeMap::new();
+        payload.insert(
+            mneme_core::Symbol::from("entity-type"),
+            mneme_core::Value::symbol("concept"),
+        );
+        payload.insert(
+            mneme_core::Symbol::from("label"),
+            mneme_core::Value::string(label),
+        );
+        payload.insert(
+            mneme_core::Symbol::from("properties"),
+            mneme_core::Value::dictionary(std::collections::BTreeMap::new()),
+        );
+        mneme_store::RecordDraft {
+            schema_version: 1,
+            kind: mneme_core::RecordKind::Entity,
+            record_id: mneme_core::RecordId::from_bytes([seed; 16]),
+            revision_id: mneme_core::RevisionId::from_bytes([seed.wrapping_add(10); 16]),
+            predecessor: None,
+            scope: scope.clone(),
+            payload: mneme_core::Payload::new(payload),
+        }
+    }
+
+    #[test]
+    fn indexed_lexical_recall_returns_scoped_hits_and_respects_bounds() -> Result<(), String> {
+        let dir = tempfile::tempdir().map_err(|error| error.to_string())?;
+        let mut ws = mneme_store::Workspace::create(
+            dir.path(),
+            mneme_store::WorkspaceConfig {
+                clock: Box::new(mneme_store::FixedClock::new(
+                    mneme_core::Timestamp::from_nanos(1_000_000_000),
+                )),
+                faults: Box::new(mneme_store::NoFaults),
+            },
+        )
+        .map_err(|error| error.to_string())?;
+        let scope_a = crate::parse_scope_id("project:alpha").map_err(|error| error.to_string())?;
+        let scope_b = crate::parse_scope_id("project:beta").map_err(|error| error.to_string())?;
+        let base = ws.current_revision().map_err(|error| error.to_string())?;
+        ws.commit(mneme_store::CommitCommand {
+            base,
+            actor: "test".to_owned(),
+            scope: scope_a.clone(),
+            idempotency_key: "seed-alpha".to_owned(),
+            records: vec![
+                test_entity_draft(1, &scope_a, "Aspen Rising Tide Lattice"),
+                test_entity_draft(2, &scope_a, "Aspen Indexed Recall Engine"),
+            ],
+            source_blobs: Vec::new(),
+            publications: Vec::new(),
+            import_candidates: Vec::new(),
+            retention: None,
+        })
+        .map_err(|error| error.to_string())?;
+        let base = ws.current_revision().map_err(|error| error.to_string())?;
+        ws.commit(mneme_store::CommitCommand {
+            base,
+            actor: "test".to_owned(),
+            scope: scope_b.clone(),
+            idempotency_key: "seed-beta".to_owned(),
+            records: vec![test_entity_draft(3, &scope_b, "Aspen Secret Other Scope")],
+            source_blobs: Vec::new(),
+            publications: Vec::new(),
+            import_candidates: Vec::new(),
+            retention: None,
+        })
+        .map_err(|error| error.to_string())?;
+        drop(ws);
+
+        let ro = open_workspace(dir.path())?;
+        let status = ro.status().map_err(|error| error.to_string())?;
+        let budget = RecallBudget {
+            max_items: 4,
+            max_context_bytes: 4_096,
+        };
+        let report = indexed_lexical_recall(
+            &ro,
+            &scope_a,
+            "aspen rising",
+            status.revision,
+            &status,
+            budget,
+        )?;
+        assert_eq!(report["scope"], "project:alpha");
+        assert_eq!(report["indexedFallback"], true);
+        assert_eq!(report["outOfScopeDropped"], 0);
+        assert_eq!(report["servedRevision"], status.revision.to_hex());
+        let hits = report["hits"]
+            .as_array()
+            .ok_or_else(|| "missing hits array".to_owned())?;
+        assert_eq!(hits.len(), 2, "{report}");
+        assert_eq!(
+            hits[0]["entity"],
+            mneme_core::RecordId::from_bytes([1; 16]).to_hex()
+        );
+        assert!(hits[0]["score"].as_u64() > hits[1]["score"].as_u64());
+        assert!(
+            hits.iter()
+                .all(|hit| hit["entity"] != mneme_core::RecordId::from_bytes([3; 16]).to_hex())
+        );
+        assert!(is_history_bound_error(
+            "workspace: retained workspace history exceeds its admitted revision bound"
+        ));
+        Ok(())
+    }
+
+    #[test]
+    fn check_provenance_enforces_rising_tide_rules() -> Result<(), String> {
+        let scope = crate::parse_scope_id("project:lab").map_err(|error| error.to_string())?;
+        let mut req = QueryRequest::new("provenance-check", scope.to_string(), &[]);
+        req.existing_tier = Some("loopback_unit".to_owned());
+        req.candidate_tier = Some("fresh_physical_host".to_owned());
+        req.non_claims = Some(vec!["staging-only".to_owned()]);
+        let ok = check_provenance(&scope, &req)?;
+        assert_eq!(ok["scope"], "project:lab");
+        assert_eq!(ok["provenance"]["admitted"], true);
+
+        req.existing_tier = Some("world_promotion".to_owned());
+        assert!(check_provenance(&scope, &req).is_err());
         Ok(())
     }
 }
