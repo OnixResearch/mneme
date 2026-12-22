@@ -341,7 +341,7 @@ let merge_config = fun id merge_pol required_inputs => {
       true,
     shell_config
       5
-      "if node scripts/check-planning.mjs >/dev/null && just check-arch >/dev/null; then printf '{\"oracle\":\"planning_arch\",\"status\":\"PASS\"}\\n'; else printf '{\"oracle\":\"planning_arch\",\"status\":\"FAIL\"}\\n'; fi"
+      "MNEME=\"${MNEME_BIN:-/home/brittonr/.local/bin/mneme}\"; if node scripts/check-planning.mjs >/dev/null && \"$MNEME\" check docs/architecture.mneme --strict --json >/dev/null; then printf '{\"oracle\":\"planning_arch\",\"status\":\"PASS\"}\\n'; else printf '{\"oracle\":\"planning_arch\",\"status\":\"FAIL\"}\\n'; fi"
       policy.bounds.profile_timeout_secs
       false,
     shell_config
@@ -366,8 +366,8 @@ let merge_config = fun id merge_pol required_inputs => {
     condition_config
       10
       [
-        { label = "pass", predicate = "eq:PASS" },
-        { label = "fail", predicate = "ne:PASS" },
+        { label = "pass", predicate = "contains:PASS" },
+        { label = "fail", predicate = "contains:FAIL" },
       ],
     shell_config
       11
@@ -376,7 +376,7 @@ let merge_config = fun id merge_pol required_inputs => {
       true,
     shell_config
       12
-      "MNEME=\"${MNEME_BIN:-/home/brittonr/.local/bin/mneme}\"; PROP=.runtime/rsi-current-proposal.json; TID=$(node -e \"const fs=require('fs'); const d=fs.existsSync(process.argv[1])?JSON.parse(fs.readFileSync(process.argv[1],'utf8')):{}; process.stdout.write(d.targetId||'rsi-unknown');\" \"$PROP\"); KIND=$(node -e \"const fs=require('fs'); const d=fs.existsSync(process.argv[1])?JSON.parse(fs.readFileSync(process.argv[1],'utf8')):{}; process.stdout.write(d.kind||'loc_ratchet');\" \"$PROP\"); \"$MNEME\" rsi record --target-id \"$TID\" --kind \"$KIND\" --verdict no_go --repo-root \"$PWD\" --summary \"Oracle gate failed; recorded fail-closed no_go blocker at HEAD\""
+      "MNEME=\"${MNEME_BIN:-/home/brittonr/.local/bin/mneme}\"; PROP=.runtime/rsi-current-proposal.json; TID=$(node -e \"const fs=require('fs'); const d=fs.existsSync(process.argv[1])?JSON.parse(fs.readFileSync(process.argv[1],'utf8')):{}; process.stdout.write(d.targetId||'rsi-unknown');\" \"$PROP\"); KIND=$(node -e \"const fs=require('fs'); const d=fs.existsSync(process.argv[1])?JSON.parse(fs.readFileSync(process.argv[1],'utf8')):{}; process.stdout.write(d.kind||'loc_ratchet');\" \"$PROP\"); \"$MNEME\" rsi record --target-id \"$TID\" --kind \"$KIND\" --verdict no-go --repo-root \"$PWD\" --summary \"Oracle gate failed; recorded fail-closed no_go blocker at HEAD\""
       policy.bounds.verdict_timeout_secs
       true,
     shell_config
