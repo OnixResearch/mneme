@@ -194,7 +194,7 @@ def main() -> int:
                 "/home/brittonr/.nix-profile/bin/omp",
                 "--no-session",
                 "--no-tools",
-                "--tools=read,edit,write,grep,find",
+                "--tools=read,edit,write,grep",
                 "--no-lsp",
                 "--no-pty",
                 "--no-judge",
